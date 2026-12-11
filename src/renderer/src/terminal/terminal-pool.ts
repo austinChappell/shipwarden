@@ -7,6 +7,7 @@ import { DeviceAttributesResponder } from './device-attributes';
 import { fileLinkProvider } from './file-link-provider';
 import { HyperlinkFilter } from './hyperlinks';
 import { addLineSelection, scrollbackLength, selectCells, terminalRows } from './line-select';
+import { addMouseReporting } from './mouse-reporting';
 import { pauseRendering, resumeRendering } from './render-loop';
 import { writeKeepingScroll } from './scroll-lock';
 import { findInRows, type TerminalMatch } from './terminal-find';
@@ -358,6 +359,8 @@ export class TerminalPool {
             theme: settings.colors,
             scrollback: 10000
         });
+        // Before open(): the mouse listeners must run before the listeners of ghostty-web. See mouse-reporting.ts.
+        const mouse = addMouseReporting(terminal, host, data => this.api.write(session.id, data));
         const fit = new FitAddon();
         terminal.loadAddon(fit);
         terminal.open(host);
@@ -374,7 +377,7 @@ export class TerminalPool {
             containers: [],
             shownSeq: -1,
             pending: [],
-            bindings: [],
+            bindings: [mouse],
             links: new HyperlinkFilter(),
             redrawAfterReplay: false,
             queries: new DeviceAttributesResponder()

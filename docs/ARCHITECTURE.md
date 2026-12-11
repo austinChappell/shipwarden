@@ -1178,7 +1178,8 @@ The user guide is in [cli.md](cli.md).
 - Links: `openLink` (renderer, `links.ts`) opens all links of the app. ⇧⌘-click opens the in-app browser. ⌘-click,
   and a plain click outside the terminal, open the default browser. In the terminal, a plain click does nothing.
   ghostty-web 0.4 does not give the modifier keys to `window.open`, so `TerminalPool` wraps the link providers of
-  the terminal.
+  the terminal. When a program in the terminal uses the mouse, ⌘-click and ⇧⌘-click still open links. The program
+  does not get these clicks.
 - File links: a click on a file path in the output of a worktree terminal or in the agent chat opens the file in a
   file tab, at the line of the path (":12", ":12:5" or "#L12"). `findFilePaths` (`shared/file-paths.ts`) finds the
   paths, and `file-links.ts` (renderer) checks with `files:info` that the file is in the worktree. The result of a
@@ -1231,6 +1232,23 @@ The user guide is in [cli.md](cli.md).
   instance goes away with the terminal. Upstream issues: coder/ghostty-web#138, #141, #210.
 - ghostty-web pastes only text, and it sends nothing for Ctrl+V. `TerminalPool` sends Ctrl+V (`\x16`) for Ctrl+V and
   for a ⌘V with only an image. Claude Code and Codex then read the image from the clipboard.
+- ghostty-web keeps the mouse modes of a program (for example `ESC [ ? 1000 h` and `ESC [ ? 1006 h` of lazygit and
+  opencode), but it sends no mouse events to the program. A click selects text, and on the alternate screen the wheel
+  always sends the up and down arrow keys. `terminal/mouse-reporting.ts` sends the clicks, the drags and the wheel to
+  the program in the format that the program asks for (X10, UTF-8, SGR, urxvt or SGR-Pixels), as Ghostty does.
+  - A press with Shift or ⌘ stays in the terminal: Shift-drag selects text, and ⌘-click opens a link.
+  - While a press goes to the program, the terminal shows the arrow cursor, as Ghostty does. With Shift or ⌘, it
+    shows the text cursor, or the hand over a link. The cursor changes on a mouse move and on a key press.
+  - When the user scrolled up into the scrollback, the mouse selects text and the wheel scrolls, as before.
+  - Without a mouse mode, the wheel sends the arrow keys on the alternate screen only while the alternate scroll mode
+    (1007) is on. This mode is on by default.
+  - The X10 format gives positions only up to 95, because the PTY gets UTF-8 text. Programs use the SGR format.
+  - While a press goes to the program, the canvas has `pointer-events: none`. Thus the listeners of ghostty-web on
+    the canvas (selection, links, context menu) do not run, and the events continue through the page: a click in the
+    terminal still closes a menu and selects the pane of a split. Only the click stops at the host, because the link
+    listener of ghostty-web is on the host.
+  - Its listeners must run before the listeners of ghostty-web on the host, so `TerminalPool` adds them before
+    `Terminal.open()`. Check lazygit after an update of ghostty-web: a click must not also select text.
 
 ## Planned parts
 

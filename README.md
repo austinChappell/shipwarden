@@ -28,7 +28,9 @@ safely on its course. This app does the same job for coding agents.
 
 ShipWarden is an Electron app. It can open a repository, create and remove worktrees,
 and run Claude Code or a shell in each worktree. The terminals use Ghostty's terminal
-engine (ghostty-web) and your Ghostty config. A Files panel shows the worktree, filters
+engine (ghostty-web) and your Ghostty config. Programs that use the mouse, for example
+lazygit, get the clicks, the drags and the wheel. Hold Shift to select text in them, or ⌘ to
+click a link. A Files panel shows the worktree, filters
 file names, searches file contents and opens files in a Monaco editor. Language servers
 give go to definition, find references, hover, completion, diagnostics, rename and quick
 fixes (code actions). TypeScript works with no setup. For Rust, Python and Go, ShipWarden

@@ -1358,6 +1358,17 @@ details.chat-tool[open] > .chat-tool-summary {
     outline: none;
 }
 
+/* A program in the terminal uses the mouse, so a click goes to the program: show the arrow, as Ghostty does.
+   The canvas does not get the mouse events, so ghostty-web does not select text or open links. The events go to the
+   host and continue through the page. See terminal/mouse-reporting.ts. */
+.terminal-host.terminal-mouse-reporting {
+    cursor: default;
+}
+
+.terminal-host.terminal-mouse-reporting canvas {
+    pointer-events: none;
+}
+
 .empty-state {
     height: 100%;
     display: flex;
