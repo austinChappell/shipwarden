@@ -420,6 +420,10 @@ export interface Review {
     url: string;
     /** The reactions with one or more users. Undefined when the host gives no reactions. */
     reactions?: Reaction[];
+    /** The time of the last change to the text. Undefined when nobody changed the text, or when the host does not tell. */
+    lastEditedAt?: string | null;
+    /** The user that changed the text last. */
+    editor?: GitHubUser | null;
 }
 
 /** A comment in the conversation of a pull request, not on a line of code. */
@@ -432,6 +436,31 @@ export interface IssueComment {
     url: string;
     /** The reactions with one or more users. Undefined when the host gives no reactions. */
     reactions?: Reaction[];
+    /** The time of the last change to the text. Undefined when nobody changed the text, or when the host does not tell. */
+    lastEditedAt?: string | null;
+    /** The user that changed the text last. */
+    editor?: GitHubUser | null;
+}
+
+/** One version of the text of a comment, a review, or a description. */
+export interface ContentEdit {
+    id: string;
+    /** The time of the change. */
+    editedAt: string;
+    /** The user that made the change. Null when the account does not exist now. */
+    editor: GitHubUser | null;
+    /** The text after the change. Null when a user deleted this version from the history. */
+    body: string | null;
+    /** True for the first version, when the author wrote the text. */
+    created: boolean;
+}
+
+/** The edit history of a comment, a review, or a description. */
+export interface EditHistory {
+    /** The number of changes after the creation. */
+    count: number;
+    /** The versions, the newest first. The list can have only the newest versions of a long history. */
+    edits: ContentEdit[];
 }
 
 export interface PullRequest {

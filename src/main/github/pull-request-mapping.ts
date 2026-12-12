@@ -24,6 +24,9 @@ import { reviewStatusOf, uniqueLogins, type ReviewStatus } from '@shared/review-
 /** The GraphQL fields of the reactions of a comment or a review. */
 const REACTION_FIELDS = 'reactionGroups { content viewerHasReacted reactors { totalCount } }';
 
+/** The GraphQL fields of the last change to the text of a comment or a review. The history loads only on request. */
+const EDIT_FIELDS = 'lastEditedAt editor { login avatarUrl }';
+
 export const PULL_REQUEST_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
@@ -47,8 +50,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewRequests(first: 30) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug name } ... on Bot { login } ... on Mannequin { login } } }
       }
-      reviews(last: 30) { nodes { id author { login avatarUrl } state body bodyHTML submittedAt url ${REACTION_FIELDS} } }
-      comments(last: 50) { nodes { id author { login avatarUrl } body bodyHTML createdAt url ${REACTION_FIELDS} } }
+      reviews(last: 30) { nodes { id author { login avatarUrl } state body bodyHTML submittedAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
+      comments(last: 50) { nodes { id author { login avatarUrl } body bodyHTML createdAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated path line originalLine startLine originalStartLine diffSide

@@ -58,6 +58,10 @@ export function registerGitHubIpc({ reviewProviders, seen, snoozes, stats }: Pic
         async (_event, target: RepoTarget, number: number, subjectId: string, content: ReactionContent, on: boolean) =>
             (await host(target)).setReaction(target, number, subjectId, content, on)
     );
+    ipcMain.handle(IpcChannels.githubEditHistory, async (_event, target: RepoTarget, subjectId: unknown) => {
+        const source = await host(target);
+        return source.editHistory ? source.editHistory(target, String(subjectId)) : { count: 0, edits: [] };
+    });
     ipcMain.handle(IpcChannels.githubSetThreadResolved, async (_event, target: RepoTarget, threadId: string, resolved: boolean) =>
         (await host(target)).setThreadResolved(threadId, resolved)
     );

@@ -3,6 +3,7 @@ import type {
     BranchStatus,
     BranchSummary,
     CheckRun,
+    EditHistory,
     FileVersions,
     GitHubOwner,
     GitHubRepoInfo,
@@ -32,6 +33,7 @@ import type { StackStep } from '@shared/pr-stack';
 import type { RepoPullRequests } from '@shared/review-queue';
 import type { GitHubClient } from './github-client';
 import * as actions from './actions';
+import { fetchEditHistory } from './content-edits';
 import { headOf, resolvePullTarget, setPullRequestInto, type PullTarget } from './fork-target';
 import { DashboardLoader } from './dashboard-loader';
 import * as pulls from './pull-requests';
@@ -305,6 +307,11 @@ export class GitHubService {
     }
 
     /** Adds (`on`) or removes a reaction of the user. `subjectId` is the node ID of a comment or a review. */
+    /** Returns the versions of the text of a comment, a review, or a pull request. `subjectId` is its GraphQL node ID. */
+    async editHistory(subjectId: string): Promise<EditHistory> {
+        return fetchEditHistory(this.client, subjectId);
+    }
+
     async setReaction(subjectId: string, content: ReactionContent, on: boolean): Promise<void> {
         return reviews.setReaction(this.client, subjectId, content, on);
     }

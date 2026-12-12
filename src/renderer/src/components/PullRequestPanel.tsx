@@ -451,6 +451,7 @@ export function PullRequestPanel({
                                 {changeError}
                                 <PullRequestTimeline
                                     pr={pr}
+                                    target={target}
                                     reactions={reactionActions(target, pr)}
                                     onOpenCommit={onOpenCommit}
                                     onSendToAgent={onSendToAgent}

@@ -3,6 +3,7 @@ import type {
     BranchSummary,
     CheckRun,
     CommitFiles,
+    EditHistory,
     FileVersions,
     IssueReference,
     JobProgress,
@@ -59,6 +60,11 @@ export interface SourceHost {
      * The host accepts only the reactions in `PullRequest.reactionKinds`.
      */
     setReaction(target: RepoTarget, number: number, subjectId: string, content: ReactionContent, on: boolean): Promise<void>;
+    /**
+     * Returns the versions of the text of a comment, a review, or a pull request. `subjectId` is the `id` of the item.
+     * Only a host with an edit history has this method.
+     */
+    editHistory?(target: RepoTarget, subjectId: string): Promise<EditHistory>;
     merge(target: RepoTarget, number: number, headSha: string, method: MergeMethod): Promise<void>;
     changePullRequest(target: RepoTarget, number: number, change: PullRequestChange): Promise<void>;
     pullRequestCandidates(target: RepoTarget): Promise<PullRequestCandidates>;
@@ -145,6 +151,9 @@ export class GitHubHost implements SourceHost {
     }
     setThreadResolved(threadId: string, resolved: boolean) {
         return this.github.setThreadResolved(threadId, resolved);
+    }
+    editHistory(_target: RepoTarget, subjectId: string) {
+        return this.github.editHistory(subjectId);
     }
     setReaction(_target: RepoTarget, _number: number, subjectId: string, content: ReactionContent, on: boolean) {
         return this.github.setReaction(subjectId, content, on);

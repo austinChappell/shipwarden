@@ -20953,3 +20953,114 @@ body.resizing-rows * {
     grid-template-columns: repeat(4, minmax(64px, 1fr));
     max-width: 440px;
 }
+
+/* The "edited" button of a comment or a review, and its list of versions. */
+.pr-timeline-edited {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 4px;
+    padding: 0 2px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+}
+
+.pr-timeline-edited::before {
+    content: "· ";
+    white-space: pre;
+}
+
+.pr-timeline-edited:hover,
+.pr-timeline-edited[aria-expanded="true"] {
+    color: var(--text-strong);
+}
+
+.edit-history {
+    min-width: 260px;
+    padding: 4px;
+}
+
+.edit-history-title {
+    padding: 6px 8px 4px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.edit-history-note {
+    padding: 8px;
+    color: var(--muted);
+}
+
+.edit-history-list {
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.edit-history-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 8px;
+    border: none;
+    border-radius: 5px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.edit-history-row:hover:not(:disabled) {
+    background: var(--hover);
+}
+
+.edit-history-row:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.edit-history-row strong {
+    color: var(--text-strong);
+    font-weight: 600;
+}
+
+.edit-history-row time,
+.edit-history-deleted {
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.edit-history-row .chip {
+    margin-left: auto;
+}
+
+.edit-history-dialog {
+    width: min(760px, 100%);
+}
+
+.edit-history-diff {
+    margin-top: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font:
+        12px / 1.5 "JetBrains Mono",
+        Menlo,
+        monospace;
+}
+
+.edit-history-diff .suggestion-line {
+    /* A long line wraps below its text, not below the sign. */
+    padding-left: 24px;
+    text-indent: -16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
