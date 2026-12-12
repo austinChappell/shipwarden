@@ -1,8 +1,18 @@
-import { groupInPlanOrder, planInGroupOrder } from '@shared/plan-group-order';
-import { movePullRequest, newGroup, parsePullRequestLink, prKey, withPullRequest, type GroupPullRequest, type PrGroup } from '@shared/pr-groups';
-import type { Plan } from '@shared/plans';
+import { stepRemoveProblem, withoutStep, withStepAt } from '@shared/plan-edits';
+import { groupInPlanOrder, planInGroupOrder, stepPrKey } from '@shared/plan-group-order';
+import {
+    movePullRequest,
+    newGroup,
+    parsePullRequestLink,
+    prKey,
+    withPullRequest,
+    withPullRequestAt,
+    type GroupPullRequest,
+    type PrGroup
+} from '@shared/pr-groups';
+import type { Plan, PlanStep } from '@shared/plans';
 import { cachedGroup, createGroup, loadGroups, updateGroup, useGroups } from '../github/pr-group-store';
-import { cachedPlan, updatePlan } from './plan-queries';
+import { cachedPlan, loadPlans, updatePlan } from './plan-queries';
 
 /** The pull requests of the steps, in the order of the steps. */
 export function planPullRequests(plan: Plan): GroupPullRequest[] {
@@ -98,4 +108,73 @@ export async function moveGroupPullRequest(groupId: string, key: string, to: num
         return plan ? withMergeOrderNote(current, next, plan.title) : next;
     });
     if (group && plan) await updatePlan(plan.id, current => planInGroupOrder(current, group));
+}
+
+/** What `removeGroupPullRequest` and `removePlanStep` remove: the step of a plan, and its pull request in a group. */
+interface LinkedRemoval {
+    plan?: Plan;
+    step?: PlanStep;
+    group?: PrGroup;
+    /** The key of the pull request (`prKey`). */
+    key?: string;
+}
+
+/**
+ * Removes a step from its plan and its pull request from the PR group, in one action. So the plan and the group keep
+ * the same pull requests. Returns a function that puts both back at their old places. Throws an error with a message
+ * for the user when the step cannot go now. Then nothing changes.
+ */
+async function removeLinked({ plan, step, group, key }: LinkedRemoval): Promise<() => Promise<void>> {
+    if (plan && step) {
+        const problem = stepRemoveProblem(plan, step.id);
+        if (problem) throw new Error(problem);
+    }
+    const stepIndex = plan && step ? plan.steps.indexOf(step) : -1;
+    const lower = key?.toLowerCase();
+    const prIndex = group && lower ? group.pullRequests.findIndex(item => prKey(item).toLowerCase() === lower) : -1;
+    const pr = group && prIndex >= 0 ? group.pullRequests[prIndex] : undefined;
+    if (plan && step) await updatePlan(plan.id, current => withoutStep(current, step.id));
+    if (group && pr) {
+        await updateGroup(group.id, current => {
+            const next = { ...current, pullRequests: current.pullRequests.filter(item => prKey(item).toLowerCase() !== lower) };
+            return plan ? withMergeOrderNote(current, next, plan.title) : next;
+        });
+    }
+    return async () => {
+        if (plan && step) await updatePlan(plan.id, current => withStepAt(current, step, stepIndex));
+        if (group && pr) {
+            await updateGroup(group.id, current => {
+                const next = withPullRequestAt(current, pr, prIndex);
+                return plan ? withMergeOrderNote(current, next, plan.title) : next;
+            });
+        }
+    };
+}
+
+/** The step of the plan with the pull request of the key, or undefined. */
+export function stepOfPullRequest(plan: Plan, key: string): PlanStep | undefined {
+    const lower = key.toLowerCase();
+    return plan.steps.find(step => stepPrKey(step) === lower);
+}
+
+/**
+ * Removes a pull request from a group. When a plan made the group, the step of the pull request goes from the plan
+ * too. Else the plan puts the pull request back in the group with its next pull request. Returns the undo.
+ */
+export async function removeGroupPullRequest(groupId: string, key: string): Promise<() => Promise<void>> {
+    const group = cachedGroup(groupId);
+    if (!group) throw new Error('The group does not exist anymore.');
+    const plan = group.planId ? (await loadPlans()).find(item => item.id === group.planId) : undefined;
+    return removeLinked({ plan, step: plan && stepOfPullRequest(plan, key), group, key });
+}
+
+/** Removes a step from a plan. Its pull request goes from the PR group of the plan too. Returns the undo. */
+export async function removePlanStep(planId: string, stepId: string): Promise<() => Promise<void>> {
+    const plan = cachedPlan(planId);
+    if (!plan) throw new Error('The plan does not exist anymore.');
+    const step = plan.steps.find(item => item.id === stepId);
+    if (!step) throw new Error('The step does not exist anymore.');
+    const key = step.pr && parsePullRequestLink(step.pr.url);
+    const group = key ? (await loadGroups()).find(item => item.planId === planId) : undefined;
+    return removeLinked({ plan, step, group, key: key ? prKey(key) : undefined });
 }

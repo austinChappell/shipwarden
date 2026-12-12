@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PendingComment, PullRequestFile } from '@shared/github';
 import { queryClient } from '../query-client';
-import { hasAgentReview, reviewKeys, reviewStore, withViewed, withoutAgentReview } from './review-store';
+import { hasAgentReview, reviewKeys, reviewStore, undoReviewChange, withViewed, withoutAgentReview, type ReviewState } from './review-store';
 
 const REPO = { owner: 'acme', name: 'app' };
 const PATCH = ['@@ -1,2 +1,2 @@', ' a', '-b', '+c'].join('\n');
@@ -105,5 +105,30 @@ describe('reviewStore.loadFiles', () => {
         } finally {
             vi.unstubAllGlobals();
         }
+    });
+});
+
+describe('undoReviewChange', () => {
+    const other: PendingComment = { ...agentComment, line: 3, body: 'Other.' };
+    const before: ReviewState = {
+        pending: [mine, agentComment, other],
+        body: 'Agent summary.',
+        agentBody: 'Agent summary.',
+        agentTexts: ['Agent summary.'],
+        agentReview: { status: 'done', agent: 'Claude Code', comments: 2, notes: 0 }
+    };
+
+    it('puts back the removed comments at their places and the review text', () => {
+        const after = withoutAgentReview({ ...before, agentReview: undefined });
+        expect(undoReviewChange(before, after, after)).toEqual(before);
+    });
+
+    it('keeps the changes after the action', () => {
+        const after: ReviewState = { ...before, pending: [mine, other] };
+        const added: PendingComment = { ...mine, body: 'New.' };
+        const current: ReviewState = { ...after, pending: [mine, other, added], body: 'Mine now.' };
+        const undone = undoReviewChange(before, after, current);
+        expect(undone.pending).toEqual([mine, agentComment, other, added]);
+        expect(undone.body).toBe('Mine now.');
     });
 });

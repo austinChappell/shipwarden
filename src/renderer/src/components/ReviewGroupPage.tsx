@@ -4,6 +4,7 @@ import { ArrowLeft, Bot, Check, ClipboardList, FolderGit2, GitMerge, GitPullRequ
 import { repoId, type PullRequest, type RepoRef } from '@shared/github';
 import type { AgentState } from '@shared/agents';
 import { formatAgo, pluralize } from '@shared/format';
+import { stepRemoveProblem } from '@shared/plan-edits';
 import { stackLabels } from '@shared/plan-group-order';
 import {
     changedSinceReview,
@@ -18,8 +19,8 @@ import {
     type PrGroup
 } from '@shared/pr-groups';
 import { errorText } from '../util';
-import { updatePlan, usePlans } from '../plans/plan-queries';
-import { moveGroupPullRequest } from '../plans/plan-group';
+import { cachedPlan, updatePlan, usePlans } from '../plans/plan-queries';
+import { moveGroupPullRequest, removeGroupPullRequest, stepOfPullRequest } from '../plans/plan-group';
 import { dismissStackRun, mergeStackBlocker, planStack, runMergeStack, runRebaseStack, useStackRun, type StackRun } from '../plans/stack-actions';
 import type { StackItemState } from '@shared/stack-actions';
 import type { Plan } from '@shared/plans';
@@ -30,6 +31,7 @@ import { useDefaultReviewStrictness } from '../github/review-strictness';
 import { useGroupReviewSelection } from '../github/group-review-selection';
 import { cancelGroupReview, dismissGroupError, removeGroup, runGroupReview, updateGroup, useGroup, useGroupRun } from '../github/pr-group-store';
 import { alertDialog, confirmDialog } from './ConfirmDialog';
+import { offerUndo } from './undo';
 import { EmptyState } from './EmptyState';
 import { GroupAgentComposer } from './GroupAgentComposer';
 import { GROUP_REVIEW_TITLE, GroupComments, GroupReviewSummary, inlineKey } from './GroupReviewCard';
@@ -437,6 +439,41 @@ interface GroupRowProps extends RowContext {
 }
 
 /**
+ * Asks the user, then removes a pull request from the group. When a plan made the group, the step of the pull request
+ * goes from the plan too, so the plan and the group keep the same pull requests. A toast offers the undo.
+ */
+async function removeFromGroup(group: PrGroup, pr: GroupPullRequest, title: string | undefined): Promise<void> {
+    const key = prKey(pr);
+    const plan = group.planId ? cachedPlan(group.planId) : undefined;
+    const step = plan && stepOfPullRequest(plan, key);
+    const problem = plan && step ? stepRemoveProblem(plan, step.id) : undefined;
+    if (plan && step && problem) {
+        await alertDialog(
+            `ShipWarden cannot remove ${key} now`,
+            `The pull request is step ${plan.steps.indexOf(step) + 1} of the plan "${plan.title}". ${problem}`
+        );
+        return;
+    }
+    const name = title ? `${key} "${title}"` : key;
+    const ok = await confirmDialog({
+        title: `Remove ${key} from the group?`,
+        message:
+            plan && step
+                ? `${name} goes from the group "${group.name}". Its step "${step.title}" goes from the plan "${plan.title}" too. The pull request and its branch stay.`
+                : `${name} goes from the group "${group.name}". The pull request stays.`,
+        confirmLabel: 'Remove',
+        danger: true
+    });
+    if (!ok) return;
+    try {
+        const undo = await removeGroupPullRequest(group.id, key);
+        offerUndo({ title: `Removed ${key} from the group`, detail: plan && step ? `The plan "${plan.title}" lost the step too.` : group.name, undo });
+    } catch (error) {
+        await alertDialog(`ShipWarden did not remove ${key}`, errorText(error));
+    }
+}
+
+/**
  * One pull request of the group: its place in the merge order, its title, its state, and the button that removes it.
  * Under the row: the agent of its worktree, and the summary and the comments of the last group review. Drag the row to
  * change its place.
@@ -471,7 +508,7 @@ function GroupRow({
     const [choice, setChoice] = useState<{ at?: number; open: boolean }>();
     const open = hasReview && (choice && choice.at === review?.at ? choice.open : unsent > 0);
     const merged = data?.state === 'MERGED';
-    const remove = () => void updateGroup(group.id, current => ({ ...current, pullRequests: current.pullRequests.filter(item => prKey(item) !== key) }));
+    const remove = () => void removeFromGroup(group, pr, data?.title);
     const openDiff = (comment: GroupReviewComment) =>
         comment.path && onOpen(pr.repo, pr.number, { path: comment.path, line: comment.line, side: comment.side });
     const result = own.length > 0 ? pluralize(own.length, 'comment') : counts || summary ? 'No comments' : undefined;

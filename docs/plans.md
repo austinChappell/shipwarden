@@ -25,7 +25,8 @@ You can change each step before the plan runs:
   "Settings". ShipWarden makes the new tasks when the plan starts.
 - "Open a pull request". Turn it off for an experiment, for example a proof of concept. The branch then stays on this
   Mac.
-- The order (the arrows), "Skip" (the eye), and "Remove".
+- The order (the arrows), "Skip" (the eye), and "Remove". "Remove" asks first when the step has a title or
+  instructions. A toast then offers "Undo".
 
 The settings of the plan:
 
@@ -121,6 +122,23 @@ merges, for example "Stacks on #41" or "Into main", next to its state.
 The PR group also has "Rebase stack" and "Merge stack". With "Rebase stack", the agent of each branch rebases it onto
 its parent and pushes it with `--force-with-lease`. "Merge stack" merges the ready pull requests from the bottom up. See
 [Stack actions](pr-groups.md#stack-actions).
+
+## Remove a step
+
+"Remove the step…" in the "More" menu of a step removes it from a plan that runs or ran. ShipWarden asks first. The pull
+request of the step also goes from the PR group of the plan, so the plan and the group keep the same pull requests. The
+pull request, the branch, and the worktree stay. A toast then offers "Undo", and ⌘Z also undoes it. The step and its
+pull request come back at their old places.
+
+A step that did not start can always go. A step that started can go only when the plan does not run and the step is not
+active. Pause the plan first, and skip an active step or mark it as done. × on a pull request in the PR group of the
+plan does the same, from the other side.
+
+The order goes both ways too: drag a step to move its pull request in the PR group, and drag a pull request in the
+group to move its step.
+
+`shipwarden plan step remove <plan> <step>` and the MCP tool `plan_step_remove` do the same. They ask at each call for a
+step that started.
 
 ## Add a pull request
 

@@ -32,6 +32,11 @@ export function cachedPlan(id: string): Plan | undefined {
     return queryClient.getQueryData<Plan[]>(plansQuery.queryKey)?.find(plan => plan.id === id);
 }
 
+/** Returns all plans. Loads them when the cache does not have them yet. */
+export function loadPlans(): Promise<Plan[]> {
+    return queryClient.ensureQueryData(plansQuery);
+}
+
 /** Returns all cached plans. */
 export function cachedPlans(): Plan[] {
     return queryClient.getQueryData<Plan[]>(plansQuery.queryKey) ?? NO_PLANS;

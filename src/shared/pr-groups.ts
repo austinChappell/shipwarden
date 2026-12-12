@@ -161,6 +161,17 @@ export function movePullRequest(group: PrGroup, key: string, to: number): PrGrou
     return { ...group, pullRequests };
 }
 
+/**
+ * Returns the group with a removed pull request back at the index, for an undo. A pull request that is in the group
+ * already stays in its place. An index past the end puts the pull request last.
+ */
+export function withPullRequestAt(group: PrGroup, pr: GroupPullRequest, index: number): PrGroup {
+    if (group.pullRequests.some(item => prKey(item) === prKey(pr))) return group;
+    const pullRequests = withPullRequest(group, pr).pullRequests.slice(0, -1);
+    pullRequests.splice(Math.max(0, Math.min(index, pullRequests.length)), 0, pr);
+    return { ...group, pullRequests };
+}
+
 function uniquePullRequests(list: GroupPullRequest[]): GroupPullRequest[] {
     const seen = new Set<string>();
     const result: GroupPullRequest[] = [];
@@ -479,6 +490,24 @@ export function withoutComment(review: GroupReviewResult, id: string): GroupRevi
         ...review,
         comments: review.comments?.filter(comment => comment.id !== id),
         counts: counts ? { ...review.counts, [removed.key]: { ...counts, [field]: Math.max(0, counts[field] - 1) } } : review.counts
+    };
+}
+
+/**
+ * Returns the review with a removed comment back at the index, for an undo. The counts of its pull request go up by
+ * one. A comment with the same ID stays as it is.
+ */
+export function withCommentAt(review: GroupReviewResult, comment: GroupReviewComment, index: number): GroupReviewResult {
+    const comments = review.comments ?? [];
+    if (comments.some(item => item.id === comment.id)) return review;
+    const next = [...comments];
+    next.splice(Math.max(0, Math.min(index, next.length)), 0, comment);
+    const counts = review.counts[comment.key];
+    const field = comment.path ? 'comments' : 'notes';
+    return {
+        ...review,
+        comments: next,
+        counts: counts ? { ...review.counts, [comment.key]: { ...counts, [field]: counts[field] + 1 } } : review.counts
     };
 }
 

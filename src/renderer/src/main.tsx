@@ -6,7 +6,8 @@ import '@fontsource/jetbrains-mono/700.css';
 import './components/ui/ui.css';
 import './styles.css';
 import { App } from './App';
-import { confirmDialog, DialogHost } from './components/ConfirmDialog';
+import { confirmDialog, DialogHost, dialogOpen } from './components/ConfirmDialog';
+import { isPageUndoKey, undoLast } from './components/undo';
 import { PromptFillHost } from './prompts/PromptFillDialog';
 import { ContextMenuHost } from './components/ContextMenu';
 import { UpdateNotice } from './components/UpdateNotice';
@@ -69,6 +70,14 @@ window.addEventListener(
     },
     true
 );
+
+// ⌘Z (Ctrl+Z) undoes the last destructive action of the page, for example a removed comment. A text field, an editor,
+// and a terminal keep ⌘Z for their own undo, so this listener is in the bubble phase and skips them.
+const mac = navigator.platform.toLowerCase().startsWith('mac');
+window.addEventListener('keydown', event => {
+    if (event.defaultPrevented || dialogOpen() || !isPageUndoKey(event, mac)) return;
+    if (undoLast()) event.preventDefault();
+});
 
 // The main process asks some questions (for example "Stop and Quit") in the dialog of the page.
 // A question can end without an answer, for example the approval of an MCP tool after its timeout.

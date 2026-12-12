@@ -19562,6 +19562,39 @@ button.pr-summary-cell:hover {
     }
 }
 
+/* A toast with a button, for example "Undo". The bar at the bottom shrinks until the toast closes. */
+.update-notice.toast.with-action {
+    position: relative;
+    overflow: hidden;
+}
+
+.toast .toast-timer {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 2px;
+    background: var(--accent);
+    transform-origin: left;
+    animation-name: toast-timer;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+}
+
+/* The time stops while the pointer is on the toast. The bar stops too. */
+.toast:hover .toast-timer {
+    animation-play-state: paused;
+}
+
+@keyframes toast-timer {
+    from {
+        transform: scaleX(1);
+    }
+    to {
+        transform: scaleX(0);
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .corner-notices > .update-notice.toast {
         animation: none;

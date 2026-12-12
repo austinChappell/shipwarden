@@ -11,9 +11,11 @@ import {
     reviewComment,
     withCommentsSent,
     withCommentText,
+    withCommentAt,
     withoutComment,
     type GroupReviewComment,
     type GroupReviewCounts,
+    type GroupReviewResult,
     type PrGroup
 } from '@shared/pr-groups';
 import type { ReviewStrictness } from '@shared/review-strictness';
@@ -230,24 +232,37 @@ export function dismissGroupError(groupId: string): void {
 /**
  * Removes the last review of a group: its summary and its saved comments. The agent review comments that wait in the
  * review of each pull request of the group also go, as for "Clear agent review" of one pull request. The comments of
- * the user stay. A review that runs continues.
+ * the user stay. A review that runs continues. Returns a function that puts the review and the agent comments back.
  */
-export async function clearGroupReview(groupId: string): Promise<void> {
+export async function clearGroupReview(groupId: string): Promise<() => Promise<void>> {
     const group = cachedGroup(groupId);
     if (!group) throw new Error('The group does not exist anymore.');
-    for (const pr of group.pullRequests) reviewStore.clearAgentReview(pr.repo, pr.number);
+    const review = group.lastReview;
+    const undoComments = group.pullRequests.map(pr => reviewStore.withUndo(pr.repo, pr.number, () => reviewStore.clearAgentReview(pr.repo, pr.number)));
     await updateGroup(groupId, ({ lastReview: _removed, ...rest }) => rest);
+    // The undo puts the review back. A new review of the group after the clear wins, so the undo then fails.
+    return async () => {
+        if (!review) return;
+        const current = cachedGroup(groupId);
+        if (!current) throw new Error('The group does not exist anymore.');
+        if (current.lastReview) throw new Error('The group has a new review. ShipWarden keeps the new review.');
+        await updateGroup(groupId, item => (item.lastReview ? item : { ...item, lastReview: review }));
+        for (const undo of undoComments) undo();
+    };
 }
 
 /**
  * Changes the text of a comment of the last review of a group. Without `body`, removes the comment. The agent comment
  * that waits in the review of its pull request changes in the same way. Throws an error for a wrong ID or an empty text.
+ * Returns a function that puts the old comment back.
  */
-export async function editGroupReviewComment(groupId: string, id: string, body: string | undefined): Promise<void> {
+export async function editGroupReviewComment(groupId: string, id: string, body: string | undefined): Promise<() => Promise<void>> {
     const group = cachedGroup(groupId);
     if (!group) throw new Error('The group does not exist anymore.');
     if (!group.lastReview) throw new Error(`The group "${group.name}" has no review.`);
     const before = reviewComment(group.lastReview, id);
+    const index = (group.lastReview.comments ?? []).indexOf(before);
+    const reviewAt = group.lastReview.at;
     const now = Date.now();
     // The pure functions check the ID and the text before the save. An error rejects the promise and changes nothing.
     const change = (current: PrGroup): PrGroup => {
@@ -260,10 +275,28 @@ export async function editGroupReviewComment(groupId: string, id: string, body: 
     change(group);
     await updateGroup(groupId, change);
     const pr = group.pullRequests.find(item => prKey(item) === before.key);
+    let undoPending = () => {};
     if (pr && before.path && before.line && before.side) {
         const match = { path: before.path, line: before.line, side: before.side, body: before.body };
-        reviewStore.replaceAgentComment(pr.repo, pr.number, match, body?.trim());
+        undoPending = reviewStore.withUndo(pr.repo, pr.number, () => reviewStore.replaceAgentComment(pr.repo, pr.number, match, body?.trim()));
     }
+    // The undo puts the old comment back in the same review. A new review of the group after the change wins.
+    return async () => {
+        const current = cachedGroup(groupId);
+        if (!current) throw new Error('The group does not exist anymore.');
+        if (current.lastReview?.at !== reviewAt) throw new Error('The group has a new review. ShipWarden keeps the new review.');
+        await updateGroup(groupId, item => {
+            if (item.lastReview?.at !== reviewAt) return item;
+            const kept = withoutCommentIfPresent(item.lastReview, id);
+            return { ...item, lastReview: withCommentAt(kept, before, index) };
+        });
+        undoPending();
+    };
+}
+
+/** Returns the review without the comment of the ID. A review without that comment stays the same. */
+function withoutCommentIfPresent(review: GroupReviewResult, id: string): GroupReviewResult {
+    return review.comments?.some(comment => comment.id === id) ? withoutComment(review, id) : review;
 }
 
 /** The result of `sendToGroupAgents` and `sendGroupReviewComments`. */

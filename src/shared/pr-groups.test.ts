@@ -12,6 +12,8 @@ import {
     withCommentsSent,
     withCommentText,
     withoutComment,
+    withCommentAt,
+    withPullRequestAt,
     type GroupReviewResult,
     type PrGroup,
     groupFolderNote,
@@ -76,6 +78,17 @@ describe('groups', () => {
         const group = withPullRequest(newGroup(1), { repo: api, number: 1 });
         expect(withPullRequest(group, { repo: api, number: 1 })).toBe(group);
         expect(withPullRequest(group, { repo: web, number: 1 }).pullRequests.map(prKey)).toEqual(['octo/api#1', 'octo/web#1']);
+    });
+
+    it('puts a removed pull request back at its index, once', () => {
+        const group = newGroup(1, 'x', [
+            { repo: api, number: 1 },
+            { repo: azure, number: 3 }
+        ]);
+        const keys = (value: typeof group) => value.pullRequests.map(prKey);
+        expect(keys(withPullRequestAt(group, { repo: web, number: 2 }, 1))).toEqual(['octo/api#1', 'octo/web#2', 'azure:contoso/Web/app#3']);
+        expect(keys(withPullRequestAt(group, { repo: web, number: 2 }, 9))).toEqual(['octo/api#1', 'azure:contoso/Web/app#3', 'octo/web#2']);
+        expect(withPullRequestAt(group, { repo: api, number: 1 }, 1)).toBe(group);
     });
 
     it('refuses more than the maximum of pull requests', () => {
@@ -281,6 +294,14 @@ describe('saved group review comments', () => {
         expect(removed.comments?.map(comment => comment.id)).toEqual(['c1']);
         expect(removed.counts).toEqual({ 'octo/api#1': { comments: 1, notes: 0 }, 'octo/web#2': { comments: 0, notes: 0 } });
         expect(() => withoutComment(review(), 'c9')).toThrow('The review has no comment c9.');
+    });
+
+    it('puts a removed comment back at its index, and counts it again', () => {
+        const counts = { 'octo/api#1': { comments: 1, notes: 0 }, 'octo/web#2': { comments: 0, notes: 1 } };
+        const before = review({ counts });
+        const removed = withoutComment(before, 'c1');
+        expect(withCommentAt(removed, before.comments?.[0] as never, 0)).toEqual(before);
+        expect(withCommentAt(before, before.comments?.[0] as never, 1)).toBe(before);
     });
 
     it('marks the sent comments', () => {

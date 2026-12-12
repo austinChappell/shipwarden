@@ -87,6 +87,7 @@ import {
     type ChipTone
 } from '../components/ui';
 import { alertDialog, confirmDialog, promptDialog } from '../components/ConfirmDialog';
+import { offerUndo } from '../components/undo';
 import { showContextMenu } from '../components/ContextMenu';
 import { radioGroupKeys } from '../components/keyboard';
 import { Markdown, renderMarkdown } from '../components/Markdown';
@@ -107,7 +108,7 @@ import { cachedPlan, createPlan, removePlan, updatePlan, useExploreState } from 
 import { planRunner } from './plan-runner';
 import { PlanTitle } from './PlanTitle';
 import { CoordinatorRun } from './CoordinatorRun';
-import { planPullRequests, syncPlanGroup, usePlanGroup } from './plan-group';
+import { planPullRequests, removePlanStep, syncPlanGroup, usePlanGroup } from './plan-group';
 import {
     addPullRequestStep,
     canPromptStep,
@@ -122,6 +123,7 @@ import {
     sendReviewToAgent
 } from './plan-actions';
 import { moveKeyTo } from '../components/reorder';
+import { stepRemoveProblem, withStepAt } from '@shared/plan-edits';
 import { useReorder } from '../components/use-reorder';
 import { MAX_GROUP_PULL_REQUESTS, parsePullRequestLink, type PrGroup } from '@shared/pr-groups';
 import { branchSummariesQuery } from '../github/use-branch-status';
@@ -412,6 +414,39 @@ function PlanEditor({ plan, project: savedProject, projects, repoLabel, repoColo
     const edit = (change: (current: Plan) => Plan) => {
         dirty.current = true;
         setDraft(change);
+    };
+    /** False after the page closes. Then an undo changes the saved plan, because the draft of the page is gone. */
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
+    /** Asks the user, then removes a step of the draft. A step without a title and a description goes at once. A toast offers the undo. */
+    const removeStep = async (step: PlanStep) => {
+        const index = draftRef.current.steps.findIndex(item => item.id === step.id);
+        if (index < 0) return;
+        const title = step.title.trim() || 'No title';
+        const empty = !step.title.trim() && !step.description.trim();
+        if (!empty) {
+            const ok = await confirmDialog({
+                title: `Remove step ${index + 1}?`,
+                message: `The step "${title}" goes from the plan.`,
+                confirmLabel: 'Remove',
+                danger: true
+            });
+            if (!ok) return;
+        }
+        edit(current => ({ ...current, steps: current.steps.filter(item => item.id !== step.id) }));
+        offerUndo({
+            title: `Removed step ${index + 1}`,
+            detail: title,
+            undo: async () => {
+                if (mounted.current) edit(current => withStepAt(current, step, index));
+                else await updatePlan(plan.id, current => withStepAt(current, step, index));
+            }
+        });
     };
     const editStep = (id: string, patch: Partial<PlanStep>) =>
         edit(current => {
@@ -778,7 +813,7 @@ function PlanEditor({ plan, project: savedProject, projects, repoLabel, repoColo
                                                 return { ...current, steps };
                                             })
                                         }
-                                        onRemove={() => edit(current => ({ ...current, steps: current.steps.filter(item => item.id !== step.id) }))}
+                                        onRemove={() => void removeStep(step)}
                                         reorder={{
                                             dragProps: reorder.itemProps(step.id),
                                             dropClass: reorder.dropClass(step.id),
@@ -1659,7 +1694,7 @@ function StepCard({
                 ...(index < count - 1 ? [{ id: 'down', label: 'Move down' }] : []),
                 { id: 'skip', label: step.skip ? 'Include the step' : 'Skip the step' },
                 ...(reviewed ? [{ id: 'unreview', label: 'Mark as not reviewed' }] : []),
-                { id: 'remove', label: 'Remove the step', danger: true }
+                { id: 'remove', label: 'Remove the step…', danger: true }
             ],
             anchor
         );
@@ -2288,6 +2323,28 @@ function restackDetail(step: PlanStep): { text: string; tone?: string } | undefi
     }
 }
 
+/**
+ * Asks the user, then removes a step from a plan that ran. Its pull request goes from the PR group of the plan too. The
+ * pull request, the branch, and the worktree stay. A toast offers the undo.
+ */
+async function removeRunStep(plan: Plan, step: PlanStep, act: (work: () => Promise<unknown>) => Promise<void>): Promise<void> {
+    const index = plan.steps.indexOf(step);
+    const problem = stepRemoveProblem(plan, step.id);
+    if (problem) {
+        await alertDialog(`ShipWarden cannot remove step ${index + 1} now`, problem);
+        return;
+    }
+    const parts = [`The step "${step.title}" goes from the plan.`];
+    if (step.pr) parts.push(`Pull request #${step.pr.number} goes from the PR group of the plan. The pull request stays open on its site.`);
+    if (step.worktreePath) parts.push('The branch and the worktree of the step stay.');
+    const ok = await confirmDialog({ title: `Remove step ${index + 1}?`, message: parts.join('\n\n'), confirmLabel: 'Remove', danger: true });
+    if (!ok) return;
+    await act(async () => {
+        const undo = await removePlanStep(plan.id, step.id);
+        offerUndo({ title: `Removed step ${index + 1}`, detail: step.pr ? `${step.title} · #${step.pr.number}` : step.title, undo });
+    });
+}
+
 /** One step in the run: the title, the pull request, the review, the checks and the next action. */
 function RunStepRow({
     step,
@@ -2338,7 +2395,9 @@ function RunStepRow({
                 ...(!finished && step.status === 'running' ? [{ id: 'check', label: 'Check for a commit now' }] : []),
                 ...(step.status !== 'running' ? [{ id: 'link', label: step.pr ? 'Change the pull request…' : 'Link a pull request…' }] : []),
                 ...(!finished && isOpen ? [{ id: 'done', label: 'Mark as done' }] : []),
-                ...(!finished && (isOpen || step.status === 'pending') ? [{ id: 'skip', label: 'Skip the step' }] : [])
+                ...(!finished && (isOpen || step.status === 'pending') ? [{ id: 'skip', label: 'Skip the step' }] : []),
+                { type: 'separator' as const },
+                { id: 'remove', label: 'Remove the step…', danger: true }
             ],
             anchor
         );
@@ -2350,6 +2409,7 @@ function RunStepRow({
         if (choice === 'link') void linkPullRequest();
         if (choice === 'done') void act(() => planRunner.markDone(plan.id, step.id));
         if (choice === 'skip') void act(() => planRunner.skipStep(plan.id, step.id));
+        if (choice === 'remove') void removeRunStep(plan, step, act);
     };
 
     let action: ReactNode = null;

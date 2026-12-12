@@ -345,7 +345,8 @@ export const OPS: readonly OpSpec[] = [
     {
         name: 'plan.step.remove',
         title: 'Remove a step from a plan',
-        description: 'Removes a step that did not start.',
+        description:
+            'Removes a step from a plan. A step that did not start can always go. A step that started can go only when the plan does not run and the step is not active. Its pull request also goes from the PR group of the plan. The pull request and the branch stay.',
         kind: 'write',
         params: [PLAN, STEP]
     },
@@ -464,6 +465,14 @@ export const OPS: readonly OpSpec[] = [
             'Removes the last review of a PR group: its summary and all its comments. The agent comments that wait in the review of each pull request also go. The comments of the user stay.',
         kind: 'confirm',
         params: [GROUP]
+    },
+    {
+        name: 'group.pr.remove',
+        title: 'Remove a pull request from a PR group',
+        description:
+            'Removes a pull request from a PR group. When a plan made the group, the step of the pull request also goes from the plan. The pull request and its branch stay. The plan must not run, and the step must not be active.',
+        kind: 'confirm',
+        params: [GROUP, { ...PR_PARAM, required: true, positional: true }]
     },
 
     /* Automations ------------------------------------------------------------------------------------------------------ */

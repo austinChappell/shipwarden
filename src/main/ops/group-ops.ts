@@ -2,11 +2,13 @@ import { MAX_BATCH_PROMPT } from '@shared/batch-prompt';
 import type { CliResult } from '@shared/cli';
 import { formatAgo, pluralize } from '@shared/format';
 import { repoLabel } from '@shared/github';
-import { findPlan } from '@shared/plan-edits';
+import { findPlan, stepRemoveProblem } from '@shared/plan-edits';
+import { stepPrKey } from '@shared/plan-group-order';
 import {
     commentPlace,
     findGroup,
     groupPullRequestKeys,
+    parsePullRequestLink,
     prKey,
     reviewComment,
     selectReviewComments,
@@ -170,6 +172,27 @@ export const GROUP_OPS: Record<string, OpHandler> = {
         );
         const result = await call.page({ action: 'group.review.comment', groupId: group.id, commentId: comment.id });
         return { message: result.message };
+    },
+
+    'group.pr.remove': async call => {
+        const group = await groupOf(call);
+        const wanted = call.text('pr') ?? '';
+        const parsed = parsePullRequestLink(wanted.trim());
+        if (!parsed) throw new CliError('badRequest', `"${wanted}" is not a pull request. Give its web address, or "owner/name#number".`);
+        const key = prKey(parsed).toLowerCase();
+        const pr = group.pullRequests.find(item => prKey(item).toLowerCase() === key);
+        if (!pr) {
+            const keys = group.pullRequests.map(prKey).join(', ');
+            throw new CliError('notFound', `The PR group "${group.name}" does not have ${prKey(parsed)}. Its pull requests are: ${keys || 'none'}.`);
+        }
+        const plan = group.planId ? (await call.service.plans()).find(item => item.id === group.planId) : undefined;
+        const step = plan?.steps.find(item => stepPrKey(item) === key);
+        const problem = plan && step ? stepRemoveProblem(plan, step.id) : undefined;
+        if (problem) throw new CliError('badRequest', `${prKey(pr)} is a step of the plan "${plan?.title}". ${problem}`);
+        const alsoStep =
+            plan && step ? ` Step ${plan.steps.indexOf(step) + 1} "${clip(step.title, 80)}" also goes from the plan "${clip(plan.title, 80)}".` : '';
+        await call.approve(`Remove ${prKey(pr)} from the PR group "${clip(group.name, 80)}".${alsoStep}`);
+        return { message: (await call.page({ action: 'group.pr.remove', groupId: group.id, key: prKey(pr) })).message };
     },
 
     'group.review.clear': async call => {
