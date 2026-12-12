@@ -1,3 +1,4 @@
+import { promptText } from './prompt-text';
 import { MCP_SERVER_NAME, MCP_TOKEN_ENV, opencodeMcpServers } from './mcp';
 
 /**
@@ -288,7 +289,9 @@ function stateChangeOf(event: string, payload: Record<string, unknown>, current?
             return { state: 'idle' };
         case 'UserPromptSubmit':
         case 'BeforeAgent': {
-            const prompt = text(payload.prompt);
+            // Remove the tags that Claude Code adds, for example around pasted text or a shell command.
+            const raw = text(payload.prompt);
+            const prompt = raw ? promptText(raw) : undefined;
             return { state: 'working', message: 'Reading your prompt', newTurn: true, ...(prompt ? { prompt: oneLine(prompt, 120) } : {}) };
         }
         case 'PreToolUse':

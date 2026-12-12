@@ -23,6 +23,17 @@ import {
 } from './agents';
 
 describe('agentStateFromHook', () => {
+    it('removes the tags of Claude Code from the prompt', () => {
+        expect(agentStateFromHook('UserPromptSubmit', { prompt: '<pasted_content id="3b4d">\nRebase PR #12\n</pasted_content id="3b4d">' })).toEqual({
+            state: 'working',
+            message: 'Reading your prompt',
+            newTurn: true,
+            prompt: 'Rebase PR #12'
+        });
+        expect(agentStateFromHook('UserPromptSubmit', { prompt: '<bash-input>yarn test</bash-input>' })).toMatchObject({ prompt: '! yarn test' });
+        expect(agentStateFromHook('UserPromptSubmit', { prompt: '<system-reminder>x</system-reminder>' })).not.toHaveProperty('prompt');
+    });
+
     it('maps the hook events to agent states', () => {
         expect(agentStateFromHook('SessionStart', { source: 'startup' })).toEqual({ state: 'idle' });
         expect(agentStateFromHook('UserPromptSubmit', { prompt: '  Fix the\nlogin page ' })).toEqual({
