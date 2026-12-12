@@ -34,13 +34,14 @@ const comment = (id: string, login: string, typename = 'User') => ({
 describe('DashboardLoader.dashboardPullRequests', () => {
     it('lists the review requests and only the pull requests of the user that need an action', async () => {
         const { client, calls } = fakeClient(call => {
+            if (queryHas(call, 'pageInfo { hasNextPage }')) return { nodes: [] };
             const q = (call.body as { q: string }).q;
             if (q.includes('review-requested:@me')) return { viewer: { login: 'me' }, search: { nodes: [pr('R1', { author: { login: 'bo' } }), {}] } };
             if (q.includes('reviewed-by:@me')) return { viewer: { login: 'me' }, search: { nodes: [] } };
             return { viewer: { login: 'me' }, search: { nodes: [pr('M2'), pr('M3', { commits: { nodes: [] } })] } };
         });
         const result = await new DashboardLoader(client).dashboardPullRequests(['acme']);
-        expect(calls.map(call => (call.body as { q: string }).q)).toEqual([
+        expect(calls.flatMap(call => (call.body as { q?: string }).q ?? [])).toEqual([
             'user:acme archived:false is:pr is:open draft:false review-requested:@me sort:updated-desc',
             'user:acme archived:false is:pr is:open author:@me sort:updated-desc',
             'user:acme archived:false is:pr is:open draft:false reviewed-by:@me -author:@me sort:updated-desc'
@@ -57,6 +58,30 @@ describe('DashboardLoader.dashboardPullRequests', () => {
             }
         ]);
         expect(result.myPullRequests.map(item => [item.number, item.reasons])).toEqual([[2, ['ci-failing']]]);
+        // Only the pull request with a failed rollup loads its checks again.
+        expect(calls.filter(call => queryHas(call, 'pageInfo { hasNextPage }')).map(call => call.body)).toEqual([{ ids: ['M2'] }]);
+    });
+
+    it('does not show "CI failing" when only a replaced run failed', async () => {
+        const job = (runId: number, conclusion: string) => ({
+            __typename: 'CheckRun',
+            status: 'COMPLETED',
+            conclusion,
+            checkSuite: { status: 'COMPLETED', workflowRun: { databaseId: runId, event: 'pull_request', workflow: { databaseId: 7 } } }
+        });
+        const { client } = fakeClient(call => {
+            if (queryHas(call, 'pageInfo { hasNextPage }')) {
+                const contexts = { pageInfo: { hasNextPage: false }, nodes: [job(1, 'FAILURE'), job(2, 'SUCCESS')] };
+                return { nodes: [{ id: 'M2', commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } }] };
+            }
+            const q = (call.body as { q: string }).q;
+            return {
+                viewer: { login: 'me' },
+                search: { nodes: q.includes('author:@me') && !q.includes('-author') ? [pr('M2', { reviewDecision: 'APPROVED' })] : [] }
+            };
+        });
+        const result = await new DashboardLoader(client).dashboardPullRequests(['acme']);
+        expect(result.myPullRequests.map(item => [item.number, item.reasons])).toEqual([[2, ['ready-to-merge']]]);
     });
 });
 

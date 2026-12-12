@@ -108,5 +108,51 @@ describe('fetchRepoPullRequests', () => {
         expect(calls.filter(call => queryHas(call, 'reviewThreads'))).toHaveLength(2);
         expect(most).toBe(2);
         expect(result.pullRequests.every(pr => pr.sinceReview?.newCommits === 1)).toBe(true);
+        expect(calls.filter(call => queryHas(call, 'pageInfo { hasNextPage }'))).toHaveLength(0);
+    });
+
+    it('removes the failed checks of a replaced run from the CI state', async () => {
+        const rollup = (state: string) => ({
+            nodes: [
+                {
+                    commit: {
+                        statusCheckRollup: {
+                            state,
+                            contexts: {
+                                checkRunCountsByState: [
+                                    { state: 'FAILURE', count: 1 },
+                                    { state: 'SUCCESS', count: 1 }
+                                ],
+                                statusContextCountsByState: []
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+        const job = (runId: number, conclusion: string) => ({
+            __typename: 'CheckRun',
+            status: 'COMPLETED',
+            conclusion,
+            checkSuite: { status: 'COMPLETED', workflowRun: { databaseId: runId, event: 'pull_request', workflow: { databaseId: 7 } } }
+        });
+        const { client, calls } = fakeClient(call => {
+            if (queryHas(call, 'pageInfo { hasNextPage }')) {
+                const contexts = { pageInfo: { hasNextPage: false }, nodes: [job(1, 'FAILURE'), job(2, 'SUCCESS')] };
+                return { nodes: [{ id: 'PR2', commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } }] };
+            }
+            return {
+                viewer: { login: 'me' },
+                repository: { pushedAt: null, pullRequests: { totalCount: 2, nodes: [node(3, { commits: rollup('SUCCESS') })] } },
+                requested: { nodes: [] },
+                reviewed: { nodes: [] },
+                mine: { nodes: [node(2, { viewerDidAuthor: true, mergeable: 'MERGEABLE', commits: rollup('FAILURE') })] }
+            };
+        });
+        const result = await fetchRepoPullRequests(client, { owner: 'acme', name: 'api' });
+        expect(calls.filter(call => queryHas(call, 'pageInfo { hasNextPage }')).map(call => call.body)).toEqual([{ ids: ['PR2'] }]);
+        const pr = result.pullRequests.find(item => item.number === 2)!;
+        expect(pr.actions).toEqual([]);
+        expect(pr.checks).toEqual({ state: 'SUCCESS', failing: 0, pending: 0, total: 1 });
     });
 });
