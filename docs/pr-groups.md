@@ -24,7 +24,13 @@ On the page of the group:
 - Paste the link of a pull request, or write `owner/name#12`, and select "Add".
 - Write a note for the agent, for example the merge order, or how the pull requests depend on each other.
 - The agent gets the pull requests in the order of the list. It runs in the copy of the first pull request. Drag a row
-  to move a pull request up or down.
+  to move a pull request up or down. In the group of a plan, the steps of the plan get the same order.
+- × on a row removes the pull request from the group. ShipWarden asks first. In the group of a plan, the step of the
+  pull request also goes from the plan, so the plan and the group keep the same pull requests. The pull request and its
+  branch stay. A step that is active, or a step of a plan that runs, cannot go. Pause the plan first.
+  `shipwarden group pr remove <group> <pr>` and the MCP tool `group_pr_remove` do the same.
+
+"Clear review", "Remove" on a comment, and × on a pull request show a toast with "Undo". See [Undo](#undo).
 
 ## Review the group
 
@@ -98,6 +104,19 @@ The agent in the worktree of the head branch of each pull request gets the reque
 gets a new worktree. A merged or closed pull request cannot get it.
 
 The page of a plan shows the same comments under its steps, and a "Review" card that sends the selected comments.
+
+### Undo
+
+A destructive action asks first. Then a toast shows "Undo" and a bar that tells the time until the toast closes. The
+time stops while the pointer is on the toast. ⌘Z (Ctrl+Z) undoes the last action, also after the toast closed. A text
+field, the editor, and the terminal keep ⌘Z for their own undo. These actions have an undo:
+
+- "Clear review". The summary, the comments, and the agent comments that wait in the review of each pull request come
+  back. When the group has a new review, the undo keeps the new review and does nothing.
+- "Remove" on a comment. The comment comes back at its place, with its agent comment in the review of its pull request.
+- × on a pull request. The pull request comes back at its place. In the group of a plan, its step comes back too.
+- "Clear" in the chat about a review comment. The messages come back.
+- "Remove the step…" on the page of a plan. See [Plans](plans.md#remove-a-step).
 
 ### The agents
 

@@ -487,6 +487,36 @@ describe('the plan operations', () => {
         expect(pages).toEqual([]);
     });
 
+    it('removes a step that did not start with the approval of the worktree, and asks for each step that started', async () => {
+        const pr = { number: 7, url: 'https://github.com/o/app/pull/7', base: 'main' };
+        const done = plan({ status: 'done', steps: [{ ...plan().steps[0], status: 'done', pr }, plan().steps[1]] });
+        const { run, pages, approvals } = setup({ plans: [done] });
+        await run('plan.step.remove', { plan: 'plan1', step: '2' });
+        expect(approvals[0]).toMatchObject({ tool: 'plan.step.remove' });
+        expect(approvals[0]).not.toHaveProperty('once');
+        await run('plan.step.remove', { plan: 'plan1', step: '1' });
+        expect(approvals[1]).toMatchObject({ tool: 'plan.step.remove', once: true });
+        expect(approvals[1].summary).toContain('Its pull request #7 goes from the PR group of the plan.');
+        expect(pages).toEqual([
+            { action: 'plan.edit', planId: 'plan1', edit: { kind: 'step.remove', stepId: 's2' } },
+            { action: 'plan.edit', planId: 'plan1', edit: { kind: 'step.remove', stepId: 's1' } }
+        ]);
+    });
+
+    it('refuses to remove a step that started while the plan runs, before the approval', async () => {
+        const running = plan({
+            status: 'running',
+            steps: [
+                { ...plan().steps[0], status: 'done' },
+                { ...plan().steps[1], status: 'running' }
+            ]
+        });
+        const { run, approvals } = setup({ plans: [running] });
+        await expect(run('plan.step.remove', { plan: 'plan1', step: '1' })).rejects.toThrow('Pause the plan first');
+        await expect(run('plan.step.remove', { plan: 'plan1', step: '2' })).rejects.toThrow('Step 2 is active.');
+        expect(approvals).toEqual([]);
+    });
+
     it('gives an error for a title that two plans have', async () => {
         const { run } = setup({ plans: [plan(), plan({ id: 'plan2' })] });
         await expect(run('plan.get', { plan: 'Login plan' })).rejects.toThrow('plan1, plan2');
@@ -570,6 +600,27 @@ describe('the PR group operations', () => {
         await run('group.review.comment.remove', { group: 'g1', comment: 'c3' });
         expect(approvals[0]).toMatchObject({ tool: 'group.review.comment.remove', once: true });
         expect(pages).toEqual([{ action: 'group.review.comment', groupId: 'g1', commentId: 'c3' }]);
+    });
+
+    it('removes a pull request from a group, with the step of its plan, after an approval for each call', async () => {
+        const pr = { number: 7, url: 'https://github.com/o/app/pull/7', base: 'main' };
+        const done = plan({ status: 'done', steps: [{ ...plan().steps[0], status: 'done', pr }, plan().steps[1]] });
+        const { run, pages, approvals } = setup({ plans: [done] });
+        await expect(run('group.pr.remove', { group: 'g1', pr: 'o/app#9' })).rejects.toThrow('Its pull requests are: o/app#7, o/api#3.');
+        await expect(run('group.pr.remove', { group: 'g1', pr: 'nope' })).rejects.toThrow('is not a pull request');
+        expect(approvals).toEqual([]);
+        await run('group.pr.remove', { group: 'g1', pr: 'https://github.com/O/App/pull/7' });
+        expect(approvals[0]).toMatchObject({ tool: 'group.pr.remove', once: true });
+        expect(approvals[0].summary).toContain('Step 1 "First" also goes from the plan "Login plan".');
+        expect(pages).toEqual([{ action: 'group.pr.remove', groupId: 'g1', key: 'o/app#7' }]);
+    });
+
+    it('refuses to remove a pull request whose step is active, before the approval', async () => {
+        const pr = { number: 7, url: 'https://github.com/o/app/pull/7', base: 'main' };
+        const active = plan({ status: 'paused', steps: [{ ...plan().steps[0], status: 'attention', pr }, plan().steps[1]] });
+        const { run, approvals } = setup({ plans: [active] });
+        await expect(run('group.pr.remove', { group: 'g1', pr: 'o/app#7' })).rejects.toThrow('Step 1 is active.');
+        expect(approvals).toEqual([]);
     });
 
     it('asks for each clear of a review', async () => {

@@ -279,13 +279,19 @@ export const PLAN_OPS: Record<string, OpHandler> = {
     async 'plan.step.remove'(call) {
         const plan = await planOf(call);
         const step = stepOf(call, plan);
-        return edit(
-            call,
-            plan,
-            { kind: 'step.remove', stepId: step.id },
-            `Remove step ${plan.steps.indexOf(step) + 1} "${clip(step.title, 80)}"`,
-            saved => `Removed the step. The plan has ${saved.steps.length} steps.`
+        const change: PlanEdit = { kind: 'step.remove', stepId: step.id };
+        checkEdit(plan, change, call.now());
+        const number = plan.steps.indexOf(step) + 1;
+        const pr = step.pr ? ` Its pull request #${step.pr.number} goes from the PR group of the plan. The pull request stays open.` : '';
+        // A step that started has a branch, and possibly a pull request. Each removal of such a step needs an approval.
+        await call.approve(
+            `Remove step ${number} "${clip(step.title, 80)}" from the plan "${clip(plan.title, 80)}".${pr}`,
+            undefined,
+            step.status !== 'pending'
         );
+        const result = await call.page({ action: 'plan.edit', planId: plan.id, edit: change });
+        const saved = result.plan ?? plan;
+        return { message: `Removed the step. The plan has ${saved.steps.length} steps.\n\n${planText(saved)}`, plan: saved };
     },
 
     async 'plan.step.move'(call) {

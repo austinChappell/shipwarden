@@ -177,7 +177,9 @@ export type CliPageRequest =
     | { action: 'group.prompt'; groupId: string; keys: string[]; prompt: string; push: boolean }
     | { action: 'group.review.clear'; groupId: string }
     /** Changes the text of a comment of the last review of a PR group. Without `body`, removes the comment. */
-    | { action: 'group.review.comment'; groupId: string; commentId: string; body?: string };
+    | { action: 'group.review.comment'; groupId: string; commentId: string; body?: string }
+    /** Removes a pull request from a PR group, by `prKey`. The step of the pull request goes from the plan of the group too. */
+    | { action: 'group.pr.remove'; groupId: string; key: string };
 
 /** The answer of the page. */
 export interface CliPageResult {

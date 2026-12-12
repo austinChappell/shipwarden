@@ -121,8 +121,46 @@ function stepWith(step: PlanStep, input: StepInput): PlanStep {
     return next;
 }
 
+/**
+ * Returns why the step cannot go from the plan, or undefined when it can go. A step that did not start can always go.
+ * A step that started can go only when the plan does not run and the step is not active. The plan runner finds its
+ * steps by their place in the list, so a change of the list while a step runs can confuse it. A done plan can lose a
+ * step, for example a pull request that the user does not want to merge.
+ */
+export function stepRemoveProblem(plan: Pick<Plan, 'steps' | 'status' | 'coordinator'>, stepId: string): string | undefined {
+    if (plan.coordinator) return 'The plan is a coordinator run. Its agent changes the steps.';
+    const index = plan.steps.findIndex(step => step.id === stepId);
+    if (index < 0) return 'The step does not exist anymore.';
+    const step = plan.steps[index];
+    if (step.status === 'pending') return undefined;
+    if (step.status === 'running' || step.status === 'attention' || step.status === 'failed')
+        return `Step ${index + 1} is active. Skip the step or mark it as done first.`;
+    if (plan.status === 'running') return `The plan is running. Pause the plan first, then remove step ${index + 1}.`;
+    return undefined;
+}
+
+/** Returns the plan without the step. Throws a PlanEditError when the step cannot go (see `stepRemoveProblem`). */
+export function withoutStep<P extends Pick<Plan, 'steps' | 'status' | 'coordinator'>>(plan: P, stepId: string): P {
+    const problem = stepRemoveProblem(plan, stepId);
+    if (problem) throw new PlanEditError(problem);
+    return { ...plan, steps: plan.steps.filter(step => step.id !== stepId) };
+}
+
+/**
+ * Returns the plan with a removed step back at its old index, for an undo. A step with the same ID stays where it is.
+ * An index past the end puts the step last.
+ */
+export function withStepAt<P extends Pick<Plan, 'steps'>>(plan: P, step: PlanStep, index: number): P {
+    if (plan.steps.some(item => item.id === step.id)) return plan;
+    const steps = [...plan.steps];
+    steps.splice(Math.max(0, Math.min(index, steps.length)), 0, step);
+    return { ...plan, steps };
+}
+
 /** Applies an edit to a plan. Returns the new plan. Throws a PlanEditError with a message for the user. */
 export function applyPlanEdit(plan: Plan, edit: PlanEdit, now: number): Plan {
+    // A done plan can lose a step. All other edits need a plan that is not done.
+    if (edit.kind === 'step.remove' && plan.status === 'done') return { ...withoutStep(plan, edit.stepId), updatedAt: now };
     checkPlanCanChange(plan);
     switch (edit.kind) {
         case 'update': {
@@ -173,10 +211,8 @@ export function applyPlanEdit(plan: Plan, edit: PlanEdit, now: number): Plan {
             steps[index] = stepWith(steps[index], edit.step);
             return { ...plan, steps, updatedAt: now };
         }
-        case 'step.remove': {
-            const index = editableStepIndex(plan, edit.stepId);
-            return { ...plan, steps: plan.steps.filter((_step, at) => at !== index), updatedAt: now };
-        }
+        case 'step.remove':
+            return { ...withoutStep(plan, edit.stepId), updatedAt: now };
         case 'step.move': {
             const index = editableStepIndex(plan, edit.stepId);
             const steps = [...plan.steps];

@@ -12,6 +12,7 @@ import { cancelGroupReview, clearGroupReview, editGroupReviewComment, runGroupRe
 import { errorText } from '../util';
 import { confirmDialog } from './ConfirmDialog';
 import { Markdown } from './Markdown';
+import { offerUndo } from './undo';
 import { STRICTNESS_MENU_TITLE, strictnessMenuItems, strictnessTitle } from './review-strictness-menu';
 import { Button, Card, CardBody, CardHeader, Checkbox, Chip, type ChipTone, SplitButton, TextArea } from './ui';
 
@@ -99,7 +100,8 @@ export function GroupReviewCard({ group, onOpenPullRequest, withRun = false, inl
         setError(undefined);
         setResult(undefined);
         try {
-            await clearGroupReview(group.id);
+            const undo = await clearGroupReview(group.id);
+            offerUndo({ title: 'Cleared the group review', detail: group.name, undo });
         } catch (err) {
             setError(errorText(err));
         } finally {
@@ -362,7 +364,8 @@ function CommentRow({
         if (!ok) return;
         setError(undefined);
         try {
-            await editGroupReviewComment(groupId, comment.id, undefined);
+            const undo = await editGroupReviewComment(groupId, comment.id, undefined);
+            offerUndo({ title: 'Removed the comment', detail: place, undo });
         } catch (err) {
             setError(errorText(err));
         }
@@ -568,7 +571,8 @@ export function GroupReviewSummary({ group }: { group: PrGroup }) {
         selection.setBusy(true);
         setError(undefined);
         try {
-            await clearGroupReview(group.id);
+            const undo = await clearGroupReview(group.id);
+            offerUndo({ title: 'Cleared the group review', detail: group.name, undo });
         } catch (err) {
             setError(errorText(err));
         } finally {

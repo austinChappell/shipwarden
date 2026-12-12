@@ -210,14 +210,22 @@ export class OpCall {
 
     /**
      * Asks the user to approve the operation. A "read" operation needs no approval. The key of a "write" approval is
-     * the worktree of the agent, else `key`, else the current worktree, else the home folder.
+     * the worktree of the agent, else `key`, else the current worktree, else the home folder. `once` asks for the
+     * approval of this call only, as for a "confirm" operation. Use it for a call of a "write" operation that is
+     * difficult to undo.
      */
-    async approve(summary: string, key?: string): Promise<void> {
+    async approve(summary: string, key?: string, once = false): Promise<void> {
         if (this.spec.kind === 'read') return;
         const worktree = this.context.caller ?? key ?? (await this.here())?.path ?? this.service.home;
         try {
             await this.service.approve(
-                { worktree, tool: opApproval(this.spec), summary, source: this.context.source, ...(this.spec.kind === 'confirm' ? { once: true } : {}) },
+                {
+                    worktree,
+                    tool: opApproval(this.spec),
+                    summary,
+                    source: this.context.source,
+                    ...(this.spec.kind === 'confirm' || once ? { once: true } : {})
+                },
                 this.signal
             );
         } catch (error) {

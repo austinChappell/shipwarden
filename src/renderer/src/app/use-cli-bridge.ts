@@ -14,6 +14,7 @@ import { automationEngine } from '../automations/engine';
 import { branchSummariesQuery } from '../github/use-branch-status';
 import { clearGroupReview, editGroupReviewComment, loadGroups, sendGroupReviewComments, sendToGroupAgents } from '../github/pr-group-store';
 import { cachedPlan, createPlan, removePlan, updatePlan } from '../plans/plan-queries';
+import { removeGroupPullRequest, removePlanStep } from '../plans/plan-group';
 import { planRunner } from '../plans/plan-runner';
 import { queryClient } from '../query-client';
 import { errorText } from '../util';
@@ -135,6 +136,7 @@ export async function runCliRequest(
         case 'group.prompt':
         case 'group.review.clear':
         case 'group.review.comment':
+        case 'group.pr.remove':
             return runGroupRequest(request);
     }
 }
@@ -143,6 +145,10 @@ export async function runCliRequest(
 async function runGroupRequest(request: Extract<CliPageRequest, { action: `group.${string}` }>): Promise<CliPageResult> {
     // The group of the main process must be in the cache. A page that did not open the Review view did not load it yet.
     await loadGroups();
+    if (request.action === 'group.pr.remove') {
+        await removeGroupPullRequest(request.groupId, request.key);
+        return { message: `Removed ${request.key} from the PR group.` };
+    }
     if (request.action === 'group.review.clear') {
         await clearGroupReview(request.groupId);
         return { message: 'Cleared the review of the PR group.' };
@@ -192,6 +198,12 @@ async function runPlanRequest(request: Extract<CliPageRequest, { action: `plan.$
         }
         case 'plan.edit': {
             planOf(request.planId);
+            // The same function as "Remove the step…" of the plan page. The pull request of the step goes from the PR
+            // group of the plan too.
+            if (request.edit.kind === 'step.remove') {
+                await removePlanStep(request.planId, request.edit.stepId);
+                return { message: 'Saved the plan.', plan: planOf(request.planId) };
+            }
             const saved = await updatePlan(request.planId, plan => applyPlanEdit(plan, request.edit, Date.now()));
             if (!saved) throw new Error('The plan does not exist anymore.');
             return { message: 'Saved the plan.', plan: saved };

@@ -23,7 +23,7 @@ export type AgentReviewState =
     | { status: 'done'; agent: string; comments: number; notes: number }
     | { status: 'error'; error: string };
 
-interface ReviewState {
+export interface ReviewState {
     pending: PendingComment[];
     /** The text of the review that the user writes. It stays when the user changes tabs. */
     body: string;
@@ -77,6 +77,28 @@ export function withoutAgentReview(state: ReviewState): ReviewState {
         body: withoutAgentTexts(state.body, state.agentTexts ?? []),
         agentBody: undefined,
         agentTexts: undefined
+    };
+}
+
+/**
+ * Returns `current` with the parts that an action removed back, for an undo. `before` and `after` are the states just
+ * before and just after the action. The removed pending comments go back to their old places. The review text goes
+ * back only when nobody changed it after the action. A change after the action stays.
+ */
+export function undoReviewChange(before: ReviewState, after: ReviewState, current: ReviewState): ReviewState {
+    const removed = before.pending.filter(item => !after.pending.includes(item) && !current.pending.includes(item));
+    let pending = current.pending;
+    if (removed.length > 0) {
+        // The comments of `before` in their old order, then the comments that came after the action.
+        const keep = new Set([...current.pending, ...removed]);
+        pending = [...before.pending.filter(item => keep.has(item)), ...current.pending.filter(item => !before.pending.includes(item))];
+    }
+    const sameBody = current.body === after.body && before.body !== after.body;
+    return {
+        ...current,
+        pending,
+        ...(sameBody ? { body: before.body, agentBody: before.agentBody, agentTexts: before.agentTexts } : {}),
+        agentReview: current.agentReview ?? (before.agentReview?.status === 'done' ? before.agentReview : undefined)
     };
 }
 
@@ -144,6 +166,18 @@ class ReviewStore {
             ...state,
             pending: body === undefined ? state.pending.filter(item => !same(item)) : state.pending.map(item => (same(item) ? { ...item, body } : item))
         }));
+    }
+
+    /**
+     * Runs `action` on the review state of the pull request, and returns a function that undoes it. The undo puts back
+     * only what the action removed (see `undoReviewChange`).
+     */
+    withUndo(target: RepoTarget, number: number, action: () => void): () => void {
+        const before = this.get(target, number);
+        action();
+        const after = this.get(target, number);
+        if (after === before) return () => {};
+        return () => this.update(target, number, current => undoReviewChange(before, after, current));
     }
 
     /** Accepts a comment from an agent review. The comment then goes out with the review. */

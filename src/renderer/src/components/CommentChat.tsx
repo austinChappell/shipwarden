@@ -10,8 +10,11 @@ import {
     useCommentChat,
     type CommentChatContext
 } from '../github/comment-chat-store';
+import { pluralize } from '@shared/format';
 import { timeAgo } from '../util';
+import { confirmDialog } from './ConfirmDialog';
 import { Markdown } from './Markdown';
+import { offerUndo } from './undo';
 import { Button, TextArea } from './ui';
 
 /** The text of the "Chat" button. It shows the count of messages when the chat has messages. */
@@ -47,6 +50,17 @@ export function CommentChat({ context, useLabel, onUse }: { context: CommentChat
         void sendChatMessage(context, text);
     };
     const last = chat.messages.at(-1);
+    const clear = async () => {
+        const count = chat.messages.length;
+        const ok = await confirmDialog({
+            title: 'Clear the chat?',
+            message: `${count === 1 ? 'The message of the chat goes' : `The ${count} messages of the chat go`}. The review comment stays.`,
+            confirmLabel: 'Clear',
+            danger: true
+        });
+        if (!ok) return;
+        offerUndo({ title: 'Cleared the chat', detail: `${pluralize(count, 'message')} removed`, undo: clearChat(key) });
+    };
     return (
         <div className="comment-chat">
             {chat.messages.map(message => (
@@ -99,7 +113,7 @@ export function CommentChat({ context, useLabel, onUse }: { context: CommentChat
             />
             <div className="row-buttons">
                 {chat.messages.length > 0 && !chat.running && (
-                    <Button variant="link-danger" onClick={() => clearChat(key)}>
+                    <Button variant="link-danger" onClick={() => void clear()}>
                         Clear
                     </Button>
                 )}

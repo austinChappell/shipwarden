@@ -73,10 +73,15 @@ export function cancelChatRun(key: string): void {
     change(key, chat => ({ ...chat, running: undefined }));
 }
 
-/** Removes all messages of the chat and stops its agent run. */
-export function clearChat(key: string): void {
+/**
+ * Removes all messages of the chat and stops its agent run. Returns a function that puts the messages back. The
+ * messages after the clear stay after the old messages.
+ */
+export function clearChat(key: string): () => void {
     cancelChatRun(key);
+    const removed = chats.get(key)?.messages ?? [];
     change(key, chat => ({ ...chat, messages: [], error: undefined }));
+    return () => change(key, chat => ({ ...chat, messages: [...removed, ...chat.messages.filter(message => !removed.includes(message))] }));
 }
 
 /** Returns the text of the lines of the comment in the head commit, or undefined when it is not available. */

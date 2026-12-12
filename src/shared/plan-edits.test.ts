@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyPlanEdit, findPlan, findPlanStep, firstEditableIndex, PlanEditError } from './plan-edits';
+import { applyPlanEdit, findPlan, findPlanStep, firstEditableIndex, PlanEditError, stepRemoveProblem, withStepAt } from './plan-edits';
 import { MAX_PLAN_STEPS, newPlan, newStep, type Plan, type PlanStep } from './plans';
 
 const step = (id: string, change: Partial<PlanStep> = {}): PlanStep => ({ ...newStep('/r/app'), id, title: `Step ${id}`, ...change });
@@ -85,5 +85,35 @@ describe('applyPlanEdit', () => {
         expect(() => applyPlanEdit(plan({ coordinator: { worktree: '/w', depth: 0 } }), add, 5)).toThrow('coordinator run');
         const full = plan({ steps: Array.from({ length: MAX_PLAN_STEPS }, (_item, index) => step(String(index))) });
         expect(() => applyPlanEdit(full, add, 5)).toThrow(`${MAX_PLAN_STEPS} steps or fewer`);
+    });
+});
+
+describe('stepRemoveProblem and withStepAt', () => {
+    it('removes a step that started only when the plan does not run and the step is not active', () => {
+        const done = step('a', { status: 'done', pr: { url: 'https://github.com/o/r/pull/1', number: 1, base: 'main' } });
+        const paused = plan({ status: 'paused', steps: [done, step('b', { status: 'attention' }), step('c')] });
+        expect(stepRemoveProblem(paused, 'a')).toBeUndefined();
+        expect(stepRemoveProblem(paused, 'b')).toBe('Step 2 is active. Skip the step or mark it as done first.');
+        expect(stepRemoveProblem(paused, 'c')).toBeUndefined();
+        expect(stepRemoveProblem(paused, 'x')).toBe('The step does not exist anymore.');
+        expect(stepRemoveProblem({ ...paused, status: 'running' }, 'a')).toBe('The plan is running. Pause the plan first, then remove step 1.');
+        expect(ids(applyPlanEdit(paused, { kind: 'step.remove', stepId: 'a' }, 5))).toEqual(['b', 'c']);
+    });
+
+    it('removes a step from a done plan, but makes no other edit there', () => {
+        const done = plan({ status: 'done', steps: [step('a', { status: 'done' }), step('b', { status: 'done' })] });
+        const removed = applyPlanEdit(done, { kind: 'step.remove', stepId: 'a' }, 5);
+        expect(ids(removed)).toEqual(['b']);
+        expect(removed.updatedAt).toBe(5);
+        expect(() => applyPlanEdit(done, { kind: 'step.move', stepId: 'b', to: 0 }, 5)).toThrow('is done');
+    });
+
+    it('puts a removed step back at its old index, once', () => {
+        const value = plan();
+        const removed = value.steps[1];
+        const without = { ...value, steps: value.steps.filter(item => item.id !== 'b') };
+        expect(ids(withStepAt(without, removed, 1))).toEqual(['a', 'b', 'c']);
+        expect(ids(withStepAt(without, removed, 9))).toEqual(['a', 'c', 'b']);
+        expect(withStepAt(value, removed, 0)).toBe(value);
     });
 });
