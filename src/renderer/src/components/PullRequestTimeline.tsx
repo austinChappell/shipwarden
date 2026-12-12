@@ -17,7 +17,16 @@ import {
     UserPlus,
     type LucideIcon
 } from 'lucide-react';
-import { hostLabel, type GitHubLabel, type GitHubUser, type PullRequest, type PullRequestCommit, type Reaction, type TimelineEvent } from '@shared/github';
+import {
+    hostLabel,
+    type GitHubLabel,
+    type GitHubUser,
+    type PullRequest,
+    type PullRequestCommit,
+    type Reaction,
+    type RepoTarget,
+    type TimelineEvent
+} from '@shared/github';
 import { ReactionAddButton, ReactionList, useReactionState, type ReactionActions } from './Reactions';
 import { commentPrompt, reviewPrompt, reviewThreads } from '../github/agent-prompts';
 import { pluralize } from '@shared/format';
@@ -26,6 +35,8 @@ import { openLink } from '../links';
 import { Markdown } from './Markdown';
 import { buildTimeline, type TimelineItem } from './pr-timeline';
 import { Avatar } from './Avatar';
+import { authorName } from './author-name';
+import { EditHistoryButton } from './EditHistory';
 import { Button, Card, CardBody, Chip, type ChipTone, IconButton } from './ui';
 
 /** The chip tone of a review state: approved is success, changes requested is review. The other states are neutral. */
@@ -70,13 +81,6 @@ function avatarUrlOf(pr: PullRequest, login: string): string | undefined {
 function ActorAvatar({ pr, login }: { pr: PullRequest; login: string | null }) {
     if (!login) return null;
     return <Avatar login={login} url={avatarUrlOf(pr, login)} size={20} className="pr-timeline-actor-avatar" />;
-}
-
-/** A bot login on GitHub ends with "[bot]", for example "codecov[bot]". */
-function authorName(login: string | undefined | null): { name: string; bot: boolean } {
-    if (!login) return { name: 'unknown', bot: false };
-    const bot = login.endsWith('[bot]');
-    return { name: bot ? login.slice(0, -'[bot]'.length) : login, bot };
 }
 
 /**
@@ -343,15 +347,33 @@ function EventRow({ event, pr }: { event: TimelineEvent; pr: PullRequest }) {
     );
 }
 
+/** The "edited" button of a comment or a review. Nothing when nobody changed the text, or without a target. */
+function Edited({
+    target,
+    subjectId,
+    lastEditedAt,
+    editor
+}: {
+    target?: RepoTarget;
+    subjectId: string;
+    lastEditedAt?: string | null;
+    editor?: GitHubUser | null;
+}) {
+    if (!target || !lastEditedAt) return null;
+    return <EditHistoryButton target={target} subjectId={subjectId} lastEditedAt={lastEditedAt} editor={editor} />;
+}
+
 function Row({
     item,
     pr,
+    target,
     reactions,
     onOpenCommit,
     onSendToAgent
 }: {
     item: TimelineItem;
     pr: PullRequest;
+    target?: RepoTarget;
     reactions?: ReactionActions;
     onOpenCommit?(commit: PullRequestCommit): void;
     onSendToAgent?(prompt: string): void;
@@ -369,7 +391,8 @@ function Row({
                     onSendToAgent={onSendToAgent}
                     header={
                         <>
-                            commented <When iso={item.createdAt} />
+                            commented <When iso={item.createdAt} />{' '}
+                            <Edited target={target} subjectId={item.comment.id} lastEditedAt={item.comment.lastEditedAt} editor={item.comment.editor} />
                         </>
                     }
                 />
@@ -390,7 +413,8 @@ function Row({
                     header={
                         <>
                             <Chip tone={reviewStateTone(review.state)}>{REVIEW_STATE_TEXT[review.state] ?? review.state.toLowerCase()}</Chip>{' '}
-                            <When iso={item.createdAt} />
+                            <When iso={item.createdAt} />{' '}
+                            <Edited target={target} subjectId={review.id} lastEditedAt={review.lastEditedAt} editor={review.editor} />
                         </>
                     }
                 />
@@ -448,13 +472,16 @@ function Row({
 /** The activity of a pull request on the Overview tab: comments, reviews, commits and events in one timeline, the oldest first. */
 /** With `onOpenCommit`, a click on a commit shows its diff in ShipWarden. Without it, the SHA is a link to the host. */
 /** With `onSendToAgent`, each comment and review has a button that sends it to the agent. A review prompt also has its open threads. */
+/** With `target`, a changed comment or review has an "edited" button that shows its edit history. */
 export function PullRequestTimeline({
     pr,
+    target,
     reactions,
     onOpenCommit,
     onSendToAgent
 }: {
     pr: PullRequest;
+    target?: RepoTarget;
     reactions?: ReactionActions;
     onOpenCommit?(commit: PullRequestCommit): void;
     onSendToAgent?(prompt: string): void;
@@ -472,6 +499,7 @@ export function PullRequestTimeline({
                             key={`${item.type}:${item.id}`}
                             item={item}
                             pr={pr}
+                            target={target}
                             reactions={reactions}
                             onOpenCommit={onOpenCommit}
                             onSendToAgent={onSendToAgent}

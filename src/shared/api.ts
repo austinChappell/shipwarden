@@ -17,6 +17,7 @@ import type {
     MergedPullRequest,
     CheckRun,
     CommitFiles,
+    EditHistory,
     FileVersions,
     GitHubOwner,
     JobProgress,
@@ -405,6 +406,8 @@ export interface ShipWardenApi {
         setThreadResolved(target: RepoTarget, threadId: string, resolved: boolean): Promise<void>;
         /** Adds (`on`) or removes a reaction of the user to a comment or a review. `subjectId` is the `id` of the item. */
         setReaction(target: RepoTarget, number: number, subjectId: string, content: ReactionContent, on: boolean): Promise<void>;
+        /** The versions of the text of a comment, a review, or a pull request, the newest first. A host without a history returns no versions. */
+        editHistory(target: RepoTarget, subjectId: string): Promise<EditHistory>;
         merge(target: RepoTarget, number: number, headSha: string, method: MergeMethod): Promise<void>;
         checks(target: RepoTarget, sha: string): Promise<CheckRun[]>;
         jobLog(target: RepoTarget, jobId: number): Promise<string>;
@@ -1056,6 +1059,7 @@ export const IpcChannels = {
     githubReply: 'github:reply',
     githubSetThreadResolved: 'github:setThreadResolved',
     githubSetReaction: 'github:setReaction',
+    githubEditHistory: 'github:editHistory',
     githubMerge: 'github:merge',
     githubChecks: 'github:checks',
     githubJobProgress: 'github:jobProgress',

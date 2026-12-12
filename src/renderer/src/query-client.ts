@@ -49,6 +49,8 @@ export const keyRoots = {
     pullRequestCandidates: ['github', 'pullRequestCandidates'],
     /** The issues and the pull requests for a "#" reference in a comment, by repository and query. */
     issueReferences: ['github', 'issueReferences'],
+    /** The versions of the text of a comment or a review, by repository, item, and time of the last change. */
+    editHistory: ['github', 'editHistory'],
     /** The issue or the pull request with a number, by repository and number. */
     issueReference: ['github', 'issueReference'],
     /** The stack of a pull request, by repository, number, and branches. */
