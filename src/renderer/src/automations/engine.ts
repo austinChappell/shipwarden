@@ -71,7 +71,7 @@ import { findFreshTask, taskQueryKeys, type CachedDetail } from '../components/t
 import { collectionsQueryOptions } from '../components/tasks/use-task-source';
 import type { DashboardNews } from '../dashboard-store';
 import { ciKeys } from '../github/ci-queries';
-import { requestReviewer } from '../github/pull-request-mutations';
+import { markPullRequestReady, requestReviewer } from '../github/pull-request-mutations';
 import { branchStatusKey } from '../github/use-branch-status';
 import { keyRoots, queryClient } from '../query-client';
 import type { OverlapsByRepo } from '../git/overlap-query';
@@ -94,7 +94,7 @@ const QUIET_MS = 10_000;
 export const MERGED_SWEEP_MS = 15 * 60_000;
 
 /** The actions that do not use the worktree of the event. The setting "Remove merged worktrees" does not wait for them. */
-const WORKTREE_FREE_ACTIONS: ReadonlySet<AutomationAction['type']> = new Set(['moveTask', 'notify', 'postMessage', 'queueTask', 'requestReview']);
+const WORKTREE_FREE_ACTIONS: ReadonlySet<AutomationAction['type']> = new Set(['moveTask', 'notify', 'postMessage', 'queueTask', 'requestReview', 'markReady']);
 
 /** A worktree of any project, with its repository folder. */
 export interface EnginePlace extends WorktreePlace {
@@ -173,6 +173,14 @@ async function requestReviews(target: string | undefined, pr: AutomationEvent['p
     if (asked.length === 0) throw new Error(`GitHub refused the reviewers of #${pr.number}.\n${failed.join('\n')}`);
     const done = `Asked ${asked.join(', ')} for a review of #${pr.number}.`;
     return failed.length > 0 ? `${done}\nGitHub refused:\n${failed.join('\n')}` : done;
+}
+
+/** Marks the pull request of the event as ready for review. A pull request that is not a draft stays as it is. */
+async function markReady(target: string | undefined, pr: AutomationEvent['pr']): Promise<string> {
+    if (!pr) throw new Error('The branch has no open pull request.');
+    if (!target) throw new Error('The worktree does not exist anymore.');
+    const changed = await markPullRequestReady(target, pr);
+    return changed ? `Marked #${pr.number} as ready for review.` : `#${pr.number} is not a draft. Nothing changed.`;
 }
 
 /** A file name for a note: the characters that a note name does not accept become spaces. */
@@ -1002,6 +1010,8 @@ export class AutomationEngine {
             }
             case 'requestReview':
                 return requestReviews(place?.worktree.path ?? event.repoPath, event.pr, action.reviewers);
+            case 'markReady':
+                return markReady(place?.worktree.path ?? event.repoPath, event.pr);
             case 'notify': {
                 const target: NotificationTarget =
                     event.worktreePath && place ? { view: 'worktree', worktreePath: event.worktreePath } : { view: 'automations' };

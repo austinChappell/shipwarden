@@ -63,6 +63,8 @@ function actionPhrase(action: AutomationAction): ReactNode {
             ) : (
                 'ask for a review'
             );
+        case 'markReady':
+            return 'mark the pull request as ready for review';
         case 'notify':
             return 'show a notification';
         case 'postMessage':

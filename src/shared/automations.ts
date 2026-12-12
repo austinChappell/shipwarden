@@ -102,6 +102,7 @@ export type ActionType =
     | 'moveTask'
     | 'removeWorktree'
     | 'requestReview'
+    | 'markReady'
     | 'notify'
     | 'postMessage'
     | 'http'
@@ -166,6 +167,8 @@ export type AutomationAction =
      * author of the pull request. A team has its slug in `login`.
      */
     | { type: 'requestReview'; reviewers: RequestedReviewer[] }
+    /** Marks the draft pull request of the worktree branch as ready for review. A pull request that is not a draft stays as it is. */
+    | { type: 'markReady' }
     /** Shows a macOS notification. */
     | { type: 'notify'; title: string; body?: string }
     /**
@@ -353,6 +356,7 @@ export const ACTION_TYPES: { type: ActionType; label: string; description: strin
     { type: 'moveTask', label: 'Move the task', description: 'Moves the task to a status.' },
     { type: 'removeWorktree', label: 'Remove the worktree', description: 'Removes the worktree. Git refuses a worktree with changes.' },
     { type: 'requestReview', label: 'Ask for a review', description: 'Asks users or teams to review the pull request.' },
+    { type: 'markReady', label: 'Mark as ready for review', description: 'Marks the draft pull request as ready for review.' },
     { type: 'notify', label: 'Show a notification', description: 'Shows a macOS notification.' },
     { type: 'postMessage', label: 'Post to a chat channel', description: 'Posts a message to a chat channel of a task manager, for example ClickUp.' },
     {
@@ -379,6 +383,7 @@ export const ACTION_TRIGGERS: Record<ActionType, readonly TriggerType[]> = {
     moveTask: ['ci.failed', 'pr.comment', 'pr.conflict', 'pr.merged', 'agent.done', 'agent.needsInput', 'worktree.overlap', 'task.new'],
     removeWorktree: ['pr.merged'],
     requestReview: ['ci.failed', 'pr.comment', 'pr.conflict', 'agent.done', 'agent.needsInput', 'worktree.overlap'],
+    markReady: ['ci.failed', 'pr.comment', 'pr.conflict', 'agent.done', 'agent.needsInput', 'worktree.overlap'],
     notify: [
         'ci.failed',
         'pr.comment',
@@ -450,6 +455,7 @@ const MANUAL_ACTIONS: Record<ActionType, readonly ManualEntity[]> = {
     moveTask: ['worktree', 'pullRequest', 'task'],
     removeWorktree: ['worktree', 'pullRequest'],
     requestReview: ['worktree', 'pullRequest'],
+    markReady: ['worktree', 'pullRequest'],
     notify: ['worktree', 'pullRequest', 'task', 'none'],
     postMessage: ['worktree', 'pullRequest', 'task', 'none'],
     http: ['worktree', 'pullRequest', 'task', 'none'],
@@ -893,6 +899,8 @@ function normalizeAction(value: unknown, index: number, prefix = '', depth = 0):
             if (reviewers.length === 0) throw new AutomationError(`${place} needs one or more reviewers.`);
             return { type: 'requestReview', reviewers };
         }
+        case 'markReady':
+            return { type: 'markReady' };
         case 'notify': {
             const title = text(raw.title, 200)?.trim();
             if (!title) throw new AutomationError(`${place} needs a title.`);
@@ -1372,6 +1380,8 @@ export function defaultAction(type: ActionType): AutomationAction {
             return { type };
         case 'requestReview':
             return { type, reviewers: [] };
+        case 'markReady':
+            return { type };
         case 'notify':
             return { type, title: '' };
         case 'postMessage':
