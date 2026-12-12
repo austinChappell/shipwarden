@@ -32,6 +32,12 @@ describe('promptText', () => {
         expect(promptText('<system-reminder>x</system-reminder>')).toBeUndefined();
         expect(promptText('   ')).toBeUndefined();
     });
+
+    it('shows a shell command with its "!" mark', () => {
+        expect(promptText('<bash-input>git status</bash-input>')).toBe('! git status');
+        expect(promptText('<bash-input>  </bash-input>')).toBeUndefined();
+        expect(promptText('<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>')).toBeUndefined();
+    });
 });
 
 describe('addTranscriptLines', () => {
