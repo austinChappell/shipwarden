@@ -1,6 +1,7 @@
 import type { RepoRef } from '@shared/github';
 import { myPullRequestReasons } from '@shared/dashboard';
 import { checkSummary, commitsAfter, lastActivityOf, reviewGroup, type OpenPullRequest, type RepoPullRequests } from '@shared/review-queue';
+import { fetchCurrentRollups, isFailedRollup, type CurrentRollup } from './current-checks';
 import type { GitHubClient } from './github-client';
 import { PEOPLE_FIELDS, pullRequestPeople, type GraphQlPeople } from './pull-request-mapping';
 
@@ -106,6 +107,14 @@ interface GraphQlSinceReview {
     reviewThreads: { nodes: { isResolved: boolean; comments: { nodes: { author: { login: string } | null }[] } }[] };
 }
 
+/** Puts a rollup without the checks of replaced runs into a pull request (see `currentRollup`). */
+export function withCurrentRollup(node: GraphQlOpenPr, rollup: CurrentRollup | undefined): GraphQlOpenPr {
+    const commit = node.commits.nodes[0]?.commit;
+    if (!rollup || !commit?.statusCheckRollup) return node;
+    const statusCheckRollup = { state: rollup.state, contexts: { checkRunCountsByState: rollup.counts, statusContextCountsByState: [] } };
+    return { ...node, commits: { nodes: [{ commit: { ...commit, statusCheckRollup } }] } };
+}
+
 /** Makes an open pull request. `viewer` is the login of the viewer. Comments and reviews of the viewer are not new activity. */
 export function openPullRequest(node: GraphQlOpenPr, reviewRequested: boolean, viewer = ''): OpenPullRequest {
     const rollup = node.commits.nodes[0]?.commit.statusCheckRollup ?? null;
@@ -193,7 +202,10 @@ export async function fetchRepoPullRequests(client: GitHubClient, repo: RepoRef)
     const requestedPrs = searchPrs(data.requested);
     const requested = new Set(requestedPrs.map(node => node.number));
     const nodes = joinOpenPullRequests(data.repository.pullRequests.nodes, [...requestedPrs, ...searchPrs(data.reviewed), ...searchPrs(data.mine)]);
-    const prs = nodes.map(node => openPullRequest(node, requested.has(node.number), viewer));
+    // A failed rollup can contain the failed checks of a replaced run. These pull requests load their checks again.
+    const failed = nodes.filter(node => isFailedRollup(node.commits.nodes[0]?.commit.statusCheckRollup?.state)).map(node => node.id);
+    const rollups = await fetchCurrentRollups(client, failed);
+    const prs = nodes.map(node => openPullRequest(withCurrentRollup(node, rollups.get(node.id)), requested.has(node.number), viewer));
 
     // The changes after the last review of the viewer, for the pull requests to review again. 20 pull requests in each request.
     // The requests run at the same time. Usually there is only one.

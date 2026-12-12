@@ -10,6 +10,7 @@ import {
     type ReviewRequestItem
 } from '@shared/dashboard';
 import { hasActivityAfterReview, lastActivityOf, reviewActivitySeenKey } from '@shared/review-queue';
+import { fetchCurrentRollups, isFailedRollup } from './current-checks';
 import type { GitHubClient } from './github-client';
 
 const DASHBOARD_COMMENT_FIELDS = 'id url createdAt bodyText bodyHTML author { __typename login }';
@@ -163,6 +164,12 @@ export class DashboardLoader {
             lastActivityAt: lastActivityOfPr(pr, viewer)
         });
         // A request from GitHub comes first. A reviewed pull request shows only when it has new activity after the review.
+        // A failed rollup can contain the failed checks of a replaced run. These pull requests load their checks again.
+        const checksOf = (pr: DashboardPr) => pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null;
+        const rollups = await fetchCurrentRollups(
+            this.client,
+            mine.prs.filter(pr => isFailedRollup(checksOf(pr))).map(pr => pr.id)
+        );
         const requested = new Set(review.prs.map(pr => pr.id));
         const active = reviewed.prs.flatMap(pr => {
             if (requested.has(pr.id)) return [];
@@ -180,7 +187,7 @@ export class DashboardLoader {
                     url: pr.url,
                     updatedAt: pr.updatedAt,
                     createdAt: pr.createdAt,
-                    reasons: myPullRequestReasons({ ...pr, checks: pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null }),
+                    reasons: myPullRequestReasons({ ...pr, checks: rollups.get(pr.id)?.state ?? checksOf(pr) }),
                     headSha: pr.headRefOid,
                     mergeMethod: pr.repository.viewerDefaultMergeMethod?.toLowerCase() as MergeMethod | undefined,
                     mergeQueueRequired: pr.isMergeQueueEnabled,
