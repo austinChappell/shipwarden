@@ -87,6 +87,18 @@ export async function requestReviewer(target: RepoTarget, pr: { number: number; 
     if (cached) writePullRequest(queryClient, cached, current => changedPullRequest(current, change, undefined, viewerOf(queryClient, current)));
 }
 
+/**
+ * Marks a draft pull request as ready for review, for a caller that knows only its number and address, for example an
+ * automation. The change needs the ID of the pull request, so a pull request without a cached copy loads one time.
+ * Returns false when the pull request is not a draft. Then nothing changes.
+ */
+export async function markPullRequestReady(target: RepoTarget, pr: { number: number; url: string }): Promise<boolean> {
+    const full = cachedPullRequest(queryClient, pr.url) ?? (await api().pullRequest(target, pr.number));
+    if (!full.isDraft) return false;
+    await changePullRequest(target, full, { kind: 'draft', pullRequestId: full.id, draft: false });
+    return true;
+}
+
 /** The time between the review and the second load, when the merge state of the first load can be old. */
 export const MERGE_STATE_RELOAD_MS = 3_000;
 

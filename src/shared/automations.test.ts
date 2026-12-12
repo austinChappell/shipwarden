@@ -159,6 +159,15 @@ describe('normalizeDefinition', () => {
         expect(() => normalizeDefinition({ ...automation(), trigger: { type: 'manual', entity: 'task' }, actions: [action] })).toThrow(AutomationError);
     });
 
+    it('allows the "Mark as ready for review" action only where a pull request can be open', () => {
+        const action = { type: 'markReady', extra: 'dropped' };
+        expect(normalizeDefinition({ ...automation(), trigger: { type: 'ci.failed' }, actions: [action] }).actions).toEqual([{ type: 'markReady' }]);
+        expect(normalizeDefinition({ ...automation(), trigger: { type: 'manual', entity: 'worktree' }, actions: [action] }).actions).toHaveLength(1);
+        expect(() => normalizeDefinition({ ...automation(), trigger: { type: 'pr.merged' }, actions: [action] })).toThrow(/cannot follow/);
+        expect(() => normalizeDefinition({ ...automation(), trigger: { type: 'task.new' }, actions: [action] })).toThrow(/cannot follow/);
+        expect(() => normalizeDefinition({ ...automation(), trigger: { type: 'manual', entity: 'task' }, actions: [action] })).toThrow(AutomationError);
+    });
+
     it('asks for a repository for an "Add to the queue" action', () => {
         const rule = automation({ trigger: { type: 'manual', entity: 'task' }, actions: [{ type: 'queueTask' }] });
         expect(bindingProblems(rule, [])).toEqual(['Select a repository.']);

@@ -470,6 +470,7 @@ A file of an older version has `collectionId` and `collectionName`. ShipWarden r
 | `moveTask` | Moves the task to the status with the name `status`. | all except `schedule` and `usage.threshold` |
 | `removeWorktree` | Removes the worktree. Git refuses a worktree with uncommitted changes. With `deleteBranch`, a merged local branch goes away too. | `pr.merged` |
 | `requestReview` | Asks the users and the teams in `reviewers` to review the pull request of the worktree branch. Each item is `{ "kind": "user", "login": "ann" }` or `{ "kind": "team", "login": "<team slug>" }`, at most 15. GitHub does not ask the author of the pull request. A refused reviewer does not stop the others. The step fails only when GitHub refuses all reviewers, or when the branch has no open pull request. | `ci.failed`, `pr.comment`, `pr.conflict`, `agent.done`, `agent.needsInput`, `worktree.overlap` |
+| `markReady` | Marks the draft pull request of the worktree branch as ready for review. A pull request that is not a draft stays as it is, and the step does not fail. The step fails when the branch has no open pull request. To do this without an automation, use `shipwarden pr update --no-draft` or the MCP tool `pr_update` with `draft: false`. | `ci.failed`, `pr.comment`, `pr.conflict`, `agent.done`, `agent.needsInput`, `worktree.overlap` |
 | `notify` | Shows a macOS notification with `title` and `body`. | all |
 | `postMessage` | Posts `message` to a chat channel, for example a ClickUp channel. See [Chat channels](#chat-channels). | all |
 | `http` | Sends an HTTP request. See [HTTP requests](#http-requests). | all |
@@ -478,7 +479,7 @@ A file of an older version has `collectionId` and `collectionName`. ShipWarden r
 
 For a manual automation, the entity sets the actions:
 
-- `sendToAgent`, `removeWorktree`, and `requestReview`: `worktree` and `pullRequest`.
+- `sendToAgent`, `removeWorktree`, `requestReview`, and `markReady`: `worktree` and `pullRequest`.
 - `startAgent`: `task` and `none`.
 - `queueTask`: `task`.
 - `moveTask`: `worktree`, `pullRequest` and `task`.
