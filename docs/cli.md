@@ -38,11 +38,12 @@ one command.
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
 | Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan update <plan>`, `plan remove <plan>`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
 | Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step continue`, `plan step done`, `plan step skip` |
-| PR groups | `group review get <group>`, `group review send <group> [--comments <ids>] [--prompt <text>] [--no-push]`, `group prompt <group> <prompt> [--pull-requests <numbers>] [--no-push]`, `group review comment edit <group> <comment> <body>`, `group review comment remove <group> <comment>`, `group review clear <group>`, `group pr remove <group> <pr>` |
+| PR groups | `group review run <group> [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `group review get <group>`, `group review send <group> [--comments <ids>] [--prompt <text>] [--no-push]`, `group prompt <group> <prompt> [--pull-requests <numbers>] [--no-push]`, `group review comment edit <group> <comment> <body>`, `group review comment remove <group> <comment>`, `group review clear <group>`, `group pr remove <group> <pr>` |
 | Automations | `automation list`, `automation get <automation>`, `automation create <description>`, `automation save --automation <json>`, `automation status <automation> <on\|off\|dry-run>`, `automation station <automation> <station\|none\|auto>`, `automation remove <automation>`, `automation run <automation>` |
 | Factories | `factory list`, `factory get <factory>`, `factory create <name> --repo <repo>`, `factory update <factory>`, `factory remove <factory>`, `factory map [factory]` |
 | Blueprints | `blueprint list`, `blueprint get <blueprint>`, `blueprint apply [blueprint] [--json <json>] [--factory <factory>]`, `blueprint export [name] [--factory <factory>]` |
 | Pull requests | `pr list`, `pr get [number]`, `pr checks [number]`, `pr stack [number]`, `pr review [number] --event <approve\|request-changes\|comment>`, `pr merge [number]`, `pr update [number]`, `pr reply [number] --comment <id> --body <text>` |
+| Agent reviews | `review run [number] [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `review get [number]`, `review reviewers [--repo <repo>]` |
 | Tasks | `task connections`, `task list`, `task get`, `task progress`, `task pr list`, `task pr link [pr]`, `task pr unlink <pr>`, `task create <title>`, `task update`, `task status <status>`, `task comment <body>` |
 | Other | `skill [install [--dir <folder>]]` |
 
@@ -67,10 +68,17 @@ shipwarden automation create "When CI fails on an eng-* branch, send the failed 
 # Use --task-status <status> for another status, or --keep-task-status for no change.
 shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
 
+# Review the PR group of a plan with two specialist reviewers. Each reviewer is a separate agent.
+shipwarden group review run "Login plan" --reviewers security --reviewers architecture --wait
+
 # Read the review of the PR group of a plan, and send two of its comments to the agents.
 shipwarden group review get "Login plan"
 shipwarden group review comment edit "Login plan" c1 "Use the new token here."
 shipwarden group review send "Login plan" --comments c1 --comments c3
+
+# Run an agent review of pull request 42 with two specialist reviewers and one check round. Wait for the result.
+shipwarden review reviewers
+shipwarden review run 42 --reviewers security --reviewers architecture --rounds 1 --wait
 
 # Turn an automation off.
 shipwarden automation status nightly-review off
@@ -102,6 +110,10 @@ Values:
   requests of the group get the prompt.
 - A `pr` command without a number uses the pull request of the branch of the worktree. `--repo` is a project folder,
   its name, or `owner/name`.
+- A `review` command finds the pull request in the same way as a `pr` command. `review run` puts the comments and the
+  summary into the review of the user in the window. Nothing goes to the code host. The user accepts or removes each
+  comment, then submits the review. Without `--reviewers` and `--rounds`, the review uses the defaults of the
+  repository, else Settings › Code review. `group review run` does the same for all pull requests of a PR group.
 - A `task` command without `--task` uses the task of the worktree.
 - A flag name is the kebab-case form of the value, for example `--draft-pull-requests`. A switch is true with the flag,
   and false with `--no-<flag>` or `--<flag>=false`.

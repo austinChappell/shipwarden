@@ -59,6 +59,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden blueprint export --factory "<name>"` | Shares a factory as one file |
 | `shipwarden pr list` / `pr get [n]` / `pr checks [n]` / `pr stack [n]` | Reads the pull requests of a repository, and the stack of a pull request |
 | `shipwarden pr review [n] --event approve` / `pr merge [n] [--method squash]` / `pr update [n]` | Reviews, merges, or changes a pull request |
+| `shipwarden review run [n] [--reviewers <id>] [--rounds <0-3>] [--wait]` / `review get [n]` / `review reviewers` / `group review run <group> [--reviewers <id>] [--wait]` | Runs an agent review of a pull request or of a PR group in the window: specialist reviewers as separate agents, then check rounds. The comments wait in the review of the user. Nothing goes to the code host |
 | `shipwarden task get` / `task status <status>` / `task comment <body>` / `task update` | Reads or changes the task of the worktree, or any task with `--task <id>` |
 | `shipwarden task progress` | Shows where the task is on the factory line: build, pull request, CI, review, merge, and cleanup. Each linked pull request has its own steps |
 | `shipwarden task pr link [pr]` / `task pr unlink <pr>` / `task pr list` | Links a pull request of another worktree or repository to the task. The pull request of the worktree links automatically |

@@ -52,6 +52,19 @@ merge order that breaks something.
 
 The review can take a few minutes. You can leave the page while it works.
 
+## Review swarm
+
+A group review can use the specialist reviewers and the check rounds of [agent reviews](agent-reviews.md#review-swarm).
+Each reviewer reads all pull requests of the group in a separate agent run, with its own copies of the pull requests.
+A reviewer does not see the work of the other reviewers, so the review of one reviewer does not change the review of
+another. Each check round is also a separate agent run. It reads only the joined review and the code.
+
+"Review with agent" uses the default reviewers and check rounds. When all repositories of the group have the same
+defaults in their repository settings, these defaults apply. Else, the global defaults apply. "Choose reviewers…" in
+the menu of the button selects the reviewers and the rounds for one review.
+
+Each comment shows its reviewer after the file and the line, for example "src/api.ts:12 · Security".
+
 ## The result
 
 - The line comments for each pull request become pending comments on that pull request. Accept or remove each comment,

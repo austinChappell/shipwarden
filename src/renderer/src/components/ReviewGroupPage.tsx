@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Bot, Check, ClipboardList, FolderGit2, GitMerge, GitPullRequestArrow, GripVertical, Layers, LoaderCircle, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Check, ClipboardList, FolderGit2, GitMerge, GitPullRequestArrow, GripVertical, Layers, LoaderCircle, Trash2, X } from 'lucide-react';
 import { repoId, type PullRequest, type RepoRef } from '@shared/github';
 import type { AgentState } from '@shared/agents';
 import { formatAgo, pluralize } from '@shared/format';
@@ -27,20 +27,18 @@ import type { Plan } from '@shared/plans';
 import type { ProjectsState } from '@shared/projects';
 import type { TerminalSession } from '@shared/terminal';
 import { pullRequestQuery } from '../github/review-store';
-import { useDefaultReviewStrictness } from '../github/review-strictness';
 import { useGroupReviewSelection } from '../github/group-review-selection';
-import { cancelGroupReview, dismissGroupError, removeGroup, runGroupReview, updateGroup, useGroup, useGroupRun } from '../github/pr-group-store';
+import { cancelGroupReview, dismissGroupError, groupRunText, removeGroup, updateGroup, useGroup, useGroupRun } from '../github/pr-group-store';
 import { alertDialog, confirmDialog } from './ConfirmDialog';
 import { offerUndo } from './undo';
 import { EmptyState } from './EmptyState';
 import { GroupAgentComposer } from './GroupAgentComposer';
-import { GROUP_REVIEW_TITLE, GroupComments, GroupReviewSummary, inlineKey } from './GroupReviewCard';
+import { GroupComments, GroupReviewButton, GroupReviewSummary, inlineKey } from './GroupReviewCard';
 import { Markdown } from './Markdown';
 import { StateBadge } from './PullRequestParts';
 import { PullRequestAgent } from './PullRequestAgent';
 import type { DiffLocation } from './ReviewPullRequest';
-import { Button, Card, CardBody, CardHeader, Chip, type ChipTone, Field, IconButton, Input, PageHeader, SplitButton, TextArea } from './ui';
-import { STRICTNESS_MENU_TITLE, strictnessMenuItems, strictnessTitle } from './review-strictness-menu';
+import { Button, Card, CardBody, CardHeader, Chip, type ChipTone, Field, IconButton, Input, PageHeader, TextArea } from './ui';
 import { useReorder } from './use-reorder';
 
 interface Props {
@@ -77,7 +75,6 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
     const group = useGroup(groupId);
     const run = useGroupRun(groupId);
     const running = run.status === 'running';
-    const defaultStrictness = useDefaultReviewStrictness(group?.pullRequests.map(item => item.repo) ?? []);
     // The rows report the state of their agents. The status line at the top counts them.
     const [agentStates, setAgentStates] = useState<Readonly<Record<string, AgentState>>>({});
     const onAgentState = useCallback(
@@ -134,19 +131,7 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
                 title={group.name}
                 meta={[groupSize(group), group.lastReview && `reviewed ${formatAgo(new Date(group.lastReview.at).toISOString())}`].filter(Boolean).join(' · ')}
                 actions={<IconButton size="lg" icon={<Trash2 size={16} strokeWidth={1.6} />} label="Delete the group" onClick={() => void remove()} />}
-                primary={
-                    <SplitButton
-                        tone="primary"
-                        size="lg"
-                        icon={<Bot size={14} strokeWidth={1.6} />}
-                        label={group.lastReview ? 'Review again' : 'Review with agent'}
-                        disabled={reviewDisabled}
-                        title={strictnessTitle(GROUP_REVIEW_TITLE, defaultStrictness)}
-                        onClick={() => void runGroupReview(group.id)}
-                        menuTitle={STRICTNESS_MENU_TITLE}
-                        items={strictnessMenuItems(defaultStrictness, level => void runGroupReview(group.id, level), reviewDisabled)}
-                    />
-                }
+                primary={<GroupReviewButton group={group} disabled={reviewDisabled} size="lg" primary />}
             />
 
             <div className="review-group-scroll">
@@ -154,11 +139,7 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
                     {running && (
                         <div className="agent-review-status running review-group-status" role="status">
                             <LoaderCircle size={13} className="spin" />
-                            <span>
-                                {run.stage === 'load'
-                                    ? 'Loading the pull requests…'
-                                    : `The agent is reading ${pluralize(group.pullRequests.length, 'pull request')}. This can take a few minutes. You can leave this page.`}
-                            </span>
+                            <span>{groupRunText(run, group.pullRequests.length)}</span>
                             <Button variant="link" onClick={() => cancelGroupReview(group.id)}>
                                 Cancel
                             </Button>

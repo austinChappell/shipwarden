@@ -31,7 +31,8 @@ export function registerPrGroupIpc(deps: GroupIpcDependencies): void {
 
 /**
  * Makes a local copy of each pull request at its head commit, and runs the agent in print mode in the copy of the
- * first pull request. The agent can read the other copies too. It does not change files.
+ * first pull request. The agent can read the other copies too. It does not change files. Each call is a separate agent
+ * run, so the reviewers and the check rounds of a review swarm do not share a session.
  * A repository without a clone gets a clone of ShipWarden, the same as for the code view of the Review view.
  */
 async function review(deps: GroupIpcDependencies, value: unknown): Promise<GroupReviewAnswer> {
@@ -57,7 +58,9 @@ async function review(deps: GroupIpcDependencies, value: unknown): Promise<Group
         })
     );
     const repoPath = await deps.projectWorktrees.localClone(targets[0].repo);
-    const agent = agentForRepo(await deps.settings.get(), repoPath);
+    const settings = await deps.settings.get();
+    const wanted = typeof raw.agentId === 'string' ? raw.agentId : undefined;
+    const agent = settings.agents.find(item => item.id === wanted) ?? agentForRepo(settings, repoPath);
     const print = printCommand(agent.command);
     if (!print) {
         throw new Error(

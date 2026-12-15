@@ -97,7 +97,7 @@ import { SlackTokenStore } from './slack/slack-tokens';
 import { cliConfigPath, cliSocketPath } from './cli/paths';
 import { AgentBrowser } from './browser/agent-browser';
 import { findOverlaps } from '@shared/worktree-overlap';
-import { agentForRepo } from '@shared/settings';
+import { agentForRepo, reviewSwarmForRepos } from '@shared/settings';
 
 /** The parts of the app that the services need. */
 export interface ServiceOptions {
@@ -827,6 +827,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             pid: process.pid,
             home: os.homedir(),
             mcpServer: async () => (await settings.get()).mcpServer,
+            reviewSwarm: async (repos = []) => {
+                const roots = await Promise.all(repos.map(repo => projectWorktrees.localClone(repo).catch(() => undefined)));
+                return reviewSwarmForRepos(await settings.get(), roots);
+            },
             worktrees: async () => worktreesFromSnapshot(await remoteSnapshot.build(), '', true),
             projects: async () => (await projects.get()).projects,
             approve: (request, signal) => mcp.approve(request, signal),

@@ -1,7 +1,8 @@
 import { useId, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Bot, Check, Eraser, LoaderCircle, MessageSquare, X } from 'lucide-react';
+import { Bot, Check, Eraser, LoaderCircle, MessageSquare, Users, X } from 'lucide-react';
 import type { DiffSide, PendingComment, PullRequest, PullRequestFile, ReviewEvent } from '@shared/github';
 import type { ReviewStrictness } from '@shared/review-strictness';
+import type { AgentReviewOptions } from '../github/review-store';
 import { decisionEvents, firstUndecided, pendingText, REVIEW_EVENT_TEXT, reviewButtons, reviewEvents, undecidedText } from '../github/review-state';
 import { Button, ButtonGroup, Card, CardBody, CardFooter, CardHeader, SplitButton } from './ui';
 import { STRICTNESS_MENU_TITLE, strictnessMenuItems, strictnessTitle } from './review-strictness-menu';
@@ -29,14 +30,22 @@ interface Props {
 /** The state of the agent review of a pull request, and the functions that start and stop it. */
 export interface AgentReviewControl {
     running: boolean;
+    /** The progress of a running review, for example "2 of 4 reviewers are done". */
+    progress?: string;
     /** The strictness of a run without a selected level. Undefined while it loads. */
     defaultStrictness?: ReviewStrictness;
-    /** Starts a review. Without `strictness`, the review uses the default of the repository. */
-    run(strictness?: ReviewStrictness): void;
+    /** Starts a review. A missing value uses the default of the repository and the settings. */
+    run(options?: AgentReviewOptions): void;
+    /** Opens the dialog that selects the reviewers and the check rounds of one review. */
+    choose?: () => void;
     cancel(): void;
     /** Removes the comments and the summary of the agent review. Undefined when there is nothing to remove. */
     clear?: () => void;
 }
+
+/** The menu item that opens the dialog of the reviewers and the check rounds. */
+export const CHOOSE_REVIEWERS_LABEL = 'Choose reviewers…';
+export const CHOOSE_REVIEWERS_TITLE = 'Select the specialist reviewers and the check rounds of one review.';
 
 /** The tooltip of the buttons that remove an agent review. */
 export const CLEAR_AGENT_REVIEW_TITLE = 'Remove all comments of the agent review, also the accepted comments, and its summary. Your own comments stay.';
@@ -46,7 +55,7 @@ function AgentReviewButton({ control }: { control: AgentReviewControl }) {
     if (control.running) {
         return (
             <ButtonGroup size="sm" label="Agent review">
-                <Button size="sm" icon={<LoaderCircle size={13} className="spin" />} disabled>
+                <Button size="sm" icon={<LoaderCircle size={13} className="spin" />} title={control.progress} disabled>
                     Agent review in progress
                 </Button>
                 <Button
@@ -67,8 +76,21 @@ function AgentReviewButton({ control }: { control: AgentReviewControl }) {
             label="Run agent review"
             title={strictnessTitle(AGENT_REVIEW_TITLE, control.defaultStrictness)}
             onClick={() => control.run()}
-            menuTitle={STRICTNESS_MENU_TITLE}
-            items={strictnessMenuItems(control.defaultStrictness, level => control.run(level))}
+            menuTitle={control.choose ? 'Select how strict the agent review is, or select the reviewers' : STRICTNESS_MENU_TITLE}
+            items={[
+                ...strictnessMenuItems(control.defaultStrictness, strictness => control.run({ strictness })),
+                ...(control.choose
+                    ? [
+                          'separator' as const,
+                          {
+                              label: CHOOSE_REVIEWERS_LABEL,
+                              icon: <Users size={14} strokeWidth={1.6} />,
+                              title: CHOOSE_REVIEWERS_TITLE,
+                              onSelect: control.choose
+                          }
+                      ]
+                    : [])
+            ]}
         />
     );
 }

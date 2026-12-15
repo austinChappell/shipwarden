@@ -23,26 +23,32 @@ export function isReviewStrictness(value: unknown): value is ReviewStrictness {
 /**
  * Returns the instructions of a level for a review prompt: what to look for and when to write a comment.
  * `scope` is an extra sentence about what to look at most, for example the problems between the pull requests of a group.
+ * `focus` replaces the sentence about what to look for. A specialist reviewer uses it.
  */
-export function strictnessInstructions(level: ReviewStrictness, scope?: string): string[] {
+export function strictnessInstructions(level: ReviewStrictness, scope?: string, focus?: string): string[] {
     const extra = scope ? [scope] : [];
+    const find = (text: string) => focus ?? text;
     switch (level) {
         case 'relaxed':
             return [
-                'Find only bugs and security problems: code that gives a wrong result, crashes, loses data, or is not safe.',
+                find('Find only bugs and security problems: code that gives a wrong result, crashes, loses data, or is not safe.'),
                 ...extra,
-                'Do not write about style, names, formatting, small refactors, tests, or code that only could be better. Do not write a comment that only praises the code.',
+                focus
+                    ? 'Do not write about small matters or code that only could be better. Do not write a comment that only praises the code.'
+                    : 'Do not write about style, names, formatting, small refactors, tests, or code that only could be better. Do not write a comment that only praises the code.',
                 'Write a comment only when you are sure that the problem is real. When you find no real problem, write a short summary and no comments. An empty comment list is a good result.'
             ];
         case 'strict':
             return [
-                'Find bugs, security problems, missing tests, edge cases, performance problems, unclear names, and code that is hard to maintain or does not follow the style of the repository.',
+                find(
+                    'Find bugs, security problems, missing tests, edge cases, performance problems, unclear names, and code that is hard to maintain or does not follow the style of the repository.'
+                ),
                 ...extra,
                 'Write a comment for each problem that you find, also for small problems. Do not write a comment that only praises the code.'
             ];
         default:
             return [
-                'Find bugs, security problems, missing tests, and code that is hard to maintain.',
+                find('Find bugs, security problems, missing tests, and code that is hard to maintain.'),
                 ...extra,
                 'Write only the review comments that are important. Do not write about small style matters. Do not write a comment that only praises the code.'
             ];

@@ -141,10 +141,11 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 | Agents | `agent_list`, `agent_start`, `agent_send`, `agent_wait`, `agent_answer`, `agent_stop` |
 | Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_remove`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
 | Steps of a plan | `plan_step_add`, `plan_step_update`, `plan_step_remove`, `plan_step_move`, `plan_step_continue`, `plan_step_done`, `plan_step_skip` |
-| PR groups | `group_review_get`, `group_review_send`, `group_prompt`, `group_review_comment_edit`, `group_review_comment_remove`, `group_review_clear`, `group_pr_remove` |
+| PR groups | `group_review_run`, `group_review_get`, `group_review_send`, `group_prompt`, `group_review_comment_edit`, `group_review_comment_remove`, `group_review_clear`, `group_pr_remove` |
 | Automations | `automation_list`, `automation_get`, `automation_create`, `automation_save`, `automation_status`, `automation_station`, `automation_remove`, `automation_run` |
 | Factories and blueprints | `factory_list`, `factory_get`, `factory_create`, `factory_update`, `factory_remove`, `factory_map`, `blueprint_list`, `blueprint_get`, `blueprint_apply`, `blueprint_export` |
 | Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_review`, `pr_merge`, `pr_update`, `pr_reply` |
+| Agent reviews | `review_run`, `review_get`, `review_reviewers` |
 | Tasks | `task_connections`, `task_list`, `task_get`, `task_progress`, `task_pr_list`, `task_pr_link`, `task_pr_unlink`, `task_create`, `task_update`, `task_status`, `task_comment` |
 
 - A `worktree` argument is a path, a branch, or a name. Without it, the tool uses this worktree.
@@ -153,6 +154,11 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 - A `plan` is an ID or a title. A `step` is an ID, a number (1 is the first step), or a title.
 - The `pr_*` tools take a `number` and a `repo` (a project folder, its name, or `owner/name`). Without them, they use the
   pull request of the branch of this worktree.
+- `review_run` starts an agent review of a pull request in the window. Specialist reviewers (IDs from
+  `review_reviewers`) each review one area, then the check rounds check the review. The comments wait in the review of
+  the user. Nothing goes to the code host. `wait` returns the result. Else, `review_get` returns it.
+  `group_review_run` does the same for a PR group. Each reviewer is a separate agent run. `group_review_get` returns
+  the result.
 - The `task_*` tools take a `task` ID and a `connection`. Without them, they use the task of this worktree.
 - A plan edit goes into the same queue of saves as the Plans view, so it does not overwrite a change of the plan runner.
   Only the steps that did not start can change. A draft runs only when all its steps are reviewed and its decisions are

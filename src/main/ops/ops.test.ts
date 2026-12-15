@@ -3,7 +3,8 @@ import type { AgentDialog } from '@shared/agent-dialog';
 import type { Automation } from '@shared/automations';
 import { checkFactories, type Factory } from '@shared/factories';
 import { EMPTY_LINKS, withLinks, withoutLink, type TaskPullRequest, type TaskPullRequestState } from '@shared/task-pull-requests';
-import type { CliPageRequest } from '@shared/cli';
+import type { AgentReviewSnapshot, CliPageRequest, CliPageResult } from '@shared/cli';
+import { DEFAULT_REVIEW_SWARM, type ReviewSwarmSettings } from '@shared/review-swarm';
 import type { PullRequest } from '@shared/github';
 import type { AgentPullRequestChange } from '@shared/mcp';
 import { OPS } from '@shared/ops';
@@ -76,6 +77,11 @@ interface SetupOptions {
     statsEvents?: StatsEvent[];
     /** The dialog that the agents show. */
     dialog?: AgentDialog;
+    reviewSwarm?: ReviewSwarmSettings;
+    /** The answers of the page to "review.get", in order. The last one repeats. */
+    agentReviews?: AgentReviewSnapshot[];
+    /** The answers of the page to "group.review.state", in order. The last one repeats. */
+    groupRuns?: NonNullable<CliPageResult['groupRun']>[];
 }
 
 function group(change: Partial<PrGroup> = {}): PrGroup {
@@ -117,6 +123,9 @@ function setup(options: SetupOptions = {}) {
     const savedFactories: Factory[][] = [];
     const prompts: string[] = [];
     const answers = [...(options.answers ?? [])];
+    const agentReviews = [...(options.agentReviews ?? [])];
+    const groupRuns = [...(options.groupRuns ?? [])];
+    const swarmRepos: string[][] = [];
     let time = 1000;
     let linkState: TaskPullRequestState = withLinks(EMPTY_LINKS, options.pullRequestLinks ?? []);
     const service: OpsService = {
@@ -124,6 +133,10 @@ function setup(options: SetupOptions = {}) {
         pid: 42,
         home: '/Users/me',
         mcpServer: async () => true,
+        reviewSwarm: async (repos = []) => {
+            swarmRepos.push(repos.map(repo => `${repo.owner}/${repo.name}`));
+            return options.reviewSwarm ?? DEFAULT_REVIEW_SWARM;
+        },
         worktrees: async () => worktrees,
         projects: async () => [{ id: 'p1', name: 'Shop', repos: ['/r/app', '/r/api'] }],
         approve: async request => {
@@ -216,19 +229,29 @@ function setup(options: SetupOptions = {}) {
                 agent: 'Claude Code'
             };
             if (request.action === 'agent.dialog') return options.dialog ? { message: 'Dialog.', dialog: options.dialog } : { message: 'No dialog.' };
+            if (request.action === 'review.get') {
+                const next = agentReviews.length > 1 ? agentReviews.shift() : agentReviews[0];
+                return { message: '', agentReview: next ?? { status: 'none', comments: [] } };
+            }
+            if (request.action === 'review.run') return { message: 'Started.', agentReview: { status: 'running', comments: [] } };
+            if (request.action === 'group.review.state') {
+                const next = groupRuns.length > 1 ? groupRuns.shift() : groupRuns[0];
+                return { message: '', groupRun: next ?? { status: 'idle' } };
+            }
             return request.action === 'plan.create' ? { ...result, plan: request.plan } : result;
         },
         now: () => {
             time += 1000;
             return time;
-        }
+        },
+        sleep: async () => undefined
     };
     const runner = new OpsRunner(service, OP_HANDLERS);
     const run = (command: string, args: Record<string, unknown> = {}, cwd = '/w/app/login/src') =>
         runner.run(command, args, { source: 'cli', cwd, signal: new AbortController().signal });
     const runAsAgent = (command: string, args: Record<string, unknown> = {}, caller = '/w/app/login', sessionId?: string) =>
         runner.run(command, args, { source: 'agent', caller, ...(sessionId ? { sessionId } : {}), signal: new AbortController().signal } satisfies OpContext);
-    return { run, runAsAgent, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts };
+    return { run, runAsAgent, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos };
 }
 
 describe('the operation list', () => {
@@ -947,5 +970,108 @@ describe('the task operations', () => {
         const { run, taskRequests } = setup();
         await run('task.create', { title: 'New', description: 'Body' });
         expect(taskRequests.at(-1)).toEqual({ method: 'tasks/create', params: { collection: 'list1', title: 'New', description: 'Body' } });
+    });
+});
+
+describe('agent review operations', () => {
+    const swarm: ReviewSwarmSettings = { ...DEFAULT_REVIEW_SWARM, defaultReviewers: ['security'], rounds: 1 };
+
+    it('lists the reviewers with the defaults of the repository of the worktree', async () => {
+        const { run, swarmRepos } = setup({ reviewSwarm: swarm });
+        const result = await run('review.reviewers');
+        expect(swarmRepos).toEqual([['o/app']]);
+        expect(result.defaultReviewers).toEqual(['security']);
+        expect(result.rounds).toBe(1);
+        expect(result.message).toContain('security  (default)');
+        expect(result.message).toContain('Default for o/app: Security, then 1 check round.');
+    });
+
+    it('lists the global defaults outside a worktree', async () => {
+        const { run, swarmRepos } = setup({ reviewSwarm: swarm });
+        const result = await run('review.reviewers', {}, '/tmp');
+        expect(swarmRepos).toEqual([[]]);
+        expect(result.message).toContain('Default: Security, then 1 check round.');
+    });
+
+    it('starts a review with the chosen reviewers after the approval', async () => {
+        const { run, approvals, pages } = setup({ reviewSwarm: swarm });
+        const result = await run('review.run', { reviewers: ['security', 'tests'], rounds: 2, strictness: 'strict' });
+        expect(approvals.at(-1)?.summary).toContain('Security and Tests, then 2 check rounds');
+        expect(pages.at(-1)).toEqual({
+            action: 'review.run',
+            repo: { owner: 'o', name: 'app' },
+            number: 7,
+            strictness: 'strict',
+            reviewers: ['security', 'tests'],
+            rounds: 2
+        });
+        expect(result.message).toContain('Started the agent review of #7');
+    });
+
+    it('refuses an unknown reviewer before the approval, and names the valid reviewers', async () => {
+        const { run, approvals } = setup({ reviewSwarm: swarm });
+        await expect(run('review.run', { reviewers: ['speed'] })).rejects.toThrow(/"speed".*security, architecture/);
+        expect(approvals).toHaveLength(0);
+    });
+
+    it('refuses a second review while one is running', async () => {
+        const { run, approvals } = setup({ agentReviews: [{ status: 'running', comments: [] }] });
+        await expect(run('review.run')).rejects.toThrow(/is running/);
+        expect(approvals).toHaveLength(0);
+    });
+
+    it('waits until the review is done, and returns the comments', async () => {
+        const done: AgentReviewSnapshot = {
+            status: 'done',
+            agent: 'Claude Code',
+            reviewers: 2,
+            rounds: 1,
+            summary: 'One problem.',
+            comments: [{ path: 'src/login.ts', line: 3, side: 'RIGHT', reviewer: 'Security', body: '**Must fix:** Check the token.', accepted: false }]
+        };
+        const { run } = setup({
+            agentReviews: [{ status: 'none', comments: [] }, { status: 'running', progress: '1 of 2 reviewers are done', comments: [] }, done]
+        });
+        const result = await run('review.run', { wait: true });
+        expect(result.agentReview).toEqual(done);
+        expect(result.message).toContain('by Claude Code (2 reviewers and 1 check round): 1 comment.');
+        expect(result.message).toContain('src/login.ts line 3  (Security)');
+    });
+
+    it('returns the review of the pull request of the worktree', async () => {
+        const { run } = setup({ agentReviews: [{ status: 'running', progress: 'Check round is running', comments: [] }] });
+        const result = await run('review.get');
+        expect(result.message).toBe('The agent review of #7 is running: Check round is running.');
+    });
+});
+
+describe('group.review.run', () => {
+    it('starts a review of the group with the defaults of its repositories', async () => {
+        const { run, approvals, pages, swarmRepos } = setup({ reviewSwarm: { ...DEFAULT_REVIEW_SWARM, defaultReviewers: ['security', 'architecture'] } });
+        const result = await run('group.review.run', { group: 'Login group', rounds: 1 });
+        expect(swarmRepos).toEqual([['o/app', 'o/api']]);
+        expect(approvals.at(-1)?.summary).toBe(
+            'Review the PR group "Login group" (2 pull requests) with agents: Security and Architecture, then 1 check round'
+        );
+        expect(pages.at(-1)).toEqual({ action: 'group.review.run', groupId: 'g1', rounds: 1 });
+        expect(result.message).toContain('Started the review of "Login group"');
+    });
+
+    it('refuses a second review while one is running', async () => {
+        const { run, approvals } = setup({ groupRuns: [{ status: 'running' }] });
+        await expect(run('group.review.run', { group: 'g1' })).rejects.toThrow(/is running/);
+        expect(approvals).toHaveLength(0);
+    });
+
+    it('waits until the review is done, and returns the saved review', async () => {
+        const { run } = setup({ groupRuns: [{ status: 'idle' }, { status: 'running', progress: '1 of 2 reviewers are done' }, { status: 'idle' }] });
+        const result = await run('group.review.run', { group: 'g1', wait: true });
+        expect(result.message).toContain('Review of "Login group"');
+        expect(result.message).toContain('[c1] src/login.ts:12');
+    });
+
+    it('gives the error of a failed review', async () => {
+        const { run } = setup({ groupRuns: [{ status: 'idle' }, { status: 'error', error: 'All reviewers failed.' }] });
+        await expect(run('group.review.run', { group: 'g1', wait: true })).rejects.toThrow('The review of "Login group" failed: All reviewers failed.');
     });
 });

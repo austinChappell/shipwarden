@@ -26,6 +26,7 @@ import type { Mode } from '@shared/themes';
 import { AgentsSettings } from './AgentsSettings';
 import { CodeReviewSettings } from './CodeReviewSettings';
 import { ReviewStrictnessGroup } from './ReviewStrictnessSettings';
+import { ReviewSwarmGroup } from './ReviewSwarmSettings';
 import { DashboardSettings } from './DashboardSettings';
 import { NetworkSettings } from './NetworkSettings';
 import { MobileSettings } from './MobileSettings';
@@ -304,6 +305,7 @@ export function SettingsView({ settings, mode, terminal, repos, section: section
                         {current.id === 'review' && (
                             <CodeReviewSettings>
                                 <ReviewStrictnessGroup settings={settings} onSave={onSave} />
+                                <ReviewSwarmGroup settings={settings} onSave={onSave} />
                             </CodeReviewSettings>
                         )}
                         {current.id === 'worktrees' && <WorktreeSettings settings={settings} repos={repos} onSave={onSave} />}

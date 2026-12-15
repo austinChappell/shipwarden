@@ -11,6 +11,8 @@
  * The functions of this module use no Electron API. The app, the CLI, and the tests use them.
  */
 
+import { REVIEW_STRICTNESS_LEVELS } from './review-strictness';
+
 /** The type of a value. "strings" is a list of texts. "json" is any JSON value, for example an automation. */
 export type OpParamType = 'string' | 'number' | 'boolean' | 'strings' | 'json';
 
@@ -387,6 +389,31 @@ export const OPS: readonly OpSpec[] = [
             'Returns the last agent review of a PR group: the summary, and the summary and the comments of each pull request. Each comment has an ID. A plan with pull requests has a PR group.',
         kind: 'read',
         params: [GROUP]
+    },
+    {
+        name: 'group.review.run',
+        title: 'Review a PR group with agents',
+        description:
+            'Starts an agent review of all pull requests of a PR group together in the ShipWarden window. Specialist reviewers each review one area. Each reviewer and each check round is a separate agent, so a reviewer does not see the work of the other reviewers. The comments wait in the review of each pull request. Nothing goes to the code host. A missing value uses the settings of the repositories. Get the reviewer IDs from review.reviewers. Get the result with group.review.get.',
+        kind: 'write',
+        params: [
+            GROUP,
+            {
+                name: 'reviewers',
+                type: 'strings',
+                description:
+                    'The IDs of the specialist reviewers, from review.reviewers. An empty list gives one general review. Without it, the default reviewers.'
+            },
+            { name: 'rounds', type: 'number', description: 'The number of check rounds, from 0 to 3. Without it, the default number.' },
+            {
+                name: 'strictness',
+                type: 'string',
+                enum: REVIEW_STRICTNESS_LEVELS,
+                description: 'How many comments the agents write. Without it, the default of the repositories.'
+            },
+            { name: 'wait', type: 'boolean', description: 'True waits until the review finishes, and returns the review.' },
+            TIMEOUT
+        ]
     },
     {
         name: 'group.review.send',
@@ -808,6 +835,57 @@ export const OPS: readonly OpSpec[] = [
             { name: 'body', type: 'string', required: true, description: 'The reply in Markdown.' },
             PR_REPO,
             WORKTREE
+        ]
+    },
+
+    /* Agent reviews -------------------------------------------------------------------------------------------------- */
+    {
+        name: 'review.run',
+        title: 'Run an agent review',
+        description:
+            'Starts an agent review of a pull request in the ShipWarden window. The agents write pending comments and a summary into the review of the user. Nothing goes to the code host. Specialist reviewers each review one area at the same time. Then each check round checks the review: an agent removes wrong comments and duplicates, and adds the problems that the review missed. A missing value uses the settings. Get the reviewer IDs from review.reviewers. Get the result with review.get.',
+        kind: 'write',
+        params: [
+            PR_NUMBER,
+            {
+                name: 'reviewers',
+                type: 'strings',
+                description:
+                    'The IDs of the specialist reviewers, from review.reviewers. An empty list gives one general review. Without it, the reviewers of the settings.'
+            },
+            { name: 'rounds', type: 'number', description: 'The number of check rounds, from 0 to 3. Without it, the number of the settings.' },
+            {
+                name: 'strictness',
+                type: 'string',
+                enum: REVIEW_STRICTNESS_LEVELS,
+                description: 'How many comments the agents write. Without it, the default of the repository.'
+            },
+            { name: 'wait', type: 'boolean', description: 'True waits until the review finishes, and returns the result.' },
+            TIMEOUT,
+            PR_REPO,
+            WORKTREE
+        ]
+    },
+    {
+        name: 'review.get',
+        title: 'Get the agent review',
+        description:
+            'Returns the agent review of a pull request in the ShipWarden window: its state, the summary, and the pending comments. Each comment has its reviewer and tells if the user accepted it.',
+        kind: 'read',
+        params: [PR_NUMBER, PR_REPO, WORKTREE]
+    },
+    {
+        name: 'review.reviewers',
+        title: 'List the reviewers',
+        description:
+            'Lists the specialist reviewers of an agent review with their IDs and their areas, the default reviewers, and the default number of check rounds. A repository can have its own defaults.',
+        kind: 'read',
+        params: [
+            {
+                ...PR_REPO,
+                description:
+                    'The repository of the defaults: a folder of a ShipWarden project, its name, or "owner/name". Without it, the repository of the current worktree, else the global defaults.'
+            }
         ]
     },
 

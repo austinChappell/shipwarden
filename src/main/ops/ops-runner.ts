@@ -2,6 +2,7 @@ import { basename } from 'path';
 import type { Automation, AutomationList } from '@shared/automations';
 import type { Factory } from '@shared/factories';
 import type { StatsEvent } from '@shared/stats';
+import type { ReviewSwarmSettings } from '@shared/review-swarm';
 import type { TaskPullRequest, TaskPullRequestState } from '@shared/task-pull-requests';
 import type { CliPageRequest, CliPageResult, CliResult } from '@shared/cli';
 import type {
@@ -86,6 +87,11 @@ export interface OpsService {
     home: string;
     /** True when Settings › Agents gives agents the MCP tools. */
     mcpServer(): Promise<boolean>;
+    /**
+     * The reviewers and the check rounds of an agent review of pull requests in the repositories: the global settings
+     * with the defaults of the repositories. Without repositories, the global settings.
+     */
+    reviewSwarm(repos?: readonly RepoRef[]): Promise<ReviewSwarmSettings>;
     /** All worktrees of the projects, with their tasks, pull requests, and agents. */
     worktrees(): Promise<McpWorktree[]>;
     projects(): Promise<Project[]>;
@@ -110,6 +116,8 @@ export interface OpsService {
     /** Sends a request to the page. Rejects when no window is open. */
     page(request: CliPageRequest, signal: AbortSignal): Promise<CliPageResult>;
     now?(): number;
+    /** Waits `ms` milliseconds. The tests give a fake that does not wait. */
+    sleep?(ms: number, signal: AbortSignal): Promise<void>;
 }
 
 /** Returns the worktree that contains the folder. A nested worktree wins over its parent. */

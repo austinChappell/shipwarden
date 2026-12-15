@@ -13,14 +13,14 @@ import {
     Link,
     ListChecks,
     LoaderCircle,
+    Users,
     X
 } from 'lucide-react';
 import { pluralize } from '@shared/format';
 import type { BranchStatus, CheckRun, DiffSide, PullRequest, PullRequestCommit, PullRequestFile, RepoRef } from '@shared/github';
 import type { ProjectsState, PullRepoTarget } from '@shared/projects';
-import type { ReviewStrictness } from '@shared/review-strictness';
 import { useBranchWorktree, useRepoClone } from '../github/pr-worktree';
-import { hasAgentReview, reviewStore, useReviewState } from '../github/review-store';
+import { agentReviewAuthor, hasAgentReview, reviewStore, useReviewState, type AgentReviewOptions } from '../github/review-store';
 import { useDefaultReviewStrictness } from '../github/review-strictness';
 import { rebasePrompt } from '../github/agent-prompts';
 import { confirmDialog } from './ConfirmDialog';
@@ -39,7 +39,8 @@ import { changePullRequest } from '../github/pull-request-mutations';
 import { useCheckCounts, type CheckCounts } from '../github/use-check-counts';
 import { ResizeHandle, usePanelWidth } from './ResizeHandle';
 import { openLink } from '../links';
-import { AGENT_REVIEW_TITLE, CLEAR_AGENT_REVIEW_TITLE } from './PullRequestReviewCard';
+import { AGENT_REVIEW_TITLE, CHOOSE_REVIEWERS_LABEL, CHOOSE_REVIEWERS_TITLE, CLEAR_AGENT_REVIEW_TITLE } from './PullRequestReviewCard';
+import { AgentReviewDialog } from './AgentReviewDialog';
 import { strictnessTitle } from './review-strictness-menu';
 import { Button, ButtonGroup, Count, IconButton, RefreshButton, SplitButton, type SplitMenuItem } from './ui';
 import { EmptyState } from './EmptyState';
@@ -269,6 +270,7 @@ export function ReviewPullRequest({
     const [linkError, setLinkError] = useState<string>();
     const [pullOpen, setPullOpen] = useState(false);
     const [groupOpen, setGroupOpen] = useState(false);
+    const [reviewersOpen, setReviewersOpen] = useState(false);
     const [planOpen, setPlanOpen] = useState(false);
     const [file, setFile] = useState<{ file: PullRequestFile; line?: number; side?: DiffSide; nonce: number }>();
     const [check, setCheck] = useState<CheckRun>();
@@ -471,7 +473,7 @@ export function ReviewPullRequest({
     const codeMax = () => (document.querySelector<HTMLElement>('.pr-tab-body')?.offsetWidth ?? Infinity) - (fileListOpen ? sideWidth.width : 0) - 320;
 
     const openOnHost = () => openLink(pr.url);
-    const runAgentReview = (strictness?: ReviewStrictness) => void reviewStore.runAgentReview(repo, pr, strictness);
+    const runAgentReview = (options?: AgentReviewOptions) => void reviewStore.runAgentReview(repo, pr, options);
     const clearAgentReview = agentReview?.status !== 'running' && hasAgentReview(review) ? () => reviewStore.clearAgentReview(repo, pr.number) : undefined;
     /** Opens the worktree of the head branch, or makes one. A branch in a fork cannot get a worktree. */
     const worktreeAction: HeaderAction | undefined = onNewWorktree && {
@@ -566,6 +568,13 @@ export function ReviewPullRequest({
                       title: strictnessTitle(AGENT_REVIEW_TITLE, defaultStrictness),
                       disabled: agentReview?.status === 'running',
                       onSelect: () => runAgentReview()
+                  },
+                  {
+                      label: CHOOSE_REVIEWERS_LABEL,
+                      icon: <Users size={14} strokeWidth={1.6} />,
+                      title: CHOOSE_REVIEWERS_TITLE,
+                      disabled: agentReview?.status === 'running',
+                      onSelect: () => setReviewersOpen(true)
                   },
                   ...(rebaseAction ? [rebaseAction] : [])
               ]
@@ -665,7 +674,7 @@ export function ReviewPullRequest({
                         {agentReview?.status === 'running' && tab !== 'overview' && (
                             <div className="agent-review-status running" role="status">
                                 <LoaderCircle size={13} className="spin" />
-                                <span>Agent review in progress</span>
+                                <span>Agent review in progress{agentReview.progress ? `: ${agentReview.progress}` : ''}</span>
                                 <Button variant="link" onClick={() => reviewStore.cancelAgentReview(repo, pr.number)}>
                                     Cancel
                                 </Button>
@@ -677,9 +686,11 @@ export function ReviewPullRequest({
                                     <>
                                         <Bot size={13} strokeWidth={1.6} />
                                         <span>
-                                            {agentReview.agent} added {pluralize(agentReview.comments, 'pending comment')} and a summary to your review
+                                            {agentReviewAuthor(agentReview)} added {pluralize(agentReview.comments, 'pending comment')} and a summary to your
+                                            review
                                             {agentReview.notes ? ` (with ${pluralize(agentReview.notes, 'note')} that are not on a changed line)` : ''}. Accept
                                             or remove each comment, then submit the review as yourself.
+                                            {agentReview.failed?.length ? ` These runs failed: ${agentReview.failed.join(' ')}` : ''}
                                         </span>
                                         <Button variant="link" onClick={() => selectTab('files')}>
                                             Show comments
@@ -703,6 +714,9 @@ export function ReviewPullRequest({
                     </div>
                 </div>
             </header>
+            {reviewersOpen && (
+                <AgentReviewDialog repos={[repo]} defaultStrictness={defaultStrictness} onRun={runAgentReview} onClose={() => setReviewersOpen(false)} />
+            )}
             {groupOpen && onOpenGroup && <AddToGroupDialog repo={repo} pr={pr} onClose={() => setGroupOpen(false)} onOpenGroup={onOpenGroup} />}
             {planOpen && onOpenPlan && projects && (
                 <AddToPlanDialog repo={repo} pr={pr} projects={projects} clone={clone} onClose={() => setPlanOpen(false)} onOpenPlan={onOpenPlan} />
@@ -741,8 +755,10 @@ export function ReviewPullRequest({
                             onSendChecksToAgent={inProject && onSendChecksToAgent ? checks => onSendChecksToAgent(pr, checks) : undefined}
                             agentReview={{
                                 running: agentReview?.status === 'running',
+                                progress: agentReview?.status === 'running' ? agentReview.progress : undefined,
                                 defaultStrictness,
                                 run: runAgentReview,
+                                choose: () => setReviewersOpen(true),
                                 cancel: () => reviewStore.cancelAgentReview(repo, pr.number),
                                 clear: clearAgentReview
                             }}
