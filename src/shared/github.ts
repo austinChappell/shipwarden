@@ -709,6 +709,8 @@ export interface PendingComment {
     fromReview?: boolean;
     /** The text of the line when the agent review wrote the comment. A change of this line removes the comment. */
     lineText?: string;
+    /** The name of the specialist reviewer of an agent review that wrote the comment, for example "Security". */
+    reviewer?: string;
 }
 
 /** Returns the number of pending comments that the user must accept or remove before the review can go out. */

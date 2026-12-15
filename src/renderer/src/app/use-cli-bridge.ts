@@ -12,7 +12,16 @@ import { automationListQuery } from '../automations/automation-queries';
 import { answerAgentDialog, readAgentDialog } from '../terminal/agent-dialog-answer';
 import { automationEngine } from '../automations/engine';
 import { branchSummariesQuery } from '../github/use-branch-status';
-import { clearGroupReview, editGroupReviewComment, loadGroups, sendGroupReviewComments, sendToGroupAgents } from '../github/pr-group-store';
+import { agentReviewSnapshot, pullRequestQuery, reviewStore } from '../github/review-store';
+import {
+    clearGroupReview,
+    editGroupReviewComment,
+    groupRunSnapshot,
+    loadGroups,
+    runGroupReview,
+    sendGroupReviewComments,
+    sendToGroupAgents
+} from '../github/pr-group-store';
 import { cachedPlan, createPlan, removePlan, updatePlan } from '../plans/plan-queries';
 import { removeGroupPullRequest, removePlanStep } from '../plans/plan-group';
 import { planRunner } from '../plans/plan-runner';
@@ -137,14 +146,48 @@ export async function runCliRequest(
         case 'group.review.clear':
         case 'group.review.comment':
         case 'group.pr.remove':
+        case 'group.review.run':
+        case 'group.review.state':
             return runGroupRequest(request);
+        case 'review.run':
+        case 'review.get':
+            return runReviewRequest(request);
     }
+}
+
+/** Starts or reads the agent review of a pull request with the same functions as the review button. */
+async function runReviewRequest(request: Extract<CliPageRequest, { action: `review.${string}` }>): Promise<CliPageResult> {
+    const { repo, number } = request;
+    if (request.action === 'review.get') {
+        return { message: '', agentReview: agentReviewSnapshot(reviewStore.get(repo, number)) };
+    }
+    if (reviewStore.get(repo, number).agentReview?.status === 'running') {
+        throw new Error(`An agent review of #${number} is running. Wait until it finishes, or cancel it in ShipWarden.`);
+    }
+    const pr = await queryClient.ensureQueryData(pullRequestQuery(repo, number));
+    // The review continues after the answer. `review.get` reads its result.
+    void reviewStore.runAgentReview(repo, pr, {
+        ...(request.strictness ? { strictness: request.strictness } : {}),
+        ...(request.reviewers ? { reviewers: request.reviewers } : {}),
+        ...(request.rounds !== undefined ? { rounds: request.rounds } : {})
+    });
+    return { message: `Started the agent review of #${number}.`, agentReview: agentReviewSnapshot(reviewStore.get(repo, number)) };
 }
 
 /** Runs a PR group action of the CLI or the MCP server with the same functions as the review card of the group. */
 async function runGroupRequest(request: Extract<CliPageRequest, { action: `group.${string}` }>): Promise<CliPageResult> {
     // The group of the main process must be in the cache. A page that did not open the Review view did not load it yet.
     await loadGroups();
+    if (request.action === 'group.review.state') return { message: '', groupRun: groupRunSnapshot(request.groupId) };
+    if (request.action === 'group.review.run') {
+        // The review continues after the answer. `group.review.state` reads its state.
+        void runGroupReview(request.groupId, {
+            ...(request.strictness ? { strictness: request.strictness } : {}),
+            ...(request.reviewers ? { reviewers: request.reviewers } : {}),
+            ...(request.rounds !== undefined ? { rounds: request.rounds } : {})
+        });
+        return { message: 'Started the review of the PR group.', groupRun: groupRunSnapshot(request.groupId) };
+    }
     if (request.action === 'group.pr.remove') {
         await removeGroupPullRequest(request.groupId, request.key);
         return { message: `Removed ${request.key} from the PR group.` };

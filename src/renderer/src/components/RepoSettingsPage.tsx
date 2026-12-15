@@ -9,6 +9,7 @@ import { Button, ButtonGroup, Input, Select, TextArea } from './ui';
 import { radioGroupKeys } from './keyboard';
 import { RepoDraftGroup } from './DraftSettings';
 import { RepoReviewStrictnessGroup } from './ReviewStrictnessSettings';
+import { RepoReviewSwarmGroup } from './ReviewSwarmSettings';
 import { RepoScreenshotGroup } from '../screenshots/ScreenshotSettings';
 
 interface Props {
@@ -121,6 +122,7 @@ export function RepoSettingsPage({ repo, settings, onSave }: Props) {
                 current={current.reviewStrictness}
                 onChange={reviewStrictness => void update({ reviewStrictness })}
             />
+            <RepoReviewSwarmGroup settings={settings} current={current.reviewSwarm} onChange={reviewSwarm => void update({ reviewSwarm })} />
             <RepoScreenshotGroup current={current.screenshots} onChange={screenshots => update({ screenshots })} />
         </>
     );

@@ -11,17 +11,77 @@ import {
     type RepoRef,
     type RepoTarget
 } from '@shared/github';
-import { agentCommentApplies, parseAgentReview, reviewBody, reviewPrompt, withoutAgentTexts, type ParsedReview } from '@shared/agent-review';
+import { agentCommentApplies, reviewBody, withoutAgentTexts, type ParsedReview } from '@shared/agent-review';
 import type { ReviewStrictness } from '@shared/review-strictness';
+import { runReviewSwarm, swarmPlan, type SwarmChoice, type SwarmPlan } from '@shared/review-swarm';
 import { keyRoots, queryClient } from '../query-client';
-import { defaultReviewStrictness } from './review-strictness';
+import { defaultReviewStrictness, reviewSwarmSettings } from './review-strictness';
 import { errorText } from '../util';
+import { pluralize } from '@shared/format';
+import type { AgentReviewSnapshot } from '@shared/cli';
 
 /** The state of an agent review of a pull request. */
 export type AgentReviewState =
-    | { status: 'running'; id: string }
-    | { status: 'done'; agent: string; comments: number; notes: number }
+    | {
+          status: 'running';
+          id: string;
+          /** The progress for the user, for example "2 of 4 reviewers are done". */
+          progress?: string;
+      }
+    | {
+          status: 'done';
+          agent: string;
+          comments: number;
+          notes: number;
+          /** The number of specialist reviewers. 0 or missing: one general review. */
+          reviewers?: number;
+          /** The number of check rounds that finished. */
+          rounds?: number;
+          /** The runs that failed. The review does not contain them. */
+          failed?: string[];
+      }
     | { status: 'error'; error: string };
+
+/**
+ * Returns who wrote a done agent review, for the status line. A general review gives the agent name. A swarm gives
+ * the reviewers and the check rounds, for example "3 reviewers and 1 check round (Claude Code)".
+ */
+export function agentReviewAuthor(review: Extract<AgentReviewState, { status: 'done' }>): string {
+    const parts = [...(review.reviewers ? [pluralize(review.reviewers, 'reviewer')] : []), ...(review.rounds ? [pluralize(review.rounds, 'check round')] : [])];
+    return parts.length ? `${parts.join(' and ')} (${review.agent})` : review.agent;
+}
+
+/** Returns the agent review of a review state for the CLI and the MCP server. */
+export function agentReviewSnapshot(state: ReviewState): AgentReviewSnapshot {
+    const review = state.agentReview;
+    const comments = state.pending
+        .filter(comment => comment.fromReview)
+        .map(comment => ({
+            path: comment.path,
+            line: comment.line,
+            side: comment.side,
+            ...(comment.reviewer ? { reviewer: comment.reviewer } : {}),
+            body: comment.body,
+            accepted: !comment.needsDecision
+        }));
+    const summary = state.agentTexts?.join('\n\n');
+    const base = { comments, ...(summary ? { summary } : {}) };
+    if (!review) return { status: hasAgentReview(state) ? 'done' : 'none', ...base };
+    if (review.status === 'running') return { status: 'running', ...(review.progress ? { progress: review.progress } : {}), ...base };
+    if (review.status === 'error') return { status: 'error', error: review.error, ...base };
+    const { status, agent, reviewers, rounds, failed } = review;
+    return { status, agent, ...(reviewers ? { reviewers } : {}), ...(rounds ? { rounds } : {}), ...(failed ? { failed } : {}), ...base };
+}
+
+/** The choice of the user for one agent review. A missing value uses the settings. */
+export interface AgentReviewOptions extends SwarmChoice {
+    strictness?: ReviewStrictness;
+}
+
+/** Returns the plan of an agent review of the repositories from the settings and the choice of the user. */
+export async function agentReviewPlan(repos: readonly RepoRef[], choice: SwarmChoice = {}): Promise<SwarmPlan> {
+    return swarmPlan(await reviewSwarmSettings(repos), choice);
+}
 
 export interface ReviewState {
     pending: PendingComment[];
@@ -193,27 +253,66 @@ class ReviewStore {
         this.update(target, number, state => ({ ...state, body, agentBody: body ? state.agentBody : undefined }));
     }
 
+    /** The IDs of the agent runs of each running agent review, by the ID of the review. A cancel stops all of them. */
+    private readonly asks = new Map<string, Set<string>>();
+
     /**
-     * Asks the agent of the repository to review the pull request. The agent posts nothing.
-     * Its line comments become pending comments of the user, and its summary goes into the review text.
+     * Asks agents to review the pull request. The agents post nothing.
+     * Their line comments become pending comments of the user, and the summary goes into the review text.
      * The user must accept or remove each line comment before the review can go out.
-     * Without `strictness`, the review uses the default of the repository.
+     * Without a choice, the review uses the default strictness of the repository, and the reviewers and the check
+     * rounds of the settings. See `runReviewSwarm`.
      */
-    async runAgentReview(repo: RepoRef, pr: PullRequest, strictness?: ReviewStrictness): Promise<void> {
+    async runAgentReview(repo: RepoRef, pr: PullRequest, options: AgentReviewOptions = {}): Promise<void> {
         if (this.get(repo, pr.number).agentReview?.status === 'running') return;
         const id = crypto.randomUUID();
+        const asks = new Set<string>();
+        this.asks.set(id, asks);
         // A new review replaces the comments and the text of the last agent review.
         this.update(repo, pr.number, state => ({ ...withoutAgentReview(state), agentReview: { status: 'running', id } }));
         try {
-            const [files, level] = await Promise.all([this.loadFiles(repo, pr.number), strictness ?? defaultReviewStrictness([repo])]);
-            const prompt = reviewPrompt({ pr, repo, files, strictness: level });
-            const result = await window.shipwarden.ask.run({ id, repo, headRefOid: pr.headRefOid, prompt });
+            const [files, level, plan] = await Promise.all([
+                this.loadFiles(repo, pr.number),
+                options.strictness ?? defaultReviewStrictness([repo]),
+                agentReviewPlan([repo], options)
+            ]);
+            const result = await runReviewSwarm(
+                { pr, repo, files, strictness: level },
+                plan,
+                async request => {
+                    // A cancelled review starts no more agent runs.
+                    if (!this.isRun(repo, pr.number, id)) throw new Error('The review was cancelled.');
+                    const askId = `${id}:${request.key}`;
+                    asks.add(askId);
+                    try {
+                        return await window.shipwarden.ask.run({
+                            id: askId,
+                            repo,
+                            headRefOid: pr.headRefOid,
+                            prompt: request.prompt,
+                            agentId: request.agentId
+                        });
+                    } finally {
+                        asks.delete(askId);
+                    }
+                },
+                progress => {
+                    if (!this.isRun(repo, pr.number, id)) return;
+                    this.update(repo, pr.number, state => ({ ...state, agentReview: { status: 'running', id, progress: progress.text } }));
+                }
+            );
             // The user can cancel the run, or start a new run, while this run works.
             if (!this.isRun(repo, pr.number, id)) return;
-            this.applyAgentReview(repo, pr.number, parseAgentReview(result.answer, files), result.agent);
+            this.applyAgentReview(repo, pr.number, result.review, result.agents.join(', ') || 'The agent', {
+                reviewers: result.reviewers,
+                rounds: result.rounds,
+                failed: result.failed
+            });
         } catch (error) {
             if (!this.isRun(repo, pr.number, id)) return;
             this.update(repo, pr.number, state => ({ ...state, agentReview: { status: 'error', error: errorText(error) } }));
+        } finally {
+            this.asks.delete(id);
         }
     }
 
@@ -223,7 +322,13 @@ class ReviewStore {
      * A comment on a line that changed after the agent read the files does not apply, so it is not added.
      * A group review uses this function for each pull request of the group.
      */
-    applyAgentReview(target: RepoTarget, number: number, review: ParsedReview, agent: string): void {
+    applyAgentReview(
+        target: RepoTarget,
+        number: number,
+        review: ParsedReview,
+        agent: string,
+        swarm: { reviewers?: number; rounds?: number; failed?: string[] } = {}
+    ): void {
         const text = reviewBody(review);
         const files = queryClient.getQueryData<PullRequestFile[]>(reviewKeys.files(target, number));
         const comments = files ? review.comments.filter(comment => agentCommentApplies(comment, files)) : review.comments;
@@ -236,17 +341,26 @@ class ReviewStore {
                 body,
                 agentBody: text ? body : state.agentBody,
                 agentTexts: text ? [text] : undefined,
-                agentReview: { status: 'done', agent, comments: comments.length, notes: review.unplaced.length }
+                agentReview: {
+                    status: 'done',
+                    agent,
+                    comments: comments.length,
+                    notes: review.unplaced.length,
+                    ...(swarm.reviewers ? { reviewers: swarm.reviewers } : {}),
+                    ...(swarm.rounds ? { rounds: swarm.rounds } : {}),
+                    ...(swarm.failed?.length ? { failed: swarm.failed } : {})
+                }
             };
         });
     }
 
-    /** Stops the agent review of a pull request. */
+    /** Stops the agent review of a pull request: all agent runs of the review. */
     cancelAgentReview(repo: RepoRef, number: number): void {
         const current = this.get(repo, number).agentReview;
         if (current?.status !== 'running') return;
         this.update(repo, number, state => ({ ...state, agentReview: undefined }));
-        void window.shipwarden.ask.cancel(current.id);
+        for (const askId of this.asks.get(current.id) ?? []) void window.shipwarden.ask.cancel(askId);
+        this.asks.delete(current.id);
     }
 
     /**

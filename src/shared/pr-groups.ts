@@ -1,5 +1,6 @@
-import { categoryInstructions } from './comment-category';
-import { extractJson, fileDiffs, MAX_REVIEW_PATCH, readReview, type ParsedReview, type ReviewPromptInput } from './agent-review';
+import { categoryInstructions, splitCategory } from './comment-category';
+import { extractJson, fileDiffs, MAX_REVIEW_PATCH, readReview, type CheckRound, type ParsedReview, type ReviewPromptInput } from './agent-review';
+import { runSwarm, type SwarmAsk, type SwarmPlan, type SwarmProgress, type SwarmResult, type SwarmShape } from './review-swarm';
 import { parseAzureRemote } from './azure-devops';
 import { DEFAULT_REVIEW_STRICTNESS, strictnessInstructions, type ReviewStrictness } from './review-strictness';
 import { pluralize } from './format';
@@ -52,6 +53,8 @@ export interface GroupReviewComment {
     sentAt?: number;
     /** When the user last changed the text of the comment. */
     editedAt?: number;
+    /** The name of the specialist reviewer that wrote the comment, for example "Security". */
+    reviewer?: string;
 }
 
 /** The result of the last group review. */
@@ -69,6 +72,12 @@ export interface GroupReviewResult {
     summaries?: Record<string, string>;
     /** All comments of the review, in the order of the pull requests. Reviews before this field have none. */
     comments?: GroupReviewComment[];
+    /** The number of specialist reviewers. 0 or missing: one general review. */
+    reviewers?: number;
+    /** The number of check rounds that finished. */
+    rounds?: number;
+    /** The agent runs that failed. The review does not contain them. */
+    failed?: string[];
 }
 
 export interface PrGroup {
@@ -99,6 +108,8 @@ export interface GroupReviewRequest {
     pullRequests: GroupReviewTarget[];
     /** The full prompt, from `groupReviewPrompt`. The main process adds a note about the folders. */
     prompt: string;
+    /** The ID of the agent in Settings › Agents. Without it, or for an unknown ID, the agent of the first repository. */
+    agentId?: string;
 }
 
 export interface GroupReviewAnswer {
@@ -302,6 +313,8 @@ function reviewCommentOf(value: unknown): GroupReviewComment | undefined {
     if (sentAt) comment.sentAt = sentAt;
     const editedAt = time(raw.editedAt);
     if (editedAt) comment.editedAt = editedAt;
+    const reviewer = text(raw.reviewer, 40)?.trim();
+    if (reviewer) comment.reviewer = reviewer;
     return comment;
 }
 
@@ -317,6 +330,14 @@ function reviewResultOf(value: unknown): GroupReviewResult | undefined {
         counts: countsOf(raw.counts)
     };
     if (raw.summaries !== undefined) result.summaries = stringMap(raw.summaries, MAX_SUMMARY_LENGTH);
+    const reviewers = lineOf(raw.reviewers);
+    if (reviewers) result.reviewers = reviewers;
+    const rounds = lineOf(raw.rounds);
+    if (rounds) result.rounds = rounds;
+    if (Array.isArray(raw.failed)) {
+        const failed = raw.failed.map(item => text(item, 1000)).filter((item): item is string => !!item?.trim());
+        if (failed.length) result.failed = failed.slice(0, 20);
+    }
     if (Array.isArray(raw.comments)) {
         const seen = new Set<string>();
         result.comments = raw.comments
@@ -384,7 +405,8 @@ export function groupReviewComments(keys: readonly string[], reviews: ReadonlyMa
                 ...(comment.startLine ? { startLine: comment.startLine } : {}),
                 side: comment.side,
                 ...(comment.lineText !== undefined ? { lineText: comment.lineText } : {}),
-                body: comment.body
+                body: comment.body,
+                ...(comment.reviewer ? { reviewer: comment.reviewer } : {})
             });
         }
         // An unplaced note is a Markdown list item that names its place. The list mark goes.
@@ -543,14 +565,20 @@ export interface GroupPromptInput {
     pullRequests: ReviewPromptInput[];
     /** How many comments the agent writes. Without it, "balanced". */
     strictness?: ReviewStrictness;
+    /** The specialist reviewer of the review. Without it, the agent does a general review. */
+    reviewer?: { name: string; focus: string };
 }
 
+/** The sentence about what a group review looks at most. */
+const GROUP_SCOPE =
+    'Look most at the problems between the pull requests: changed contracts, names, types and data shapes that do not match, a missing change on one side, and a merge or deploy order that breaks something.';
+
 /**
- * Returns the prompt that asks an agent to review the pull requests of a group together, and to answer in JSON.
+ * Returns the parts of a group prompt about the pull requests: the group, its note, and the diff of each pull request.
  * All diffs share one limit. Each pull request gets an equal part of the rest of the limit, so a large pull request
  * does not push out the others.
  */
-export function groupReviewPrompt(input: GroupPromptInput): string {
+function groupContext(input: GroupPromptInput): string[] {
     const parts = [
         `Review these ${input.pullRequests.length} pull requests together. They belong together: "${input.name}". A change in one pull request can need a change in another one.`
     ];
@@ -573,23 +601,86 @@ export function groupReviewPrompt(input: GroupPromptInput): string {
         if (skipped.length) section.push(`These files are not in the diff above:\n${skipped.map(file => `- ${file}`).join('\n')}`);
         parts.push(section.join('\n\n'));
     });
-    parts.push(
+    return parts;
+}
+
+/** The lines of a group prompt about the shape of the answer. `reviewer` adds the "reviewer" field to each comment. */
+function groupAnswerInstructions(reviewer: boolean): string[] {
+    const field = reviewer ? ', "reviewer": "<reviewer name>"' : '';
+    return [
+        'Read more of the code if it helps you. Do not change files. Do not post comments.',
+        'Put a comment on the pull request where the change must happen. If both sides must change, write a comment on each side.',
+        'Your answer must be one JSON object and nothing else, with this shape:',
+        `{"summary": "<the review of the group as a whole, in Markdown>", "pullRequests": [{"pr": "<the key after 'Pull request N:'>", "summary": "<the review of this pull request, in Markdown>", "comments": [{"path": "<file path>", "line": <line number>, "side": "RIGHT", "category": "<category>"${field}, "body": "<the comment, in Markdown>"}]}]}`,
+        '"side" is "RIGHT" for a line of the new version (an added line or a context line) and "LEFT" for a removed line.',
+        '"line" is the line number in that version of the file. It must be a line in a "@@" hunk of the diff of that pull request.',
+        categoryInstructions(),
+        'Do not put the category in "body". ShipWarden adds it.'
+    ];
+}
+
+/**
+ * Returns the prompt that asks an agent to review the pull requests of a group together, and to answer in JSON. With
+ * `reviewer`, the agent is a specialist: it looks only at the area of the reviewer, and other agents look at the other
+ * areas.
+ */
+export function groupReviewPrompt(input: GroupPromptInput): string {
+    const reviewer = input.reviewer;
+    const role = reviewer
+        ? [`You are the ${reviewer.name} reviewer of a team of review agents. Other agents review the other areas. Write only about your area.`]
+        : [];
+    const focus = reviewer ? `Your area: ${reviewer.focus.trim()}` : undefined;
+    return [
+        ...groupContext(input),
+        [...role, ...strictnessInstructions(input.strictness ?? DEFAULT_REVIEW_STRICTNESS, GROUP_SCOPE, focus), ...groupAnswerInstructions(false)].join('\n')
+    ].join('\n\n');
+}
+
+/** Returns a group review as JSON for a check prompt, in the order of `keys`. */
+export function groupReviewJson(review: ParsedGroupReview, keys: readonly string[]): string {
+    const pullRequests = keys.flatMap(key => {
+        const item = review.reviews.get(key);
+        if (!item) return [];
+        const comments = item.comments.map(comment => {
+            const { category, text: body } = splitCategory(comment.body);
+            return {
+                path: comment.path,
+                line: comment.line,
+                side: comment.side,
+                ...(category ? { category } : {}),
+                ...(comment.reviewer ? { reviewer: comment.reviewer } : {}),
+                body: body.trim()
+            };
+        });
+        return [{ pr: key, summary: item.summary, comments, otherNotes: item.unplaced }];
+    });
+    return JSON.stringify({ summary: review.summary, pullRequests }, null, 2);
+}
+
+/**
+ * Returns the prompt that asks an agent to check a group review of other agents and to answer with a better review in
+ * JSON. The agent removes wrong comments and duplicates, corrects comments, and adds the problems that the review missed.
+ */
+export function groupCheckPrompt(input: GroupPromptInput, review: ParsedGroupReview, round: CheckRound): string {
+    const keys = input.pullRequests.map(item => prKey({ repo: item.repo, number: item.pr.number }));
+    const which = round.rounds > 1 ? ` This is check ${round.round} of ${round.rounds}.` : '';
+    return [
+        ...groupContext(input),
+        `Other review agents reviewed these pull requests. Their review is below, as JSON. You check their review.${which}`,
+        groupReviewJson(review, keys),
         [
-            ...strictnessInstructions(
-                input.strictness ?? DEFAULT_REVIEW_STRICTNESS,
-                'Look most at the problems between the pull requests: changed contracts, names, types and data shapes that do not match, a missing change on one side, and a merge or deploy order that breaks something.'
-            ),
-            'Read more of the code if it helps you. Do not change files. Do not post comments.',
-            'Put a comment on the pull request where the change must happen. If both sides must change, write a comment on each side.',
-            'Your answer must be one JSON object and nothing else, with this shape:',
-            '{"summary": "<the review of the group as a whole, in Markdown>", "pullRequests": [{"pr": "<the key after \'Pull request N:\'>", "summary": "<the review of this pull request, in Markdown>", "comments": [{"path": "<file path>", "line": <line number>, "side": "RIGHT", "category": "<category>", "body": "<the comment, in Markdown>"}]}]}',
-            '"side" is "RIGHT" for a line of the new version (an added line or a context line) and "LEFT" for a removed line.',
-            '"line" is the line number in that version of the file. It must be a line in a "@@" hunk of the diff of that pull request.',
-            categoryInstructions(),
-            'Do not put the category in "body". ShipWarden adds it.'
+            'Do these steps:',
+            '1. Read the code of each comment. Remove each comment that is wrong, that is not important, or that is not about the changes of the pull requests.',
+            '2. When two or more comments are about the same problem, keep one comment. Join the important text of the others into it.',
+            '3. Correct each comment that is partly wrong. Correct its category if necessary. Move a comment to the pull request where the change must happen.',
+            '4. Find the important problems that the review did not find, most of all the problems between the pull requests. Add a comment for each one.',
+            '5. Make each note of "otherNotes" a comment on a line of the diff if possible. Else, put it in the summary or remove it.',
+            '6. Write a new summary of the group and of each pull request. Do not write about the other agents or about this check.',
+            'Keep the "reviewer" value of each comment that stays. A joined comment gets the "reviewer" value of one of its comments. A comment that you add gets "reviewer": "Checker".',
+            ...strictnessInstructions(input.strictness ?? DEFAULT_REVIEW_STRICTNESS, GROUP_SCOPE),
+            ...groupAnswerInstructions(true)
         ].join('\n')
-    );
-    return parts.join('\n\n');
+    ].join('\n\n');
 }
 
 /** Returns the note about the folders that the main process puts before the prompt of a group review. */
@@ -616,6 +707,18 @@ export function parseGroupReview(answer: string, pullRequests: { key: string; fi
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
         return { summary: answer.trim(), reviews: new Map() };
     }
+    return readGroupReview(data, pullRequests);
+}
+
+/**
+ * Reads one group review object of an agent: `{ summary, pullRequests }`. A review for a key that is not in the group
+ * goes into the summary. `reviewer` is the name of the specialist that wrote the review.
+ */
+export function readGroupReview(
+    data: object,
+    pullRequests: { key: string; files: { path: string; patch?: string }[] }[],
+    reviewer?: string
+): ParsedGroupReview {
     const raw = data as { summary?: unknown; pullRequests?: unknown };
     const summaryParts = [typeof raw.summary === 'string' ? raw.summary.trim() : ''];
     const byKey = new Map(pullRequests.map(item => [item.key.toLowerCase(), item]));
@@ -626,23 +729,66 @@ export function parseGroupReview(answer: string, pullRequests: { key: string; fi
         const wanted = typeof pr === 'string' ? pr.trim().toLowerCase() : '';
         const target = byKey.get(wanted);
         // Without a target, no file has lines. Then all comments of the item go to `unplaced`.
-        const review = readReview(item, target?.files ?? []);
+        const review = readReview(item, target?.files ?? [], reviewer);
         if (!target) {
             const lost = [review.summary, ...review.unplaced].filter(Boolean).join('\n');
             if (lost) summaryParts.push(`Notes for ${wanted || 'an unknown pull request'}:\n\n${lost}`);
             continue;
         }
         const before = reviews.get(target.key);
-        reviews.set(
-            target.key,
-            before
-                ? {
-                      summary: [before.summary, review.summary].filter(Boolean).join('\n\n'),
-                      comments: [...before.comments, ...review.comments],
-                      unplaced: [...before.unplaced, ...review.unplaced]
-                  }
-                : review
-        );
+        reviews.set(target.key, before ? mergeReviews(before, review) : review);
     }
     return { summary: summaryParts.filter(Boolean).join('\n\n'), reviews };
+}
+
+function mergeReviews(first: ParsedReview, second: ParsedReview): ParsedReview {
+    return {
+        summary: [first.summary, second.summary].filter(Boolean).join('\n\n'),
+        comments: [...first.comments, ...second.comments],
+        unplaced: [...first.unplaced, ...second.unplaced]
+    };
+}
+
+/**
+ * Joins the group reviews of the reviewers into one group review: the summaries of each reviewer under its name, then
+ * all comments of each pull request. The comments keep their reviewer.
+ */
+export function joinGroupReviews(items: readonly { name: string; review: ParsedGroupReview }[]): ParsedGroupReview {
+    const named = (name: string, text: string) => (text.trim() ? `**${name}:** ${text.trim()}` : '');
+    const reviews = new Map<string, ParsedReview>();
+    for (const { name, review } of items) {
+        for (const [key, item] of review.reviews) {
+            const labeled = { ...item, summary: named(name, item.summary) };
+            const before = reviews.get(key);
+            reviews.set(key, before ? mergeReviews(before, labeled) : labeled);
+        }
+    }
+    return {
+        summary: items
+            .map(item => named(item.name, item.review.summary))
+            .filter(Boolean)
+            .join('\n\n'),
+        reviews
+    };
+}
+
+/**
+ * Runs a review swarm on a group. Each reviewer and each check round is a separate agent run in fresh copies of the
+ * pull requests, so a reviewer does not see the work of the other reviewers. See `runSwarm`.
+ */
+export function runGroupReviewSwarm(
+    input: GroupPromptInput,
+    plan: SwarmPlan,
+    ask: SwarmAsk,
+    onProgress?: (progress: SwarmProgress) => void
+): Promise<SwarmResult<ParsedGroupReview>> {
+    const files = input.pullRequests.map(item => ({ key: prKey({ repo: item.repo, number: item.pr.number }), files: item.files }));
+    const shape: SwarmShape<ParsedGroupReview> = {
+        reviewPrompt: reviewer => groupReviewPrompt(reviewer ? { ...input, reviewer } : input),
+        checkPrompt: (review, round) => groupCheckPrompt(input, review, round),
+        read: (data, reviewer) => readGroupReview(data, files, reviewer),
+        fallback: answer => ({ summary: answer.trim(), reviews: new Map() }),
+        join: joinGroupReviews
+    };
+    return runSwarm(shape, plan, ask, onProgress);
 }

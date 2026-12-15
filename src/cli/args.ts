@@ -30,6 +30,7 @@ const GROUPS: { prefix: string; title: string }[] = [
     { prefix: 'factory', title: 'Factory' },
     { prefix: 'blueprint', title: 'Blueprints' },
     { prefix: 'pr', title: 'Pull requests' },
+    { prefix: 'review', title: 'Agent reviews' },
     { prefix: 'task', title: 'Tasks' }
 ];
 

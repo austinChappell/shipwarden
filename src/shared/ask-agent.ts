@@ -11,6 +11,8 @@ export interface PullRequestAskRequest {
     headRefOid: string;
     /** The full prompt, from `askPrompt`. The main process adds a line about the folder of the agent. */
     prompt: string;
+    /** The ID of the agent in Settings › Agents. Without it, or for an unknown ID, the agent of the repository. */
+    agentId?: string;
 }
 
 /** A question to an agent about lines of a file in a worktree. The agent runs in the worktree. It does not change files. */

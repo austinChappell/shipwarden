@@ -17,9 +17,13 @@ import {
     type GroupReviewResult,
     type PrGroup
 } from '@shared/pr-groups';
+import { isReviewStrictness } from '@shared/review-strictness';
+import { normalizeReviewSwarm, swarmPlan, swarmPlanText } from '@shared/review-swarm';
+import { waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
 import type { OpCall, OpHandler } from './ops-runner';
+import { pause, REVIEW_POLL_MS } from './review-ops';
 
 /** The group of the "group" value: a group ID, a group name, or the ID or the title of the plan of a group. */
 async function groupOf(call: OpCall): Promise<PrGroup> {
@@ -51,7 +55,11 @@ function reviewOf(group: PrGroup): GroupReviewResult {
 
 /** A text of a group review for a person: the summary, then the summary and the comments of each pull request. */
 export function groupReviewText(group: PrGroup, review: GroupReviewResult, now: number): string {
-    const lines = [`Review of "${group.name}"  (${group.id})  by ${review.agent || 'the agent'}, ${formatAgo(new Date(review.at).toISOString(), now)}`];
+    const swarm = [...(review.reviewers ? [pluralize(review.reviewers, 'reviewer')] : []), ...(review.rounds ? [pluralize(review.rounds, 'check round')] : [])];
+    const lines = [
+        `Review of "${group.name}"  (${group.id})  by ${review.agent || 'the agent'}${swarm.length ? ` (${swarm.join(' and ')})` : ''}, ${formatAgo(new Date(review.at).toISOString(), now)}`
+    ];
+    for (const failed of review.failed ?? []) lines.push(`Failed: ${failed}`);
     if (review.summary.trim()) lines.push('', review.summary.trim());
     const comments = review.comments;
     if (!comments) {
@@ -66,7 +74,7 @@ export function groupReviewText(group: PrGroup, review: GroupReviewResult, now: 
         lines.push('', `## ${repoLabel(pr.repo)}#${pr.number}${pr.title ? `: ${pr.title}` : ''}  (${pluralize(own.length, 'comment')})`);
         if (summary) lines.push(summary);
         for (const comment of own) {
-            lines.push('', `[${comment.id}] ${commentPlace(comment)}${comment.sentAt ? '  (sent)' : ''}`);
+            lines.push('', `[${comment.id}] ${commentPlace(comment)}${comment.reviewer ? `  (${comment.reviewer})` : ''}${comment.sentAt ? '  (sent)' : ''}`);
             if (comment.lineText?.trim()) lines.push(`    ${comment.lineText.trim()}`);
             lines.push(comment.body.trim());
         }
@@ -85,6 +93,59 @@ function commentOf(call: OpCall, review: GroupReviewResult): GroupReviewComment 
 }
 
 export const GROUP_OPS: Record<string, OpHandler> = {
+    'group.review.run': async call => {
+        const group = await groupOf(call);
+        if (group.pullRequests.length === 0) throw new CliError('badRequest', `The PR group "${group.name}" has no pull requests. Add a pull request first.`);
+        const strictness = call.text('strictness');
+        if (strictness !== undefined && !isReviewStrictness(strictness)) {
+            throw new CliError('badRequest', 'The strictness must be "relaxed", "balanced", or "strict".');
+        }
+        const raw = call.input.reviewers;
+        const reviewers = Array.isArray(raw)
+            ? raw
+                  .filter((id): id is string => typeof id === 'string')
+                  .map(id => id.trim())
+                  .filter(Boolean)
+            : undefined;
+        const rounds = call.number('rounds');
+        let text: string;
+        try {
+            const swarm = normalizeReviewSwarm(await call.service.reviewSwarm(group.pullRequests.map(item => item.repo)));
+            text = swarmPlanText(swarmPlan(swarm, { reviewers, rounds }));
+        } catch (error) {
+            throw new CliError('badRequest', error instanceof Error ? error.message : String(error));
+        }
+        const state = async () => (await call.page({ action: 'group.review.state', groupId: group.id })).groupRun ?? { status: 'idle' as const };
+        if ((await state()).status === 'running') {
+            throw new CliError('badRequest', `A review of "${group.name}" is running. Wait until it finishes, or cancel it in ShipWarden.`);
+        }
+        await call.approve(`Review the PR group "${clip(group.name, 80)}" (${pluralize(group.pullRequests.length, 'pull request')}) with agents: ${text}`);
+        await call.page({
+            action: 'group.review.run',
+            groupId: group.id,
+            ...(strictness ? { strictness } : {}),
+            ...(reviewers ? { reviewers } : {}),
+            ...(rounds !== undefined ? { rounds } : {})
+        });
+        if (!call.flag('wait')) {
+            return {
+                message: `Started the review of "${group.name}": ${text}. Get the result with group.review.get.`,
+                group: { id: group.id, name: group.name }
+            };
+        }
+        const end = call.now() + waitTimeoutMs(call.number('timeout'));
+        let current = await state();
+        while (current.status === 'running') {
+            if (call.now() >= end) return { message: `The review of "${group.name}" is still running. Get the result later with group.review.get.` };
+            await (call.service.sleep ?? pause)(REVIEW_POLL_MS, call.signal);
+            current = await state();
+        }
+        if (current.status === 'error') throw new CliError('failed', `The review of "${group.name}" failed: ${current.error ?? 'unknown error'}`);
+        const done = (await call.service.groups()).find(item => item.id === group.id) ?? group;
+        const review = reviewOf(done);
+        return { message: groupReviewText(done, review, call.now()), group: { id: done.id, name: done.name, planId: done.planId }, review };
+    },
+
     'group.review.get': async call => {
         const group = await groupOf(call);
         const review = reviewOf(group);

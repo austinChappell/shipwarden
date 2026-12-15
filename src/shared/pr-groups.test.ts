@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ParsedReview } from './agent-review';
+import { BUILT_IN_REVIEWERS } from './review-swarm';
 import {
     changedSinceReview,
     commentPlace,
@@ -16,8 +17,11 @@ import {
     withPullRequestAt,
     type GroupReviewResult,
     type PrGroup,
+    groupCheckPrompt,
     groupFolderNote,
     groupReviewPrompt,
+    joinGroupReviews,
+    runGroupReviewSwarm,
     groupSize,
     movePullRequest,
     MAX_GROUP_PULL_REQUESTS,
@@ -347,5 +351,95 @@ describe('saved group review comments', () => {
         expect((findGroup(groups, ' login ') as PrGroup).id).toBe('g1');
         expect(findGroup(groups, 'OTHER')).toHaveLength(2);
         expect(findGroup(groups, 'none')).toBeUndefined();
+    });
+});
+
+describe('group review swarm', () => {
+    const security = BUILT_IN_REVIEWERS[0];
+    const architecture = BUILT_IN_REVIEWERS[1];
+    const group = { name: 'Auth', note: '', pullRequests: [input(api, 1), input(web, 2)] };
+    const answer = (summary: string, pullRequests: object[]) => JSON.stringify({ summary, pullRequests });
+
+    it('gives a specialist its area and keeps the group scope', () => {
+        const prompt = groupReviewPrompt({ ...group, reviewer: security });
+        expect(prompt).toContain('You are the Security reviewer');
+        expect(prompt).toContain(`Your area: ${security.focus}`);
+        expect(prompt).toContain('Look most at the problems between the pull requests');
+    });
+
+    it('joins the reviews of the reviewers by pull request, with the name of each reviewer', () => {
+        const review = (summary: string, comment: string): ParsedReview => ({
+            summary,
+            comments: [{ path: 'src/a.ts', line: 2, side: 'RIGHT', body: comment, reviewer: summary }],
+            unplaced: []
+        });
+        const joined = joinGroupReviews([
+            { name: 'Security', review: { summary: 'Safe.', reviews: new Map([['octo/api#1', review('API safe.', 'A')]]) } },
+            { name: 'Architecture', review: { summary: 'Clean.', reviews: new Map([['octo/api#1', review('API clean.', 'B')]]) } }
+        ]);
+        expect(joined.summary).toBe('**Security:** Safe.\n\n**Architecture:** Clean.');
+        expect(joined.reviews.get('octo/api#1')?.summary).toBe('**Security:** API safe.\n\n**Architecture:** API clean.');
+        expect(joined.reviews.get('octo/api#1')?.comments.map(item => item.body)).toEqual(['A', 'B']);
+    });
+
+    it('runs each reviewer as a separate agent, then checks the joined review in a separate agent', async () => {
+        const asks: { key: string; prompt: string }[] = [];
+        const result = await runGroupReviewSwarm(group, { reviewers: [security, architecture], rounds: 1 }, async request => {
+            asks.push(request);
+            if (request.key === 'reviewer:security') {
+                expect(request.prompt).not.toContain('You are the Architecture reviewer');
+                return {
+                    agent: 'Claude Code',
+                    answer: answer('Safe.', [{ pr: 'octo/api#1', summary: '', comments: [{ path: 'src/a.ts', line: 2, body: 'Escape it.' }] }])
+                };
+            }
+            if (request.key === 'reviewer:architecture') {
+                expect(request.prompt).not.toContain('Escape it.');
+                return {
+                    agent: 'Claude Code',
+                    answer: answer('Clean.', [{ pr: 'octo/web#2', summary: '', comments: [{ path: 'src/a.ts', line: 2, body: 'Move it.' }] }])
+                };
+            }
+            expect(request.prompt).toContain('"reviewer": "Security"');
+            expect(request.prompt).toContain('"reviewer": "Architecture"');
+            expect(request.prompt).toContain('Move a comment to the pull request where the change must happen.');
+            return {
+                agent: 'Codex',
+                answer: answer('Checked.', [
+                    { pr: 'octo/web#2', summary: 'Web.', comments: [{ path: 'src/a.ts', line: 2, reviewer: 'Architecture', body: 'Move it.' }] }
+                ])
+            };
+        });
+        expect(asks.map(item => item.key)).toEqual(['reviewer:security', 'reviewer:architecture', 'check:1']);
+        expect(result.review.summary).toBe('Checked.');
+        expect(result.review.reviews.get('octo/api#1')).toBeUndefined();
+        expect(result.review.reviews.get('octo/web#2')?.comments[0].reviewer).toBe('Architecture');
+        expect(result).toMatchObject({ agents: ['Claude Code', 'Codex'], reviewers: 2, rounds: 1, failed: [] });
+    });
+
+    it('numbers the check rounds in the prompt', () => {
+        const prompt = groupCheckPrompt(group, { summary: 'S', reviews: new Map() }, { round: 1, rounds: 2 });
+        expect(prompt).toContain('This is check 1 of 2.');
+    });
+
+    it('keeps the reviewer and the swarm counts of a saved review', () => {
+        const saved = normalizeGroup({
+            id: 'g',
+            name: 'G',
+            pullRequests: [],
+            lastReview: {
+                at: 5,
+                agent: 'Claude Code',
+                summary: '',
+                heads: {},
+                counts: {},
+                reviewers: 2,
+                rounds: 1,
+                failed: ['Tests: stopped'],
+                comments: [{ id: 'c1', key: 'octo/api#1', body: 'B', reviewer: 'Security' }]
+            }
+        });
+        expect(saved?.lastReview).toMatchObject({ reviewers: 2, rounds: 1, failed: ['Tests: stopped'] });
+        expect(saved?.lastReview?.comments?.[0].reviewer).toBe('Security');
     });
 });

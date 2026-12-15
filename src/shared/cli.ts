@@ -4,6 +4,8 @@
  */
 
 import type { AgentDialog } from './agent-dialog';
+import type { DiffSide, RepoRef } from './github';
+import type { ReviewStrictness } from './review-strictness';
 import { findOp } from './ops';
 import type { PlanEdit } from './plan-edits';
 import type { Plan } from './plans';
@@ -179,7 +181,36 @@ export type CliPageRequest =
     /** Changes the text of a comment of the last review of a PR group. Without `body`, removes the comment. */
     | { action: 'group.review.comment'; groupId: string; commentId: string; body?: string }
     /** Removes a pull request from a PR group, by `prKey`. The step of the pull request goes from the plan of the group too. */
-    | { action: 'group.pr.remove'; groupId: string; key: string };
+    | { action: 'group.pr.remove'; groupId: string; key: string }
+    /** Starts an agent review of a pull request. A missing value uses the settings. The main process checked the reviewers. */
+    | { action: 'review.run'; repo: RepoRef; number: number; strictness?: ReviewStrictness; reviewers?: string[]; rounds?: number }
+    /** Reads the agent review of a pull request. */
+    | { action: 'review.get'; repo: RepoRef; number: number }
+    /** Starts an agent review of a PR group. A missing value uses the settings. The main process checked the reviewers. */
+    | { action: 'group.review.run'; groupId: string; strictness?: ReviewStrictness; reviewers?: string[]; rounds?: number }
+    /** Reads the state of the review of a PR group that runs in the page. */
+    | { action: 'group.review.state'; groupId: string };
+
+/** The agent review of a pull request in the page, for `review.run` and `review.get`. */
+export interface AgentReviewSnapshot {
+    /** "none": the pull request has no agent review in the page. */
+    status: 'none' | 'running' | 'done' | 'error';
+    /** The progress of a running review, for example "2 of 4 reviewers are done". */
+    progress?: string;
+    /** The names of the agents of a done review. */
+    agent?: string;
+    error?: string;
+    /** The number of specialist reviewers. 0 or missing: one general review. */
+    reviewers?: number;
+    /** The number of check rounds that finished. */
+    rounds?: number;
+    /** The runs that failed. */
+    failed?: string[];
+    /** The text that the review added to the review summary of the user. */
+    summary?: string;
+    /** The pending comments of the review. `accepted` is true when the user accepted the comment. */
+    comments: { path: string; line: number; side: DiffSide; reviewer?: string; body: string; accepted: boolean }[];
+}
 
 /** The answer of the page. */
 export interface CliPageResult {
@@ -202,6 +233,10 @@ export interface CliPageResult {
     results?: { key: string; error?: string }[];
     /** The dialog of an agent (`agent.dialog`). */
     dialog?: AgentDialog;
+    /** The agent review of a pull request (`review.run`, `review.get`). */
+    agentReview?: AgentReviewSnapshot;
+    /** The state of the review of a PR group in the page (`group.review.run`, `group.review.state`). */
+    groupRun?: { status: 'idle' | 'running' | 'error'; progress?: string; error?: string };
 }
 
 /** The state of the `shipwarden` link for Settings › Agents. */

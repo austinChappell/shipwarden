@@ -14108,6 +14108,75 @@ button.pr-summary-cell:hover {
     gap: 12px;
 }
 
+/* The dialog that selects the reviewers and the check rounds of one agent review. */
+.agent-review-dialog {
+    width: min(520px, calc(100vw - 32px));
+}
+
+.agent-review-dialog .modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.agent-review-dialog-reviewers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 16px;
+}
+
+/* Settings › Code review › Review swarm. */
+.review-swarm-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.review-swarm-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.review-swarm-item > .choice {
+    flex: 1;
+    min-width: 0;
+}
+
+.review-swarm-item-actions {
+    display: flex;
+    gap: 2px;
+}
+
+.review-swarm-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.review-swarm-form-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.review-swarm-form-actions .panel-note {
+    margin-right: auto;
+}
+
+.review-swarm-restore {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 8px;
+}
+
 .review-home-body {
     flex: 1;
     min-height: 0;

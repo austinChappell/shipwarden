@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { Bot, Check, ChevronRight, CircleAlert, CircleHelp, LoaderCircle, Pencil } from 'lucide-react';
+import { Bot, Check, ChevronRight, CircleAlert, CircleHelp, LoaderCircle, Pencil, Users } from 'lucide-react';
 import { repoLabel, type RepoRef } from '@shared/github';
 import { COMMENT_CATEGORY_TEXT, splitCategory, type CommentCategory } from '@shared/comment-category';
 import { formatAgo, pluralize } from '@shared/format';
@@ -8,13 +8,23 @@ import { commentPlace, prKey, type GroupReviewComment, type PrGroup } from '@sha
 import { pullRequestQuery } from '../github/review-store';
 import { useDefaultReviewStrictness } from '../github/review-strictness';
 import { useGroupReviewSelection } from '../github/group-review-selection';
-import { cancelGroupReview, clearGroupReview, editGroupReviewComment, runGroupReview, sendGroupReviewComments, useGroupRun } from '../github/pr-group-store';
+import {
+    cancelGroupReview,
+    clearGroupReview,
+    editGroupReviewComment,
+    groupRunText,
+    runGroupReview,
+    sendGroupReviewComments,
+    useGroupRun
+} from '../github/pr-group-store';
+import { AgentReviewDialog } from './AgentReviewDialog';
+import { CHOOSE_REVIEWERS_LABEL, CHOOSE_REVIEWERS_TITLE } from './PullRequestReviewCard';
 import { errorText } from '../util';
 import { confirmDialog } from './ConfirmDialog';
 import { Markdown } from './Markdown';
 import { offerUndo } from './undo';
-import { STRICTNESS_MENU_TITLE, strictnessMenuItems, strictnessTitle } from './review-strictness-menu';
-import { Button, Card, CardBody, CardHeader, Checkbox, Chip, type ChipTone, SplitButton, TextArea } from './ui';
+import { strictnessMenuItems, strictnessTitle } from './review-strictness-menu';
+import { Button, Card, CardBody, CardHeader, Checkbox, Chip, type ChipTone, type ControlSize, SplitButton, TextArea } from './ui';
 
 export const GROUP_REVIEW_TITLE = 'The agent reads all pull requests of the group together. It does not change files and posts nothing.';
 const CLEAR_GROUP_REVIEW_TITLE =
@@ -118,7 +128,14 @@ export function GroupReviewCard({ group, onOpenPullRequest, withRun = false, inl
                 count={review?.comments ? comments.length : undefined}
                 description={
                     review
-                        ? [review.agent || 'The agent', formatAgo(new Date(review.at).toISOString()), sentCount > 0 && `${sentCount} sent to the agents`]
+                        ? [
+                              review.agent || 'The agent',
+                              review.reviewers && pluralize(review.reviewers, 'reviewer'),
+                              review.rounds && pluralize(review.rounds, 'check round'),
+                              formatAgo(new Date(review.at).toISOString()),
+                              sentCount > 0 && `${sentCount} sent to the agents`,
+                              review.failed?.length && `failed: ${review.failed.join(' ')}`
+                          ]
                               .filter(Boolean)
                               .join(' · ')
                         : `An agent reads the pull requests of the PR group "${group.name}" together. Its comments show here.`
@@ -130,7 +147,7 @@ export function GroupReviewCard({ group, onOpenPullRequest, withRun = false, inl
                                 Clear review
                             </Button>
                         )}
-                        {withRun && <RunButton group={group} disabled={running || busy} />}
+                        {withRun && <GroupReviewButton group={group} disabled={running || busy} />}
                     </>
                 }
             />
@@ -138,11 +155,7 @@ export function GroupReviewCard({ group, onOpenPullRequest, withRun = false, inl
                 {withRun && running && (
                     <div className="agent-review-status running" role="status">
                         <LoaderCircle size={13} className="spin" />
-                        <span>
-                            {run.stage === 'load'
-                                ? 'Loading the pull requests…'
-                                : `The agent is reading ${pluralize(group.pullRequests.length, 'pull request')}. This can take a few minutes. You can leave this page.`}
-                        </span>
+                        <span>{groupRunText(run, group.pullRequests.length)}</span>
                         <Button variant="link" onClick={() => cancelGroupReview(group.id)}>
                             Cancel
                         </Button>
@@ -212,21 +225,58 @@ export function GroupReviewCard({ group, onOpenPullRequest, withRun = false, inl
     );
 }
 
-/** "Review with agent", with the menu of the strictness levels. */
-function RunButton({ group, disabled }: { group: PrGroup; disabled: boolean }) {
-    const strictness = useDefaultReviewStrictness(group.pullRequests.map(item => item.repo));
+/**
+ * "Review with agent", with the menu of the strictness levels and "Choose reviewers…". The dialog selects the
+ * reviewers and the check rounds of one review.
+ */
+export function GroupReviewButton({
+    group,
+    disabled,
+    size = 'sm',
+    primary = false
+}: {
+    group: PrGroup;
+    disabled: boolean;
+    size?: ControlSize;
+    primary?: boolean;
+}) {
+    const repos = group.pullRequests.map(item => item.repo);
+    const strictness = useDefaultReviewStrictness(repos);
+    const [choosing, setChoosing] = useState(false);
     const off = disabled || group.pullRequests.length === 0;
     return (
-        <SplitButton
-            size="sm"
-            icon={<Bot size={14} strokeWidth={1.6} />}
-            label={group.lastReview ? 'Review again' : 'Review with agent'}
-            disabled={off}
-            title={strictnessTitle(GROUP_REVIEW_TITLE, strictness)}
-            onClick={() => void runGroupReview(group.id)}
-            menuTitle={STRICTNESS_MENU_TITLE}
-            items={strictnessMenuItems(strictness, level => void runGroupReview(group.id, level), off)}
-        />
+        <>
+            <SplitButton
+                {...(primary ? { tone: 'primary' as const } : {})}
+                size={size}
+                icon={<Bot size={14} strokeWidth={1.6} />}
+                label={group.lastReview ? 'Review again' : 'Review with agent'}
+                disabled={off}
+                title={strictnessTitle(GROUP_REVIEW_TITLE, strictness)}
+                onClick={() => void runGroupReview(group.id)}
+                menuTitle="Select how strict the agent review is, or select the reviewers"
+                items={[
+                    ...strictnessMenuItems(strictness, level => void runGroupReview(group.id, { strictness: level }), off),
+                    'separator',
+                    {
+                        label: CHOOSE_REVIEWERS_LABEL,
+                        icon: <Users size={14} strokeWidth={1.6} />,
+                        title: CHOOSE_REVIEWERS_TITLE,
+                        disabled: off,
+                        onSelect: () => setChoosing(true)
+                    }
+                ]}
+            />
+            {choosing && (
+                <AgentReviewDialog
+                    repos={repos}
+                    title="Review the group"
+                    defaultStrictness={strictness}
+                    onRun={options => void runGroupReview(group.id, options)}
+                    onClose={() => setChoosing(false)}
+                />
+            )}
+        </>
     );
 }
 
@@ -336,7 +386,7 @@ function CommentRow({
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string>();
     const editing = draft !== undefined;
-    const place = commentPlace(comment);
+    const place = comment.reviewer ? `${commentPlace(comment)} · ${comment.reviewer}` : commentPlace(comment);
     const { category, text } = splitCategory(comment.body);
     const code = comment.lineText?.trim() ? comment.lineText : undefined;
 

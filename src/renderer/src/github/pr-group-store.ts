@@ -4,8 +4,7 @@ import type { ReviewPromptInput } from '@shared/agent-review';
 import {
     groupAgentRequest,
     groupReviewComments,
-    groupReviewPrompt,
-    parseGroupReview,
+    runGroupReviewSwarm,
     prKey,
     selectReviewComments,
     reviewComment,
@@ -18,12 +17,12 @@ import {
     type GroupReviewResult,
     type PrGroup
 } from '@shared/pr-groups';
-import type { ReviewStrictness } from '@shared/review-strictness';
+import { pluralize } from '@shared/format';
 import { MAX_BATCH_PROMPT } from '@shared/batch-prompt';
 import { keyRoots, queryClient } from '../query-client';
 import { errorText } from '../util';
 import { promptGroupAgents, type BatchSendResult } from './pr-group-agents';
-import { pullRequestQuery, reviewStore } from './review-store';
+import { agentReviewPlan, pullRequestQuery, reviewStore, type AgentReviewOptions } from './review-store';
 import { defaultReviewStrictness } from './review-strictness';
 
 const api = window.shipwarden.prGroups;
@@ -108,7 +107,34 @@ export async function removeGroup(id: string): Promise<void> {
 /* ------------------------------------------------------------------------------------------------------------------ */
 
 /** The state of the review of a group: it runs, or it failed with an error. A done review is in `lastReview`. */
-export type GroupRunState = { status: 'idle' } | { status: 'running'; id: string; stage: 'load' | 'agent' } | { status: 'error'; error: string };
+export type GroupRunState =
+    | { status: 'idle' }
+    | {
+          status: 'running';
+          id: string;
+          stage: 'load' | 'agent';
+          /** The progress of a review swarm, for example "2 of 4 reviewers are done". */
+          progress?: string;
+      }
+    | { status: 'error'; error: string };
+
+/** The IDs of the agent runs of each running group review, by the ID of the review. A cancel stops all of them. */
+const groupAsks = new Map<string, Set<string>>();
+
+/** Returns the review state of a group for the CLI and the MCP server. */
+export function groupRunSnapshot(groupId: string): { status: 'idle' | 'running' | 'error'; progress?: string; error?: string } {
+    const run = runOf(groupId);
+    if (run.status === 'running') return { status: 'running', ...(run.progress ? { progress: run.progress } : {}) };
+    if (run.status === 'error') return { status: 'error', error: run.error };
+    return { status: 'idle' };
+}
+
+/** Returns the status text of a running group review. */
+export function groupRunText(run: Extract<GroupRunState, { status: 'running' }>, pullRequests: number): string {
+    if (run.stage === 'load') return 'Loading the pull requests…';
+    const what = run.progress ?? `The agent is reading ${pluralize(pullRequests, 'pull request')}`;
+    return `${what}. This can take a few minutes. You can leave this page.`;
+}
 
 const IDLE: GroupRunState = { status: 'idle' };
 let runs: ReadonlyMap<string, GroupRunState> = new Map();
@@ -143,12 +169,14 @@ export function useGroupRun(groupId: string | undefined): GroupRunState {
 }
 
 /**
- * Asks the agent to review all pull requests of the group in one run. The agent posts nothing.
+ * Asks agents to review all pull requests of the group together. The agents post nothing.
  * The line comments for each pull request become pending comments of the user on that pull request, and the summary
  * of each pull request goes into its review text. The summary of the group goes into `lastReview` of the group.
- * Without `strictness`, the review uses the default of the repositories.
+ * Without a choice, the review uses the default strictness, reviewers, and check rounds of the repositories.
+ * Each specialist reviewer and each check round is a separate agent run, so the reviewers do not see the work of the
+ * others. See `runGroupReviewSwarm`.
  */
-export async function runGroupReview(groupId: string, strictness?: ReviewStrictness): Promise<void> {
+export async function runGroupReview(groupId: string, options: AgentReviewOptions = {}): Promise<void> {
     const group = cachedGroup(groupId);
     if (!group || runOf(groupId).status === 'running') return;
     if (group.pullRequests.length === 0) {
@@ -156,6 +184,8 @@ export async function runGroupReview(groupId: string, strictness?: ReviewStrictn
         return;
     }
     const id = crypto.randomUUID();
+    const asks = new Set<string>();
+    groupAsks.set(id, asks);
     setRun(groupId, { status: 'running', id, stage: 'load' });
     try {
         // The newest data: the agent must review the current head commits.
@@ -171,20 +201,37 @@ export async function runGroupReview(groupId: string, strictness?: ReviewStrictn
         if (!isRun(groupId, id)) return;
         setRun(groupId, { status: 'running', id, stage: 'agent' });
         const inputs: ReviewPromptInput[] = loaded.map(({ item, pr, files }) => ({ pr, repo: item.repo, files }));
-        const level = strictness ?? (await defaultReviewStrictness(group.pullRequests.map(item => item.repo)));
+        const repos = group.pullRequests.map(item => item.repo);
+        const [level, plan] = await Promise.all([options.strictness ?? defaultReviewStrictness(repos), agentReviewPlan(repos, options)]);
         if (!isRun(groupId, id)) return;
-        const prompt = groupReviewPrompt({ name: group.name, note: group.note, pullRequests: inputs, strictness: level });
-        const result = await api.review({
-            id,
-            prompt,
-            pullRequests: loaded.map(({ item, pr }) => ({ repo: item.repo, number: item.number, headRefOid: pr.headRefOid }))
-        });
+        const targets = loaded.map(({ item, pr }) => ({ repo: item.repo, number: item.number, headRefOid: pr.headRefOid }));
+        const result = await runGroupReviewSwarm(
+            { name: group.name, note: group.note, pullRequests: inputs, strictness: level },
+            plan,
+            async request => {
+                // A cancelled review starts no more agent runs.
+                if (!isRun(groupId, id)) throw new Error('The review was cancelled.');
+                const askId = `${id}-${request.key.replace(/[^a-z0-9-]/gi, '-')}`;
+                asks.add(askId);
+                try {
+                    return await api.review({
+                        id: askId,
+                        prompt: request.prompt,
+                        pullRequests: targets,
+                        ...(request.agentId ? { agentId: request.agentId } : {})
+                    });
+                } finally {
+                    asks.delete(askId);
+                }
+            },
+            progress => {
+                if (isRun(groupId, id)) setRun(groupId, { status: 'running', id, stage: 'agent', progress: progress.text });
+            }
+        );
         if (!isRun(groupId, id)) return;
 
-        const parsed = parseGroupReview(
-            result.answer,
-            loaded.map(({ key, files }) => ({ key, files }))
-        );
+        const parsed = result.review;
+        const agent = result.agents.join(', ');
         const heads: Record<string, string> = {};
         const counts: Record<string, GroupReviewCounts> = {};
         const summaries: Record<string, string> = {};
@@ -193,7 +240,7 @@ export async function runGroupReview(groupId: string, strictness?: ReviewStrictn
             const review = parsed.reviews.get(key);
             counts[key] = { comments: review?.comments.length ?? 0, notes: review?.unplaced.length ?? 0 };
             if (review?.summary) summaries[key] = review.summary;
-            if (review) reviewStore.applyAgentReview(item.repo, item.number, review, result.agent);
+            if (review) reviewStore.applyAgentReview(item.repo, item.number, review, agent, result);
         }
         // The group file keeps the comments, so the review stays after the page closes and after a restart.
         const comments = groupReviewComments(
@@ -207,12 +254,25 @@ export async function runGroupReview(groupId: string, strictness?: ReviewStrictn
                 const found = loaded.find(entry => entry.key === prKey(item));
                 return found ? { ...item, title: found.pr.title } : item;
             }),
-            lastReview: { at: Date.now(), agent: result.agent, summary: parsed.summary, heads, counts, summaries, comments }
+            lastReview: {
+                at: Date.now(),
+                agent,
+                summary: parsed.summary,
+                heads,
+                counts,
+                summaries,
+                comments,
+                ...(result.reviewers ? { reviewers: result.reviewers } : {}),
+                ...(result.rounds ? { rounds: result.rounds } : {}),
+                ...(result.failed.length ? { failed: result.failed } : {})
+            }
         }));
         setRun(groupId, IDLE);
     } catch (error) {
         if (!isRun(groupId, id)) return;
         setRun(groupId, { status: 'error', error: errorText(error) });
+    } finally {
+        groupAsks.delete(id);
     }
 }
 
@@ -221,7 +281,8 @@ export function cancelGroupReview(groupId: string): void {
     const current = runOf(groupId);
     if (current.status !== 'running') return;
     setRun(groupId, IDLE);
-    void api.cancelReview(current.id);
+    for (const askId of groupAsks.get(current.id) ?? []) void api.cancelReview(askId);
+    groupAsks.delete(current.id);
 }
 
 /** Hides the error of the last review of a group. */

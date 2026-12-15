@@ -42,8 +42,9 @@ export function registerAskIpc(deps: AskIpcDependencies): void {
 
 /**
  * Asks an agent a question in print mode, and returns the answer.
- * - A question about a pull request (the "Ask agent" box of the Review view): the agent of the local clone applies,
- *   else the default agent. Without a local clone, the agent runs in an empty folder.
+ * - A question about a pull request (the "Ask agent" box of the Review view and the agent reviews): the agent of
+ *   `agentId` applies, else the agent of the local clone, else the default agent. Without a local clone, the agent runs
+ *   in an empty folder.
  * - A question about a file in a worktree (the "Ask agent" box of the editor): the agent of the repository of the
  *   worktree applies, else the default agent. The agent runs in the worktree.
  */
@@ -63,7 +64,8 @@ async function askAgent(deps: AskIpcDependencies, request: AskAgentRequest): Pro
         prompt = `${folderNote(!!repoPath, String(request?.headRefOid ?? ''))}\n\n${String(request?.prompt ?? '')}`;
     }
     const settings = await deps.settings.get();
-    const agent = agentForRepo(settings, repoPath);
+    const wanted = isWorktreeAsk(request) ? undefined : request?.agentId;
+    const agent = settings.agents.find(item => typeof wanted === 'string' && item.id === wanted) ?? agentForRepo(settings, repoPath);
     // The automations ask Claude Code for JSON output, which has the tokens of the answer.
     const json = isWorktreeAsk(request) && request.withTokens === true && agentProgramOf(agent.command.trim()) === 'claude';
     const print = printCommand(agent.command);

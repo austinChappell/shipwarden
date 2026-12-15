@@ -14,6 +14,14 @@ import { DEFAULT_SLACK_SETTINGS, normalizeSlackSettings, type SlackSettings } fr
 import { normalizeOnboarding, type OnboardingSettings } from './onboarding';
 import { isAgentMode, type AgentMode } from './agent-modes';
 import { DEFAULT_REVIEW_STRICTNESS, isReviewStrictness, type ReviewStrictness } from './review-strictness';
+import {
+    DEFAULT_REVIEW_SWARM,
+    normalizeRepoReviewSwarm,
+    normalizeReviewSwarm,
+    sharedRepoSwarm,
+    type RepoReviewSwarm,
+    type ReviewSwarmSettings
+} from './review-swarm';
 import { DEFAULT_DRAFT_SETTINGS, normalizeDraftSettings, normalizeRepoDraftSettings, type DraftSettings, type RepoDraftSettings } from './drafts';
 import { DEFAULT_USAGE_BUDGET, normalizeUsageBudget, type UsageBudget } from './usage';
 import { DEFAULT_CLI_ALIAS_SETTINGS, normalizeCliAlias, type CliAliasSettings } from './cli';
@@ -65,6 +73,8 @@ export interface RepoSettings {
     drafts?: RepoDraftSettings;
     /** The default strictness of an agent review of a pull request of this repository. A missing value uses the global setting. */
     reviewStrictness?: ReviewStrictness;
+    /** The default reviewers and check rounds of an agent review of a pull request of this repository. A missing value uses the global setting. */
+    reviewSwarm?: RepoReviewSwarm;
     /** The preview URL and the pages for the screenshots of visual changes. */
     screenshots?: ScreenshotSettings;
 }
@@ -174,6 +184,8 @@ export interface AppSettings {
     drafts: DraftSettings;
     /** The default strictness of an agent review of a pull request. A repository can have its own value. */
     reviewStrictness: ReviewStrictness;
+    /** The specialist reviewers and the check rounds of an agent review. */
+    reviewSwarm: ReviewSwarmSettings;
     /**
      * The state of the welcome page, the tour and the checklist. It is missing before the first start of this version.
      * The main process then sets it one time from the repositories of the user (see `initialOnboarding`).
@@ -293,7 +305,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     automations: DEFAULT_AUTOMATION_SETTINGS,
     drafts: DEFAULT_DRAFT_SETTINGS,
     usageBudget: DEFAULT_USAGE_BUDGET,
-    reviewStrictness: DEFAULT_REVIEW_STRICTNESS
+    reviewStrictness: DEFAULT_REVIEW_STRICTNESS,
+    reviewSwarm: DEFAULT_REVIEW_SWARM
 };
 
 /** The maximum length of an agent command. A longer value is not a command that a person types. */
@@ -372,6 +385,8 @@ function normalizeRepos(value: unknown, agents: AgentDefinition[]): Record<strin
         const drafts = normalizeRepoDraftSettings(entry.drafts);
         if (drafts) settings.drafts = drafts;
         if (isReviewStrictness(entry.reviewStrictness)) settings.reviewStrictness = entry.reviewStrictness;
+        const reviewSwarm = normalizeRepoReviewSwarm(entry.reviewSwarm);
+        if (reviewSwarm) settings.reviewSwarm = reviewSwarm;
         const screenshots = normalizeScreenshotSettings(entry.screenshots);
         if (screenshots) settings.screenshots = screenshots;
         if (Object.keys(settings).length > 0) repos[repo] = settings;
@@ -411,6 +426,7 @@ export function normalizeSettings(value: unknown): AppSettings {
         drafts: normalizeDraftSettings(raw.drafts),
         usageBudget: normalizeUsageBudget(raw.usageBudget),
         reviewStrictness: isReviewStrictness(raw.reviewStrictness) ? raw.reviewStrictness : DEFAULT_REVIEW_STRICTNESS,
+        reviewSwarm: normalizeReviewSwarm(raw.reviewSwarm),
         ...(normalizeOnboarding(raw.onboarding) ? { onboarding: normalizeOnboarding(raw.onboarding) } : {}),
         ...(normalizeWorktreeNames(raw.worktreeNames) ? { worktreeNames: normalizeWorktreeNames(raw.worktreeNames) } : {}),
         ...(normalizeHiddenWorktrees(raw.hiddenWorktrees) ? { hiddenWorktrees: normalizeHiddenWorktrees(raw.hiddenWorktrees) } : {}),
@@ -448,6 +464,19 @@ export function agentForRepo(settings: AppSettings, repo: string | undefined): A
 /** Returns the default strictness of an agent review in a repository: its own value, else the global value. */
 export function reviewStrictnessForRepo(settings: AppSettings, repo: string | undefined | null): ReviewStrictness {
     return (repo ? settings.repos[repo]?.reviewStrictness : undefined) ?? settings.reviewStrictness;
+}
+
+/**
+ * Returns the swarm settings of an agent review of pull requests in the repositories: the global reviewers with the
+ * defaults of the repositories. When the repositories have different defaults, the global defaults apply. A repository
+ * without a local clone (null) uses the global defaults.
+ */
+export function reviewSwarmForRepos(settings: AppSettings, repos: readonly (string | undefined | null)[]): ReviewSwarmSettings {
+    const global = normalizeReviewSwarm(settings.reviewSwarm);
+    return sharedRepoSwarm(
+        global,
+        repos.map(repo => (repo ? settings.repos[repo]?.reviewSwarm : undefined))
+    );
 }
 
 /** Returns the name of a repository: its own name from the settings, else its folder name. */

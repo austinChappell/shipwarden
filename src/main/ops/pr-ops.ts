@@ -11,7 +11,7 @@ const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action
 const REVIEW_EVENTS: Record<string, ReviewEvent> = { approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' };
 
 /** The repository of a pull request: a local folder, or a repository on the code host. */
-interface PrPlace {
+export interface PrPlace {
     target: RepoTarget;
     /** The text of the repository for a person. */
     label: string;
@@ -19,7 +19,7 @@ interface PrPlace {
     worktree?: McpWorktree;
 }
 
-async function placeOf(call: OpCall): Promise<PrPlace> {
+export async function placeOf(call: OpCall): Promise<PrPlace> {
     const wanted = call.text('repo');
     if (wanted) {
         const local = findRepo(await call.repos(), wanted);
@@ -47,19 +47,19 @@ async function numberOf(call: OpCall, place: PrPlace): Promise<number> {
 }
 
 /** Loads the pull request of the input. */
-async function pullRequestOf(call: OpCall): Promise<{ place: PrPlace; pr: PullRequest }> {
+export async function pullRequestOf(call: OpCall): Promise<{ place: PrPlace; pr: PullRequest }> {
     const place = await placeOf(call);
     const number = await numberOf(call, place);
     return { place, pr: await call.service.pullRequests.get(place.target, number) };
 }
 
 /** The repository on the code host, for the Review view and the Dashboard. Undefined when it is not known. */
-async function repoRefOf(call: OpCall, place: PrPlace): Promise<RepoRef | undefined> {
+export async function repoRefOf(call: OpCall, place: PrPlace): Promise<RepoRef | undefined> {
     if (typeof place.target !== 'string') return place.target;
     return (await call.service.pullRequests.repoOf(place.target).catch(() => null)) ?? undefined;
 }
 
-function openPullRequest(pr: PullRequest): void {
+export function openPullRequest(pr: PullRequest): void {
     if (pr.state !== 'OPEN') throw new CliError('badRequest', `Pull request #${pr.number} is ${pr.state.toLowerCase()}.`);
 }
 

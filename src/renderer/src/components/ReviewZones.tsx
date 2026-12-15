@@ -160,8 +160,12 @@ export function PendingZone({
                 <div className="comment-author">
                     <Chip>pending</Chip>
                     {comment.fromAgent && (
-                        <Chip tone="info" icon={<Bot size={12} strokeWidth={1.8} />}>
-                            agent draft
+                        <Chip
+                            tone="info"
+                            icon={<Bot size={12} strokeWidth={1.8} />}
+                            title={comment.reviewer ? `The ${comment.reviewer} reviewer wrote this comment.` : undefined}
+                        >
+                            {comment.reviewer ? `agent draft · ${comment.reviewer}` : 'agent draft'}
                         </Chip>
                     )}
                     {comment.needsDecision
