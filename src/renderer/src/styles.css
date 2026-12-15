@@ -13093,6 +13093,55 @@ button.pr-summary-cell:hover {
     container-type: inline-size;
 }
 
+/*
+ * A narrow pull request page. The back link and the actions share the first row. The title gets the full width of
+ * the second row, so that it does not wrap after each word.
+ */
+@container (max-width: 860px) {
+    .review-pr-top {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 6px 12px;
+    }
+
+    .review-pr-heading {
+        display: contents;
+    }
+
+    .review-pr .review-back {
+        grid-row: 1;
+        grid-column: 1;
+        justify-self: start;
+        max-width: 100%;
+        margin-bottom: 0;
+    }
+
+    .review-pr-actions {
+        grid-row: 1;
+        grid-column: 2;
+    }
+
+    /* The title and the error banners. */
+    .review-pr-heading > :not(.review-back) {
+        grid-column: 1 / -1;
+    }
+
+    .review-pr-title {
+        margin-top: 0;
+    }
+
+    /* The state badge aligns with the first line of the summary when the summary wraps. */
+    .review-pr-meta {
+        align-items: baseline;
+    }
+
+    /* The buttons of the agent review notice go below the text, so that the text keeps a usable width. */
+    .agent-review-status > span {
+        flex-basis: 320px;
+    }
+}
+
 /* The count of the Checks tab. The icon after the count shows the result of the checks. */
 .pr-check-count {
     display: inline-flex;
