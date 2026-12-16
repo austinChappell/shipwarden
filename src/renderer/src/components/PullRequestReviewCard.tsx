@@ -2,7 +2,7 @@ import { useId, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Bot, Check, Eraser, LoaderCircle, MessageSquare, Users, X } from 'lucide-react';
 import type { DiffSide, PendingComment, PullRequest, PullRequestFile, ReviewEvent } from '@shared/github';
 import type { ReviewStrictness } from '@shared/review-strictness';
-import type { AgentReviewOptions } from '../github/review-store';
+import type { AgentReviewOptions, AutoApproveState } from '../github/review-store';
 import { decisionEvents, firstUndecided, pendingText, REVIEW_EVENT_TEXT, reviewButtons, reviewEvents, undecidedText } from '../github/review-state';
 import { Button, ButtonGroup, Card, CardBody, CardFooter, CardHeader, SplitButton } from './ui';
 import { STRICTNESS_MENU_TITLE, strictnessMenuItems, strictnessTitle } from './review-strictness-menu';
@@ -41,6 +41,35 @@ export interface AgentReviewControl {
     cancel(): void;
     /** Removes the comments and the summary of the agent review. Undefined when there is nothing to remove. */
     clear?: () => void;
+    /** The approval that waits for the agent review, or its result. */
+    autoApprove?: AutoApproveState;
+    /** Approves the pull request when the running review finishes without comments. */
+    approveWhenClean(): void;
+    cancelApproveWhenClean(): void;
+}
+
+/** The tooltip of the button that sets the approval for the end of the agent review. */
+const AUTO_APPROVE_TITLE = 'ShipWarden approves the pull request when the agent review finishes without comments. Else, it does not approve.';
+
+/** The state of the approval that waits for the agent review. */
+function AutoApproveNote({ control }: { control: AgentReviewControl }) {
+    const { autoApprove } = control;
+    if (!autoApprove) return null;
+    return (
+        <div className="panel-note" role="status">
+            {autoApprove.status === 'waiting' && (
+                <>
+                    Waiting for the agent review. ShipWarden approves if it has no comments.{' '}
+                    <Button variant="link" onClick={control.cancelApproveWhenClean}>
+                        Do not approve
+                    </Button>
+                </>
+            )}
+            {autoApprove.status === 'sending' && 'The agent review has no comments. Approving…'}
+            {autoApprove.status === 'approved' && 'The agent review had no comments. ShipWarden sent your approval without the agent summary.'}
+            {autoApprove.status === 'held' && `ShipWarden did not approve. ${autoApprove.reason}`}
+        </div>
+    );
 }
 
 /** The menu item that opens the dialog of the reviewers and the check rounds. */
@@ -99,7 +128,9 @@ function AgentReviewButton({ control }: { control: AgentReviewControl }) {
 export function PullRequestReviewCard({ pr, overview, body, onBody, pending, files, busy, onSubmit, onOpenDiff, agentReview }: Props) {
     const summaryId = useId();
     const events = reviewEvents(pr);
-    const { undecided, canComment, canDecide } = reviewButtons({ events, body, pending, busy });
+    const autoApprove = agentReview?.autoApprove?.status;
+    // While the approval goes out, a second review must not start.
+    const { undecided, canComment, canDecide } = reviewButtons({ events, body, pending, busy: busy || autoApprove === 'sending' });
     const first = firstUndecided(pending, files);
     const firstFile = first?.file;
     // ⌘↵ in the review text submits a comment without a decision.
@@ -206,7 +237,21 @@ export function PullRequestReviewCard({ pr, overview, body, onBody, pending, fil
                     />
                 </label>
                 {undecidedNote}
-                <div className="review-decisions">{decisions.map(eventButton)}</div>
+                {agentReview && <AutoApproveNote control={agentReview} />}
+                <div className="review-decisions">
+                    {agentReview?.running && pr.state === 'OPEN' && events.includes('APPROVE') && autoApprove !== 'waiting' && (
+                        <Button
+                            size="lg"
+                            icon={<Bot size={14} strokeWidth={1.6} />}
+                            title={AUTO_APPROVE_TITLE}
+                            disabled={!canDecide}
+                            onClick={agentReview.approveWhenClean}
+                        >
+                            Approve if no comments
+                        </Button>
+                    )}
+                    {decisions.map(eventButton)}
+                </div>
                 {decisions.length < events.length && (
                     <div className="review-card-foot">
                         <span className="review-shortcut" title="Press ⌘↵ in the summary to submit a comment without a decision.">

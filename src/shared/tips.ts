@@ -289,6 +289,12 @@ export const NOTICE_TIPS: readonly Tip[] = [
         action: { kind: 'view', view: 'review', label: 'Open Review' }
     },
     {
+        id: 'approveIfNoComments',
+        title: 'Approve without the wait',
+        body: 'While an agent review is running, click "Approve if no comments" on the review card. ShipWarden approves the pull request when the review finishes without comments.',
+        action: { kind: 'view', view: 'review', label: 'Open Review' }
+    },
+    {
         id: 'failedCheck',
         title: 'Send a failed check to the agent',
         body: 'When CI fails, the pull request shows a "Send to agent" button. The Checks tab can also send the log of one check to the agent.'

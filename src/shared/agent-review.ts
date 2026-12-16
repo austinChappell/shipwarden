@@ -212,6 +212,8 @@ export interface ParsedReview {
     comments: PendingComment[];
     /** The comments that are not on a line of the diff, as Markdown list items. The caller adds them to the summary. */
     unplaced: string[];
+    /** True when a part of the answer has a wrong format. Then a review without comments does not mean "no problems". */
+    unreadable?: true;
 }
 
 /** Returns the JSON object in an answer. The object can be in a code fence or have text around it. */
@@ -236,7 +238,7 @@ export function extractJson(answer: string): unknown {
 export function parseAgentReview(answer: string, files: { path: string; patch?: string }[], reviewer?: string): ParsedReview {
     const data = extractJson(answer);
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        return { summary: answer.trim(), comments: [], unplaced: [] };
+        return { summary: answer.trim(), comments: [], unplaced: [], unreadable: true };
     }
     return readReview(data, files, reviewer);
 }
@@ -278,7 +280,8 @@ export function readReview(data: object, files: { path: string; patch?: string }
             unplaced.push(`- ${where}: ${text.replace(/\n/g, '\n  ')}`);
         }
     }
-    return { summary, comments, unplaced };
+    const unreadable = !Array.isArray(raw.comments) || raw.comments.length > comments.length + unplaced.length;
+    return { summary, comments, unplaced, ...(unreadable ? { unreadable } : {}) };
 }
 
 /** Returns the review body: the summary, then the comments that are not on a line of the diff. */

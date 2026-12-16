@@ -23,7 +23,10 @@ async function reviewTarget(call: OpCall) {
 /** Returns a text of an agent review for a person: the state, the summary, and the comments. */
 export function agentReviewText(number: number, review: AgentReviewSnapshot): string {
     if (review.status === 'none') return `#${number} has no agent review. Start one with review.run.`;
-    if (review.status === 'running') return `The agent review of #${number} is running${review.progress ? `: ${review.progress}` : ''}.`;
+    if (review.status === 'running') {
+        const approve = review.autoApprove?.status === 'waiting' ? ' ShipWarden approves the pull request if the review has no comments.' : '';
+        return `The agent review of #${number} is running${review.progress ? `: ${review.progress}` : ''}.${approve}`;
+    }
     const lines: string[] = [];
     if (review.status === 'error') lines.push(`The agent review of #${number} failed: ${review.error ?? 'unknown error'}`);
     else {
@@ -35,6 +38,9 @@ export function agentReviewText(number: number, review: AgentReviewSnapshot): st
             `Agent review of #${number}${review.agent ? ` by ${review.agent}` : ''}${swarm.length ? ` (${swarm.join(' and ')})` : ''}: ${pluralize(review.comments.length, 'comment')}.`
         );
     }
+    if (review.autoApprove?.status === 'sending') lines.push('The approval is going out.');
+    if (review.autoApprove?.status === 'approved') lines.push('ShipWarden approved the pull request.');
+    if (review.autoApprove?.status === 'held') lines.push(`ShipWarden did not approve the pull request. ${review.autoApprove.reason}`);
     for (const failed of review.failed ?? []) lines.push(`Failed: ${failed}`);
     if (review.summary?.trim()) lines.push('', review.summary.trim());
     for (const comment of review.comments) {
@@ -141,6 +147,35 @@ export const REVIEW_OPS: Record<string, OpHandler> = {
     async 'review.get'(call) {
         const { pr, repo } = await reviewTarget(call);
         return reviewResult(pr.number, await snapshotOf(call, repo, pr.number));
+    },
+
+    async 'review.approve'(call) {
+        const { place, pr, repo } = await reviewTarget(call);
+        const review = await snapshotOf(call, repo, pr.number);
+        const request = { action: 'review.approve' as const, repo, number: pr.number, headRefOid: pr.headRefOid };
+        if (call.flag('cancel')) {
+            if (review.autoApprove?.status !== 'waiting') throw new CliError('badRequest', `No approval of #${pr.number} waits for an agent review.`);
+            await call.approve(`Do not approve #${pr.number} "${clip(pr.title, 80)}" in ${place.label} after its agent review`);
+            const result = await call.page({ ...request, cancel: true });
+            return {
+                ...reviewResult(pr.number, result.agentReview ?? review),
+                message: `ShipWarden does not approve #${pr.number} after the agent review. The review continues.`
+            };
+        }
+        openPullRequest(pr);
+        if (pr.viewerDidAuthor) throw new CliError('badRequest', `The user is the author of #${pr.number}, so they cannot approve it.`);
+        if (review.status !== 'running') {
+            throw new CliError(
+                'badRequest',
+                `No agent review of #${pr.number} is running. Start one with review.run. To approve now, use pr.review with the event "approve".`
+            );
+        }
+        await call.approve(`Approve #${pr.number} "${clip(pr.title, 80)}" in ${place.label} if its agent review has no comments`);
+        const result = await call.page(request);
+        return {
+            ...reviewResult(pr.number, result.agentReview ?? review),
+            message: `ShipWarden approves #${pr.number} if the agent review has no comments. Get the result with review.get.`
+        };
     },
 
     async 'review.reviewers'(call) {

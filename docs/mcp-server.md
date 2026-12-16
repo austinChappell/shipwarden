@@ -145,7 +145,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 | Automations | `automation_list`, `automation_get`, `automation_create`, `automation_save`, `automation_status`, `automation_station`, `automation_remove`, `automation_run` |
 | Factories and blueprints | `factory_list`, `factory_get`, `factory_create`, `factory_update`, `factory_remove`, `factory_map`, `blueprint_list`, `blueprint_get`, `blueprint_apply`, `blueprint_export` |
 | Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_review`, `pr_merge`, `pr_update`, `pr_reply` |
-| Agent reviews | `review_run`, `review_get`, `review_reviewers` |
+| Agent reviews | `review_run`, `review_approve`, `review_get`, `review_reviewers` |
 | Tasks | `task_connections`, `task_list`, `task_get`, `task_progress`, `task_pr_list`, `task_pr_link`, `task_pr_unlink`, `task_create`, `task_update`, `task_status`, `task_comment` |
 
 - A `worktree` argument is a path, a branch, or a name. Without it, the tool uses this worktree.
@@ -159,6 +159,8 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
   the user. Nothing goes to the code host. `wait` returns the result. Else, `review_get` returns it.
   `group_review_run` does the same for a PR group. Each reviewer is a separate agent run. `group_review_get` returns
   the result.
+- `review_approve` approves a pull request when its running agent review finishes without comments. Else, it does not
+  approve, and `review_get` gives the reason. `cancel` stops an approval that waits.
 - The `task_*` tools take a `task` ID and a `connection`. Without them, they use the task of this worktree.
 - A plan edit goes into the same queue of saves as the Plans view, so it does not overwrite a change of the plan runner.
   Only the steps that did not start can change. A draft runs only when all its steps are reviewed and its decisions are

@@ -54,7 +54,7 @@ describe('parseAgentReview', () => {
     });
 
     it('uses the full answer as the summary when it is not JSON', () => {
-        expect(parseAgentReview('No problems found.', FILES)).toEqual({ summary: 'No problems found.', comments: [], unplaced: [] });
+        expect(parseAgentReview('No problems found.', FILES)).toEqual({ summary: 'No problems found.', comments: [], unplaced: [], unreadable: true });
     });
 });
 
