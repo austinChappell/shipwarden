@@ -1,3 +1,4 @@
+import { DEFAULT_REVIEW_STRICTNESS, isReviewStrictness, type ReviewerLevel, type ReviewStrictness } from './review-strictness';
 import { checkPrompt, extractJson, readReview, reviewPrompt, type ParsedReview, type ReviewPromptInput } from './agent-review';
 
 /**
@@ -21,6 +22,10 @@ export interface Reviewer {
     focus: string;
     /** The ID of the agent that does the review. Without it, the agent of the repository. */
     agentId?: string;
+    /** The model of the agent, for example "opus". Without it, the agent uses its own setting. See `reviewAgent`. */
+    model?: string;
+    /** The default strictness of the reviewer. Without it, the default of the repository or the global default. */
+    strictness?: ReviewStrictness;
 }
 
 export interface ReviewSwarmSettings {
@@ -32,13 +37,20 @@ export interface ReviewSwarmSettings {
     rounds: number;
     /** The ID of the agent that checks the review. Without it, the agent of the repository. */
     checkerAgentId?: string;
+    /** The model of the agent that checks the review. Without it, the agent uses its own setting. */
+    checkerModel?: string;
+    /**
+     * The IDs of the built-in reviewers that these settings got. A built-in reviewer of a newer version is not in the
+     * list, so ShipWarden adds it one time. A reviewer that the user removed is in the list, so it stays removed.
+     */
+    knownBuiltIns: string[];
 }
 
 /** The most check rounds of one review. Each round costs one more agent run. */
 export const MAX_REVIEW_ROUNDS = 3;
 
 /** The most reviewers of one review. Each reviewer costs one agent run. */
-export const MAX_REVIEWERS = 8;
+export const MAX_REVIEWERS = 12;
 
 /** The maximum length of the focus text of a reviewer. */
 export const MAX_REVIEWER_FOCUS = 2_000;
@@ -74,13 +86,27 @@ export const BUILT_IN_REVIEWERS: readonly Reviewer[] = [
         id: 'performance',
         name: 'Performance',
         focus: 'Performance. Find slow loops, repeated work, too many network calls or renders, large memory use, and work that blocks the user.'
+    },
+    {
+        id: 'compliance',
+        name: 'Compliance',
+        focus: 'Compliance. Find personal or sensitive data that the code collects, logs, keeps, or sends without a need, missing consent, missing deletion or retention rules, missing audit records, and dependencies with a license that does not fit. Read the policies in the repository, and find changes that break them. Name the rule or the policy of each problem. Do not guess which laws apply.'
+    },
+    {
+        id: 'adversarial',
+        name: 'Adversarial',
+        focus: 'An adversarial review of the full change. Assume that the change has a defect, and try to prove it. Attack the assumptions of the author: unexpected input, a wrong order of events, two actions at the same time, a failure in the middle of the work, old data, and bad use on purpose. Give the exact steps or the input that cause each failure. Do not write about a failure that you cannot explain from the code.'
     }
 ];
+
+/** The built-in reviewers of the versions that did not save `knownBuiltIns`. */
+const FIRST_BUILT_INS: readonly string[] = ['security', 'architecture', 'patterns', 'product', 'tests', 'performance'];
 
 export const DEFAULT_REVIEW_SWARM: ReviewSwarmSettings = {
     reviewers: BUILT_IN_REVIEWERS.map(reviewer => ({ ...reviewer })),
     defaultReviewers: [],
-    rounds: 0
+    rounds: 0,
+    knownBuiltIns: BUILT_IN_REVIEWERS.map(reviewer => reviewer.id)
 };
 
 /** Returns a reviewer ID from a name: lowercase words with "-". */
@@ -108,7 +134,19 @@ function normalizeReviewer(value: unknown): Reviewer | undefined {
     if (!name || !focus) return undefined;
     const id = typeof raw.id === 'string' && raw.id.trim() ? reviewerId(raw.id) : reviewerId(name);
     const agentId = typeof raw.agentId === 'string' && raw.agentId.trim() ? raw.agentId.trim() : undefined;
-    return { id, name, focus, ...(agentId ? { agentId } : {}) };
+    const model = normalizeModel(raw.model);
+    return {
+        id,
+        name,
+        focus,
+        ...(agentId ? { agentId } : {}),
+        ...(model ? { model } : {}),
+        ...(isReviewStrictness(raw.strictness) ? { strictness: raw.strictness } : {})
+    };
+}
+
+function normalizeModel(value: unknown): string | undefined {
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
 /** Returns valid swarm settings from a saved value. A missing value gives the built-in reviewers. */
@@ -120,14 +158,21 @@ export function normalizeReviewSwarm(value: unknown): ReviewSwarmSettings {
         const reviewer = normalizeReviewer(item);
         if (reviewer && !reviewers.some(other => other.id === reviewer.id)) reviewers.push(reviewer);
     }
+    const known = Array.isArray(raw.knownBuiltIns) ? raw.knownBuiltIns : FIRST_BUILT_INS;
+    for (const builtIn of BUILT_IN_REVIEWERS) {
+        if (!known.includes(builtIn.id) && !reviewers.some(other => other.id === builtIn.id)) reviewers.push({ ...builtIn });
+    }
     const ids = new Set(reviewers.map(reviewer => reviewer.id));
     const defaults = Array.isArray(raw.defaultReviewers) ? raw.defaultReviewers.filter((id): id is string => typeof id === 'string' && ids.has(id)) : [];
     const checkerAgentId = typeof raw.checkerAgentId === 'string' && raw.checkerAgentId.trim() ? raw.checkerAgentId.trim() : undefined;
+    const checkerModel = normalizeModel(raw.checkerModel);
     return {
         reviewers: Array.isArray(raw.reviewers) ? reviewers : DEFAULT_REVIEW_SWARM.reviewers.map(item => ({ ...item })),
         defaultReviewers: [...new Set(defaults)].slice(0, MAX_REVIEWERS),
         rounds: normalizeRounds(raw.rounds) ?? 0,
-        ...(checkerAgentId ? { checkerAgentId } : {})
+        ...(checkerAgentId ? { checkerAgentId } : {}),
+        ...(checkerModel ? { checkerModel } : {}),
+        knownBuiltIns: [...DEFAULT_REVIEW_SWARM.knownBuiltIns]
     };
 }
 
@@ -184,6 +229,8 @@ export interface SwarmPlan {
     rounds: number;
     /** The ID of the agent that checks the review. Without it, the agent of the repository. */
     checkerAgentId?: string;
+    /** The model of the agent that checks the review. */
+    checkerModel?: string;
 }
 
 /** The choice of the user for one review. A missing value uses the settings. */
@@ -191,6 +238,8 @@ export interface SwarmChoice {
     /** The IDs of the reviewers. An empty list: one agent does a general review. */
     reviewers?: readonly string[];
     rounds?: number;
+    /** The strictness of all agents of the review. It replaces the default strictness of each reviewer. */
+    strictness?: ReviewStrictness;
 }
 
 /**
@@ -206,10 +255,26 @@ export function swarmPlan(settings: ReviewSwarmSettings, choice: SwarmChoice = {
     }
     const unique = [...new Set(ids)];
     if (unique.length > MAX_REVIEWERS) throw new Error(`A review can have ${MAX_REVIEWERS} reviewers at most.`);
-    const reviewers = unique.map(id => settings.reviewers.find(reviewer => reviewer.id === id) as Reviewer);
+    const reviewers = unique.map(id => {
+        const reviewer = settings.reviewers.find(item => item.id === id) as Reviewer;
+        return choice.strictness ? { ...reviewer, strictness: choice.strictness } : reviewer;
+    });
     const rounds = choice.rounds === undefined ? settings.rounds : normalizeRounds(choice.rounds);
     if (rounds === undefined) throw new Error(`The number of check rounds must be a number from 0 to ${MAX_REVIEW_ROUNDS}.`);
-    return { reviewers, rounds, ...(settings.checkerAgentId ? { checkerAgentId: settings.checkerAgentId } : {}) };
+    return {
+        reviewers,
+        rounds,
+        ...(settings.checkerAgentId ? { checkerAgentId: settings.checkerAgentId } : {}),
+        ...(settings.checkerModel ? { checkerModel: settings.checkerModel } : {})
+    };
+}
+
+/**
+ * Returns the reviewers of a plan whose strictness is not `level`, the strictness of the review. The check prompt names
+ * them. Without this, a relaxed check removes the small problems that a strict reviewer must write about.
+ */
+export function ownReviewerLevels(plan: SwarmPlan, level: ReviewStrictness = DEFAULT_REVIEW_STRICTNESS): ReviewerLevel[] {
+    return plan.reviewers.flatMap(({ name, strictness }) => (strictness && strictness !== level ? [{ name, strictness }] : []));
 }
 
 /** Returns a short text of a plan for a person, for example "Security and Tests, then 2 check rounds". */
@@ -231,6 +296,8 @@ export interface SwarmAskRequest {
     prompt: string;
     /** The ID of the agent. Without it, the agent of the repository. */
     agentId?: string;
+    /** The model of the agent. Without it, the agent uses its own setting. */
+    model?: string;
 }
 
 export type SwarmAsk = (request: SwarmAskRequest) => Promise<{ agent: string; answer: string }>;
@@ -330,7 +397,8 @@ export async function runSwarm<R>(
                     const result = await ask({
                         key: `reviewer:${reviewer.id}`,
                         prompt: shape.reviewPrompt(reviewer),
-                        ...(reviewer.agentId ? { agentId: reviewer.agentId } : {})
+                        ...(reviewer.agentId ? { agentId: reviewer.agentId } : {}),
+                        ...(reviewer.model ? { model: reviewer.model } : {})
                     });
                     agents.add(result.agent);
                     return { name: reviewer.name, review: shape.read(answerObject(result.answer), reviewer.name) };
@@ -354,7 +422,8 @@ export async function runSwarm<R>(
             const result = await ask({
                 key: `check:${round}`,
                 prompt: shape.checkPrompt(review, { round, rounds: plan.rounds }),
-                ...(plan.checkerAgentId ? { agentId: plan.checkerAgentId } : {})
+                ...(plan.checkerAgentId ? { agentId: plan.checkerAgentId } : {}),
+                ...(plan.checkerModel ? { model: plan.checkerModel } : {})
             });
             review = shape.read(answerObject(result.answer));
             agents.add(result.agent);
@@ -369,9 +438,10 @@ export async function runSwarm<R>(
 
 /** Runs a review swarm on one pull request. See `runSwarm`. */
 export function runReviewSwarm(input: ReviewPromptInput, plan: SwarmPlan, ask: SwarmAsk, onProgress?: (progress: SwarmProgress) => void): Promise<SwarmResult> {
+    const reviewerLevels = ownReviewerLevels(plan, input.strictness);
     const shape: SwarmShape<ParsedReview> = {
-        reviewPrompt: reviewer => reviewPrompt(reviewer ? { ...input, reviewer } : input),
-        checkPrompt: (review, round) => checkPrompt(input, review, round),
+        reviewPrompt: reviewer => reviewPrompt(reviewer ? { ...input, reviewer, strictness: reviewer.strictness ?? input.strictness } : input),
+        checkPrompt: (review, round) => checkPrompt({ ...input, reviewerLevels }, review, round),
         read: (data, reviewer) => readReview(data, input.files, reviewer),
         fallback: answer => ({ summary: answer.trim(), comments: [], unplaced: [] }),
         join: joinReviews

@@ -1,4 +1,6 @@
 import { agentProgramOf } from './agent-programs';
+import { canSetModel, commandSetsModel } from './agent-models';
+import { shellQuote } from './agents';
 import { cacheReadTokens, countedTokens } from './automations';
 import type { DiffSide, RepoRef } from './github';
 
@@ -13,6 +15,8 @@ export interface PullRequestAskRequest {
     prompt: string;
     /** The ID of the agent in Settings › Agents. Without it, or for an unknown ID, the agent of the repository. */
     agentId?: string;
+    /** The model of the agent, for example "opus". Without it, the agent uses its own setting. See `reviewAgent`. */
+    model?: string;
 }
 
 /** A question to an agent about lines of a file in a worktree. The agent runs in the worktree. It does not change files. */
@@ -68,14 +72,17 @@ export const MAX_PATCH = 60_000;
  * - Codex: `exec` with a read-only sandbox. `-` reads the prompt from stdin.
  * - Gemini CLI: `-p` adds the text to the prompt from stdin.
  * - opencode: `run` with the built-in plan agent, which cannot edit files. `run` adds stdin to the message.
+ * `model` applies only to Claude Code and Codex, and only when the command does not set a model. For Codex, the option
+ * goes after `exec`, because an old Codex ignores an option before `exec`.
  */
-export function printCommand(command: string): string | undefined {
+export function printCommand(command: string, model?: string): string | undefined {
     const trimmed = command.trim();
+    const option = model && canSetModel(agentProgramOf(trimmed)) && !commandSetsModel(trimmed) ? ` --model ${shellQuote(model)}` : '';
     switch (agentProgramOf(trimmed)) {
         case 'claude':
-            return `${trimmed} -p`;
+            return `${trimmed}${option} -p`;
         case 'codex':
-            return `${trimmed} exec --sandbox read-only --skip-git-repo-check -`;
+            return `${trimmed} exec${option} --sandbox read-only --skip-git-repo-check -`;
         case 'gemini':
             return `${trimmed} -p 'Answer the question above.'`;
         case 'opencode':

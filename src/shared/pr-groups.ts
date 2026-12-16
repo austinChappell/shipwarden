@@ -1,8 +1,8 @@
 import { categoryInstructions, splitCategory } from './comment-category';
 import { extractJson, fileDiffs, MAX_REVIEW_PATCH, readReview, type CheckRound, type ParsedReview, type ReviewPromptInput } from './agent-review';
-import { runSwarm, type SwarmAsk, type SwarmPlan, type SwarmProgress, type SwarmResult, type SwarmShape } from './review-swarm';
+import { ownReviewerLevels, runSwarm, type SwarmAsk, type SwarmPlan, type SwarmProgress, type SwarmResult, type SwarmShape } from './review-swarm';
 import { parseAzureRemote } from './azure-devops';
-import { DEFAULT_REVIEW_STRICTNESS, strictnessInstructions, type ReviewStrictness } from './review-strictness';
+import { DEFAULT_REVIEW_STRICTNESS, reviewerLevelInstructions, strictnessInstructions, type ReviewerLevel, type ReviewStrictness } from './review-strictness';
 import { pluralize } from './format';
 import { parsePullRequestUrl, repoId, type DiffSide, type RepoRef } from './github';
 
@@ -110,6 +110,8 @@ export interface GroupReviewRequest {
     prompt: string;
     /** The ID of the agent in Settings › Agents. Without it, or for an unknown ID, the agent of the first repository. */
     agentId?: string;
+    /** The model of the agent. See `reviewAgent`. */
+    model?: string;
 }
 
 export interface GroupReviewAnswer {
@@ -565,6 +567,8 @@ export interface GroupPromptInput {
     pullRequests: ReviewPromptInput[];
     /** How many comments the agent writes. Without it, "balanced". */
     strictness?: ReviewStrictness;
+    /** The reviewers with their own strictness. Only a check prompt uses them. */
+    reviewerLevels?: readonly ReviewerLevel[];
     /** The specialist reviewer of the review. Without it, the agent does a general review. */
     reviewer?: { name: string; focus: string };
 }
@@ -678,6 +682,7 @@ export function groupCheckPrompt(input: GroupPromptInput, review: ParsedGroupRev
             '6. Write a new summary of the group and of each pull request. Do not write about the other agents or about this check.',
             'Keep the "reviewer" value of each comment that stays. A joined comment gets the "reviewer" value of one of its comments. A comment that you add gets "reviewer": "Checker".',
             ...strictnessInstructions(input.strictness ?? DEFAULT_REVIEW_STRICTNESS, GROUP_SCOPE),
+            ...reviewerLevelInstructions(input.reviewerLevels),
             ...groupAnswerInstructions(true)
         ].join('\n')
     ].join('\n\n');
@@ -783,9 +788,10 @@ export function runGroupReviewSwarm(
     onProgress?: (progress: SwarmProgress) => void
 ): Promise<SwarmResult<ParsedGroupReview>> {
     const files = input.pullRequests.map(item => ({ key: prKey({ repo: item.repo, number: item.pr.number }), files: item.files }));
+    const reviewerLevels = ownReviewerLevels(plan, input.strictness);
     const shape: SwarmShape<ParsedGroupReview> = {
-        reviewPrompt: reviewer => groupReviewPrompt(reviewer ? { ...input, reviewer } : input),
-        checkPrompt: (review, round) => groupCheckPrompt(input, review, round),
+        reviewPrompt: reviewer => groupReviewPrompt(reviewer ? { ...input, reviewer, strictness: reviewer.strictness ?? input.strictness } : input),
+        checkPrompt: (review, round) => groupCheckPrompt({ ...input, reviewerLevels }, review, round),
         read: (data, reviewer) => readGroupReview(data, files, reviewer),
         fallback: answer => ({ summary: answer.trim(), reviews: new Map() }),
         join: joinGroupReviews

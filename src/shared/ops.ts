@@ -409,7 +409,8 @@ export const OPS: readonly OpSpec[] = [
                 name: 'strictness',
                 type: 'string',
                 enum: REVIEW_STRICTNESS_LEVELS,
-                description: 'How many comments the agents write. Without it, the default of the repositories.'
+                description:
+                    'How many comments the agents write. The value applies to all reviewers. Without it, the default of each reviewer, else the default of the repositories.'
             },
             { name: 'wait', type: 'boolean', description: 'True waits until the review finishes, and returns the review.' },
             TIMEOUT
@@ -858,7 +859,8 @@ export const OPS: readonly OpSpec[] = [
                 name: 'strictness',
                 type: 'string',
                 enum: REVIEW_STRICTNESS_LEVELS,
-                description: 'How many comments the agents write. Without it, the default of the repository.'
+                description:
+                    'How many comments the agents write. The value applies to all reviewers. Without it, the default of each reviewer, else the default of the repository.'
             },
             { name: 'wait', type: 'boolean', description: 'True waits until the review finishes, and returns the result.' },
             TIMEOUT,
@@ -878,7 +880,7 @@ export const OPS: readonly OpSpec[] = [
         name: 'review.reviewers',
         title: 'List the reviewers',
         description:
-            'Lists the specialist reviewers of an agent review with their IDs and their areas, the default reviewers, and the default number of check rounds. A repository can have its own defaults.',
+            'Lists the specialist reviewers of an agent review with their IDs, their areas, and their own agent, model, and strictness. Also gives the default reviewers and the default number of check rounds. A repository can have its own defaults.',
         kind: 'read',
         params: [
             {

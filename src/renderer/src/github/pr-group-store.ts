@@ -230,7 +230,8 @@ export async function runGroupReview(groupId: string, options: AgentReviewOption
                         id: askId,
                         prompt: request.prompt,
                         pullRequests: targets,
-                        ...(request.agentId ? { agentId: request.agentId } : {})
+                        ...(request.agentId ? { agentId: request.agentId } : {}),
+                        ...(request.model ? { model: request.model } : {})
                     });
                 } finally {
                     asks.delete(askId);

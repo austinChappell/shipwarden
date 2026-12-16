@@ -31,6 +31,13 @@ describe('printCommand', () => {
         expect(printCommand('opencode')).toBe("opencode run --agent plan 'Answer the question below.'");
     });
 
+    it('sets the model only for Claude Code and Codex, and only without a model in the command', () => {
+        expect(printCommand('claude', 'opus')).toBe("claude --model 'opus' -p");
+        expect(printCommand('codex', 'gpt-6')).toBe("codex exec --model 'gpt-6' --sandbox read-only --skip-git-repo-check -");
+        expect(printCommand('claude --model haiku', 'opus')).toBe('claude --model haiku -p');
+        expect(printCommand('gemini', 'opus')).toBe("gemini -p 'Answer the question above.'");
+    });
+
     it('returns undefined for another program', () => {
         expect(printCommand('aider')).toBeUndefined();
     });

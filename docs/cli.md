@@ -113,7 +113,9 @@ Values:
 - A `review` command finds the pull request in the same way as a `pr` command. `review run` puts the comments and the
   summary into the review of the user in the window. Nothing goes to the code host. The user accepts or removes each
   comment, then submits the review. Without `--reviewers` and `--rounds`, the review uses the defaults of the
-  repository, else Settings › Code review. `group review run` does the same for all pull requests of a PR group.
+  repository, else Settings › Code review. Without `--strictness`, each reviewer uses its own default strictness, else
+  the default of the repository. `review reviewers` shows the agent, the model, and the strictness of each reviewer.
+  `group review run` does the same for all pull requests of a PR group.
 - A `task` command without `--task` uses the task of the worktree.
 - A flag name is the kebab-case form of the value, for example `--draft-pull-requests`. A switch is true with the flag,
   and false with `--no-<flag>` or `--<flag>=false`.

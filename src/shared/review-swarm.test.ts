@@ -38,7 +38,8 @@ describe('normalizeReviewSwarm', () => {
             reviewers: [{ name: 'A11y', focus: 'Labels.' }, { name: 'A11y', focus: 'Again.' }, { name: '', focus: 'x' }, 'bad'],
             defaultReviewers: ['a11y', 'security'],
             rounds: 9,
-            checkerAgentId: ' codex '
+            checkerAgentId: ' codex ',
+            knownBuiltIns: DEFAULT_REVIEW_SWARM.knownBuiltIns
         });
         expect(swarm.reviewers).toEqual([{ id: 'a11y', name: 'A11y', focus: 'Labels.' }]);
         expect(swarm.defaultReviewers).toEqual(['a11y']);
@@ -47,7 +48,35 @@ describe('normalizeReviewSwarm', () => {
     });
 
     it('keeps an empty list of reviewers', () => {
-        expect(normalizeReviewSwarm({ reviewers: [] }).reviewers).toEqual([]);
+        expect(normalizeReviewSwarm({ reviewers: [], knownBuiltIns: DEFAULT_REVIEW_SWARM.knownBuiltIns }).reviewers).toEqual([]);
+    });
+
+    it('adds the new built-in reviewers to old settings one time, and does not select them', () => {
+        const old = { reviewers: [{ id: 'security', name: 'Security', focus: 'Mine.' }], defaultReviewers: ['security'], rounds: 0 };
+        const swarm = normalizeReviewSwarm(old);
+        expect(swarm.reviewers.map(item => item.id)).toEqual(['security', 'compliance', 'adversarial']);
+        expect(swarm.reviewers[0].focus).toBe('Mine.');
+        expect(swarm.defaultReviewers).toEqual(['security']);
+        const removed = normalizeReviewSwarm({ ...swarm, reviewers: swarm.reviewers.filter(item => item.id !== 'compliance') });
+        expect(removed.reviewers.map(item => item.id)).toEqual(['security', 'adversarial']);
+    });
+
+    it('keeps a reviewer of the user with the ID of a new built-in reviewer', () => {
+        const swarm = normalizeReviewSwarm({ reviewers: [{ id: 'compliance', name: 'Compliance', focus: 'Mine.' }] });
+        expect(swarm.reviewers.filter(item => item.id === 'compliance')).toEqual([{ id: 'compliance', name: 'Compliance', focus: 'Mine.' }]);
+    });
+
+    it('keeps the model and a valid strictness of a reviewer, and the model of the checker', () => {
+        const swarm = normalizeReviewSwarm({
+            reviewers: [
+                { name: 'A', focus: 'A.', model: ' opus ', strictness: 'strict' },
+                { name: 'B', focus: 'B.', model: '', strictness: 'loose' }
+            ],
+            checkerModel: 'haiku'
+        });
+        expect(swarm.reviewers[0]).toEqual({ id: 'a', name: 'A', focus: 'A.', model: 'opus', strictness: 'strict' });
+        expect(swarm.reviewers[1]).toEqual({ id: 'b', name: 'B', focus: 'B.' });
+        expect(swarm.checkerModel).toBe('haiku');
     });
 });
 
@@ -95,6 +124,39 @@ describe('the prompts', () => {
         const prompt = checkPrompt(INPUT, review, { round: 2, rounds: 3 });
         expect(prompt).toContain('This is check 2 of 3.');
         expect(prompt).toContain('"reviewer": "Checker"');
+    });
+});
+
+describe('the model and the strictness of each reviewer', () => {
+    const settings = {
+        ...DEFAULT_REVIEW_SWARM,
+        reviewers: DEFAULT_REVIEW_SWARM.reviewers.map(item => (item.id === 'security' ? { ...item, model: 'opus', strictness: 'strict' as const } : item)),
+        checkerModel: 'haiku'
+    };
+    const run = async (strictness?: 'relaxed') => {
+        const asks: SwarmAskRequest[] = [];
+        const plan = swarmPlan(settings, { reviewers: ['security', 'tests'], rounds: 1, strictness });
+        await runReviewSwarm({ ...INPUT, strictness: strictness ?? 'balanced' }, plan, async request => {
+            asks.push(request);
+            return { agent: 'Claude Code', answer: answer('Fine.') };
+        });
+        return asks;
+    };
+
+    it('gives each run its model and its strictness, and tells the checker about the different level', async () => {
+        const [security, tests, check] = await run();
+        expect([security.model, tests.model, check.model]).toEqual(['opus', undefined, 'haiku']);
+        expect(security.prompt).toContain('also for small problems');
+        expect(tests.prompt).toContain('Write only the review comments that are important.');
+        expect(check.prompt).toContain('- Security: Strict. Keep each correct comment');
+        expect(check.prompt).not.toContain('- Tests:');
+    });
+
+    it('uses the strictness of the choice for all reviewers', async () => {
+        const [security, , check] = await run('relaxed');
+        expect(security.prompt).not.toContain('also for small problems');
+        expect(security.prompt).toContain('Write a comment only when you are sure');
+        expect(check.prompt).not.toContain('have their own strictness');
     });
 });
 

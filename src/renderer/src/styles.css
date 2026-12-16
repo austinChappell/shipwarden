@@ -14221,6 +14221,17 @@ button.pr-summary-cell:hover {
     border-radius: 8px;
 }
 
+.review-swarm-form-choices {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+}
+
+.review-swarm-form-choices .combobox,
+.review-swarm-form-choices .select-button {
+    width: 100%;
+}
+
 .review-swarm-form-actions {
     display: flex;
     align-items: center;
