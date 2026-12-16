@@ -23,6 +23,7 @@ import type { PullRequestStack, StackPullRequest } from '@shared/pr-stack';
 import type { Plan } from '@shared/plans';
 import type { PrGroup } from '@shared/pr-groups';
 import type { Project } from '@shared/projects';
+import type { RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import type { DraftSources } from '../automations/automation-drafter';
@@ -95,6 +96,8 @@ export interface OpsService {
     /** All worktrees of the projects, with their tasks, pull requests, and agents. */
     worktrees(): Promise<McpWorktree[]>;
     projects(): Promise<Project[]>;
+    /** The saved scripts of a repository folder. */
+    scripts(repo: string): Promise<RepoScript[]>;
     /** Asks the user, as for the MCP write tools. Rejects when the user denies. */
     approve(request: ApprovalRequest, signal: AbortSignal): Promise<void>;
     sessions(): Promise<TerminalSession[]>;

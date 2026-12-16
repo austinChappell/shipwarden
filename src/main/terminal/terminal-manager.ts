@@ -3,12 +3,15 @@ import * as pty from 'node-pty';
 import { basename } from 'path';
 import type { AgentState, AgentStateChange, AgentUpdate } from '@shared/agents';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
+import { CommandEndWatcher, commandEndCode } from './command-end';
 import { OutputBuffer } from './output-buffer';
 
 export interface TerminalEvents {
     data(id: string, data: string, seq: number): void;
     exit(id: string, exitCode: number): void;
     agentState(id: string, update: AgentUpdate): void;
+    /** The command of a session with `reportsCommandEnd` ended, and the user did not stop it. */
+    commandEnd?(id: string, exitCode: number): void;
 }
 
 /** Environment variables that the agent hooks need to reach ShipWarden. */
@@ -22,6 +25,8 @@ interface Entry {
     session: TerminalSession;
     process: pty.IPty;
     output: OutputBuffer;
+    /** Finds the end of the command. Only a session with `reportsCommandEnd` has it. */
+    commandEnd?: CommandEndWatcher;
 }
 
 /**
@@ -96,7 +101,9 @@ export class TerminalManager {
         const bashInit = basename(shell) === 'bash' ? env.SHIPWARDEN_BASH_INIT : undefined;
         const shellArgs = bashInit ? ['--init-file', bashInit] : ['-l'];
         const nextArgs = bashInit ? '--init-file "$SHIPWARDEN_BASH_INIT"' : '-l';
-        const args = options.command ? ['-l', '-i', '-c', `${options.command}; ${zdotdir}exec ${shell} ${nextArgs}`] : shellArgs;
+        const reportsEnd = !!options.command && options.reportsCommandEnd === true;
+        const separator = reportsEnd ? commandEndCode(id, shell) : '; ';
+        const args = options.command ? ['-l', '-i', '-c', `${options.command}${separator}${zdotdir}exec ${shell} ${nextArgs}`] : shellArgs;
         const cols = Math.max(options.cols, 2);
         const rows = Math.max(options.rows, 1);
         const child = pty.spawn(shell, args, {
@@ -139,14 +146,16 @@ export class TerminalManager {
             agentStateAt: options.isAgent ? Date.now() : undefined
         };
         const entry: Entry = { session, process: child, output: new OutputBuffer() };
+        if (reportsEnd) entry.commandEnd = new CommandEndWatcher(id, exitCode => this.events.commandEnd?.(id, exitCode));
         this.entries.set(session.id, entry);
 
         child.onData(data => {
             session.lastActiveAt = Date.now();
             const seq = entry.output.append(data);
             this.events.data(session.id, data, seq);
+            entry.commandEnd?.output(data);
         });
-        child.onExit(({ exitCode }) => {
+        child.onExit(({ exitCode, signal }) => {
             session.exited = true;
             session.exitCode = exitCode;
             if (session.agentState && session.agentState !== 'exited') {
@@ -161,6 +170,7 @@ export class TerminalManager {
                     ...(session.agentTranscript ? { transcript: session.agentTranscript } : {})
                 });
             }
+            entry.commandEnd?.exit(signal ? 128 + signal : exitCode);
             this.events.exit(session.id, exitCode);
         });
 
@@ -179,6 +189,7 @@ export class TerminalManager {
         const entry = this.entries.get(id);
         if (entry && !entry.session.exited) {
             entry.session.lastActiveAt = Date.now();
+            entry.commandEnd?.input(data);
             entry.process.write(data);
         }
     }
@@ -198,6 +209,7 @@ export class TerminalManager {
         if (!entry) {
             return;
         }
+        entry.commandEnd?.cancel();
         if (!entry.session.exited) {
             entry.process.kill();
         }

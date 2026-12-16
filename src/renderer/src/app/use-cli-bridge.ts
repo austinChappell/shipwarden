@@ -5,6 +5,7 @@ import type { CliPageRequest, CliPageResult } from '@shared/cli';
 import { applyPlanEdit } from '@shared/plan-edits';
 import { normalizePlan } from '@shared/plans';
 import { pluralize } from '@shared/format';
+import type { RepoScript } from '@shared/settings';
 import { taskPrompt } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import type { CreatedWorktree, Worktree } from '@shared/worktrees';
@@ -46,6 +47,8 @@ export interface CliBridgeActions extends Pick<PhoneStartActions, 'startTaskQuie
     removeWorktreeQuietly(repoPath: string, worktree: Worktree, deleteBranch: boolean): Promise<string>;
     /** Stops the agent of a terminal session and closes its tab. */
     stopAgent(session: TerminalSession): Promise<void>;
+    /** Adds a script to a repository, or changes the script with the same ID. */
+    saveScript(repoPath: string, script: RepoScript): Promise<void>;
     /** Links a new worktree to a task and moves the task to its start status. See `useWorktreeActions`. */
     beginTaskWork(worktreePath: string, start: TaskStart, status?: string | null, agentName?: string): Promise<void>;
 }
@@ -101,6 +104,9 @@ export async function runCliRequest(
             const message = await actions.removeWorktreeQuietly(request.repoPath, worktree, request.deleteBranch);
             return { message, worktreePath: worktree.path };
         }
+        case 'script.save':
+            await latest().saveScript(request.repoPath, request.script);
+            return { message: `Saved the script "${request.script.name}".` };
         case 'agent.start': {
             const session = await actions.promptAgent({ path: request.worktreePath }, request.prompt ?? '', {
                 repoPath: request.repoPath,

@@ -287,7 +287,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 remote.agentsChanged();
                 remote.agentState(id, update.state);
                 slack.agentState(id, update);
-            }
+            },
+            commandEnd: (id, exitCode) => window.send(IpcChannels.terminalsCommandEnd, id, exitCode)
         }
     });
 
@@ -833,6 +834,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             },
             worktrees: async () => worktreesFromSnapshot(await remoteSnapshot.build(), '', true),
             projects: async () => (await projects.get()).projects,
+            scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),
             sessions: () => (terminals.isConnected() ? terminalSessions() : Promise.resolve([])),
             plans: () => plans.list(),

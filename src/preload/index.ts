@@ -478,6 +478,7 @@ const api: ShipWardenApi = {
         stopOutdatedHosts: () => ipcRenderer.invoke(IpcChannels.terminalsStopOutdated),
         onData: listener => subscribe<[string, string, number]>(IpcChannels.terminalsData, listener),
         onExit: listener => subscribe<[string, number]>(IpcChannels.terminalsExit, listener),
+        onCommandEnd: listener => subscribe<[string, number]>(IpcChannels.terminalsCommandEnd, listener),
         onAgentState: listener => subscribe<[string, AgentUpdate]>(IpcChannels.terminalsAgentState, listener),
         onAgentProgram: listener => subscribe<[string, AgentProgram | null]>(IpcChannels.terminalsAgentProgram, listener)
     }

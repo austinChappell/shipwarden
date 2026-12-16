@@ -3,7 +3,7 @@ import type { AgentMode } from '@shared/agent-modes';
 import type { NoteTarget } from '@shared/code-note';
 import type { PullRequest, RepoRef } from '@shared/github';
 import type { ProjectsState } from '@shared/projects';
-import { agentForRepo, type AppSettings, type AgentDefinition, type RepoScript } from '@shared/settings';
+import { agentForRepo, type AppSettings, type AgentDefinition, type RepoScript, withScript } from '@shared/settings';
 import { applyStartStatus, taskPrompt, type StartStatusResult, type Task, type TaskLink, type TaskStatus } from '@shared/tasks';
 import { isOpenShell, openShellCount, type TerminalSession } from '@shared/terminal';
 import { snoozeEnd, worktreeLabel, type CreatedWorktree, type HiddenWorktree, type Worktree } from '@shared/worktrees';
@@ -135,6 +135,9 @@ export function useWorktreeActions(options: Options) {
     const saveScripts = async (repoPath: string, scripts: RepoScript[]) => {
         setAppSettings(await api.settings.update({ repos: withRepoScripts(appSettings.repos, repoPath, scripts) }));
     };
+
+    /** Adds a script to a repository, or changes the script with the same ID. */
+    const saveScript = (repoPath: string, script: RepoScript) => saveScripts(repoPath, withScript(appSettings.repos[repoPath]?.scripts ?? [], script));
 
     /**
      * Moves a task to the status with the name `wanted` (without case). Returns the result. Throws when a request fails.
@@ -738,6 +741,7 @@ export function useWorktreeActions(options: Options) {
         removeWorktree,
         removeWorktreeQuietly,
         saveScripts,
+        saveScript,
         openLinkedTask,
         linkTask,
         unlinkTask,

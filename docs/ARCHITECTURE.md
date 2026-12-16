@@ -670,6 +670,8 @@ ShipWarden ignores it.
   (`agent-answers.ts`). No notification shows while the app has the focus and the chat is on the screen
   (`isAnswerOnScreen`), or when the user stops the run. A click opens the file at the line. The target has only the ID.
   The page keeps the place of each ID for the app session.
+- "Script finished" (`scriptDone`): a saved script ended or failed (see "Repository scripts"). No notification shows
+  while the user looks at its terminal. Only an open app shows it.
 - Other events: an agent needs input or finished (not when the user looks at that agent), CI finished (`ciChanges`: the
   checks of a worktree pull request went from waiting to a result, between two loads of the PR summaries), and new
   Dashboard items (`dashboardStore.onNews`: items that no earlier refresh had, without hidden authors and seen
@@ -1118,10 +1120,20 @@ The user guide is in [cli.md](cli.md).
 
 ### Repository scripts
 
-- Each repository can have saved scripts (`repos[path].scripts`: ID, name, command). The ▷ button of the workspace
+- Each repository can have saved scripts (`repos[path].scripts`: ID, name, command, and `notify: false` for no notification). The ▷ button of the workspace
   header, left of the side panel button, opens their menu (`ScriptsMenu`): run a script, edit or delete it, or add one.
 - A script runs in a new terminal tab of the selected worktree, titled with its name, in the login shell, with the
   variables of the setup script (`setupCommand`). After the script, the tab keeps a shell, so the output stays.
+- **End of a script.** The shell continues after the script, so the exit of the process does not show the end. With
+  `reportsCommandEnd`, the PTY host adds a `printf` after the command (`terminal/command-end.ts`). It prints a private
+  OSC sequence with the session ID and the exit code, and terminals ignore it. `CommandEndWatcher` finds it in the
+  output and sends `commandEnd` to the app. A script that ends its shell (`exit 1`, `set -e`) reports the exit code of
+  the shell.
+- **Servers.** A dev server sends nothing while it runs. When the user stops it, no notification shows: after Ctrl+C in
+  the tab, after a close of the tab, or after a stop signal (exit code 129, 130, 137, or 143). A server that fails
+  alone shows a "failed" notification.
+- The operations `script.list`, `script.add`, and `script.update` give the list and the script dialog to the CLI and
+  the MCP server.
 
 ### Scratch Pad
 

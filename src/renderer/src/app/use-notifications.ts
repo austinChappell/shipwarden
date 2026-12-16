@@ -11,7 +11,7 @@ import { isAnswerOnScreen, onAgentAnswer, type AgentAnswerNews } from '../agent-
 import { onDashboardNews, type DashboardNews } from '../dashboard-store';
 import { seenStore } from '../seen-store';
 import { isPipelineSnoozed, snoozeStore } from '../snooze-store';
-import { agentNotice, answerNotice, ciNotice, dashboardNotice, type Notice } from './notices';
+import { agentNotice, answerNotice, ciNotice, dashboardNotice, scriptNotice, type Notice } from './notices';
 
 const api = window.shipwarden;
 
@@ -31,8 +31,8 @@ interface Options {
 }
 
 /**
- * Shows macOS notifications for agents, for answers about lines of code, for finished CI checks and for new Dashboard items.
- * Returns the function for the agent notifications. An IPC listener calls it.
+ * Shows macOS notifications for agents, for saved scripts that ended, for answers about lines of code, for finished CI checks and for new Dashboard items.
+ * Returns the functions for the notifications of agents and scripts. The IPC listeners call them.
  */
 export function useNotifications(options: Options) {
     const { appSettings, summaries } = options;
@@ -57,6 +57,14 @@ export function useNotifications(options: Options) {
         const worktree = options.worktrees.find(item => item.path === session.worktreePath);
         const taskKey = session.worktreePath ? options.links[session.worktreePath]?.key : undefined;
         notify(agentNotice(session, { taskKey, branch: worktree?.branch }, state, message));
+    };
+
+    /** Shows a notification when a saved script ended, unless the user looks at its terminal now. */
+    const notifyScript = (id: string, exitCode: number) => {
+        const session = options.sessions.find(item => item.id === id);
+        if (!session || options.isSessionVisible(session)) return;
+        const worktree = options.worktrees.find(item => item.path === session.worktreePath);
+        notify(scriptNotice(session, worktree?.branch, exitCode));
     };
 
     // An agent answered a chat or a question about lines of code. No notification shows while the user looks at it.
@@ -112,5 +120,5 @@ export function useNotifications(options: Options) {
         return onDashboardNews(news => dashboardNewsRef.current(news));
     }, []);
 
-    return notifyAgent;
+    return { notifyAgent, notifyScript };
 }

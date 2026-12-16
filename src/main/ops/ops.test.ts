@@ -10,6 +10,7 @@ import type { AgentPullRequestChange } from '@shared/mcp';
 import { OPS } from '@shared/ops';
 import { newPlan, newStep, type Plan } from '@shared/plans';
 import type { PrGroup } from '@shared/pr-groups';
+import type { RepoScript } from '@shared/settings';
 import type { StatsEvent } from '@shared/stats';
 import type { Task, TaskLink, TaskStatus } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
@@ -60,6 +61,8 @@ function plan(change: Partial<Plan> = {}): Plan {
 
 interface SetupOptions {
     deny?: boolean;
+    /** The saved scripts of /r/app. */
+    scripts?: RepoScript[];
     sessions?: TerminalSession[];
     automations?: Automation[];
     factories?: Factory[];
@@ -139,6 +142,7 @@ function setup(options: SetupOptions = {}) {
         },
         worktrees: async () => worktrees,
         projects: async () => [{ id: 'p1', name: 'Shop', repos: ['/r/app', '/r/api'] }],
+        scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
             approvals.push(request);
             if (options.deny) throw new Error(`The user denied ${request.tool} for this worktree.`);
@@ -286,6 +290,52 @@ describe('OpsRunner', () => {
         await expect(run('worktree.create', {})).rejects.toThrow('needs the value "branch"');
         await expect(run('status', { all: true })).rejects.toThrow('does not take the value "all"');
         await expect(run('agent.wait', { timeout: 'soon' })).rejects.toThrow('must be a number');
+    });
+});
+
+describe('the script operations', () => {
+    const scripts: RepoScript[] = [
+        { id: 'a', name: 'Test', command: 'npm test' },
+        { id: 'b', name: 'Dev', command: 'npm run dev', notify: false }
+    ];
+
+    it('lists the scripts with their notification setting', async () => {
+        const { run, approvals } = setup({ scripts });
+        expect((await run('script.list')).scripts).toEqual([
+            { id: 'a', name: 'Test', command: 'npm test', notify: true },
+            { id: 'b', name: 'Dev', command: 'npm run dev', notify: false }
+        ]);
+        expect((await run('script.list', { repo: 'api' })).message).toBe('No scripts for api.');
+        expect(approvals).toEqual([]);
+    });
+
+    it('adds a script with a notification, or without one', async () => {
+        const { run, approvals, pages } = setup();
+        await run('script.add', { name: 'Test', command: 'npm test\n' });
+        await run('script.add', { name: 'Dev', command: 'npm run dev', notify: false, repo: 'api' });
+        expect(approvals[0]).toMatchObject({ worktree: '/r/app', summary: 'Add the script "Test" to app: npm test' });
+        expect(pages).toEqual([
+            { action: 'script.save', repoPath: '/r/app', script: { id: expect.any(String), name: 'Test', command: 'npm test' } },
+            { action: 'script.save', repoPath: '/r/api', script: { id: expect.any(String), name: 'Dev', command: 'npm run dev', notify: false } }
+        ]);
+    });
+
+    it('changes only the given values', async () => {
+        const { run, pages } = setup({ scripts });
+        await run('script.update', { script: 'test', notify: false });
+        await run('script.update', { script: 'b', notify: true, name: 'Server' });
+        expect(pages).toEqual([
+            { action: 'script.save', repoPath: '/r/app', script: { id: 'a', name: 'Test', command: 'npm test', notify: false } },
+            { action: 'script.save', repoPath: '/r/app', script: { id: 'b', name: 'Server', command: 'npm run dev' } }
+        ]);
+    });
+
+    it('refuses wrong values before the approval', async () => {
+        const { run, approvals } = setup({ scripts });
+        await expect(run('script.update', { script: 'Lint', notify: false })).rejects.toThrow('The scripts are: "Test", "Dev".');
+        await expect(run('script.update', { script: 'Test' })).rejects.toThrow('Give a value to change');
+        await expect(run('script.add', { name: 'X', command: 'x', repo: 'web' })).rejects.toMatchObject({ code: 'notFound' });
+        expect(approvals).toEqual([]);
     });
 });
 

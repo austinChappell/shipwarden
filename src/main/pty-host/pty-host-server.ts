@@ -49,7 +49,8 @@ export class PtyHostServer {
                 this.broadcast(HostEvents.exit, { id, exitCode });
                 this.checkIdle();
             },
-            agentState: (id, update) => this.broadcast(HostEvents.agentState, { id, ...update })
+            agentState: (id, update) => this.broadcast(HostEvents.agentState, { id, ...update }),
+            commandEnd: (id, exitCode) => this.broadcast(HostEvents.commandEnd, { id, exitCode })
         });
         this.hookServer = new HookServer((sessionId, event, payload) => {
             if (event === 'Notification') {

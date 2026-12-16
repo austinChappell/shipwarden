@@ -92,7 +92,8 @@ export const HostMethods = {
 export const HostEvents = {
     data: 'data',
     exit: 'exit',
-    agentState: 'agentState'
+    agentState: 'agentState',
+    commandEnd: 'commandEnd'
 } as const;
 
 export interface DataEvent {
@@ -102,6 +103,12 @@ export interface DataEvent {
 }
 
 export interface ExitEvent {
+    id: string;
+    exitCode: number;
+}
+
+/** The command of a session ended, but its shell continues. */
+export interface CommandEndEvent {
     id: string;
     exitCode: number;
 }

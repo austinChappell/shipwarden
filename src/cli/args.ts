@@ -23,6 +23,7 @@ const GROUPS: { prefix: string; title: string }[] = [
     { prefix: 'status', title: 'App' },
     { prefix: 'project', title: 'Projects' },
     { prefix: 'worktree', title: 'Worktrees' },
+    { prefix: 'script', title: 'Scripts of a repository' },
     { prefix: 'agent', title: 'Agents' },
     { prefix: 'plan', title: 'Plans' },
     { prefix: 'group', title: 'PR groups' },

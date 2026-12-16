@@ -7,7 +7,16 @@ import { createMessageConnection, SocketMessageReader, SocketMessageWriter, type
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { launchPtyHost, ptyHostLabel } from './host-launch';
-import { BUILD_SOCKET_PREFIX, HostEvents, HostMethods, type AgentStateEvent, type DataEvent, type ExitEvent, type PtyHostHello } from './protocol';
+import {
+    BUILD_SOCKET_PREFIX,
+    HostEvents,
+    HostMethods,
+    type AgentStateEvent,
+    type CommandEndEvent,
+    type DataEvent,
+    type ExitEvent,
+    type PtyHostHello
+} from './protocol';
 
 const CONNECT_TIMEOUT_MS = 8000;
 const CONNECT_RETRY_MS = 100;
@@ -340,6 +349,7 @@ export class PtyHostClient {
         connection.onNotification(HostEvents.agentState, ({ id, ...update }: AgentStateEvent) =>
             events.agentState(id, { ...update, at: update.at ?? Date.now() })
         );
+        connection.onNotification(HostEvents.commandEnd, ({ id, exitCode }: CommandEndEvent) => events.commandEnd?.(id, exitCode));
         connection.onClose(() => {
             if (!this.links.includes(link)) {
                 return;

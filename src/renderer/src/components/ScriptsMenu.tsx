@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Pencil, Play, Plus, Trash2, X } from 'lucide-react';
-import type { RepoScript } from '@shared/settings';
+import { withScript, type RepoScript } from '@shared/settings';
 import { errorText } from '../util';
 import { confirmDialog } from './ConfirmDialog';
 import { useMenuClose } from './use-menu';
 import { useModal } from './use-modal';
-import { Button, Field, IconButton, Input, TextArea } from './ui';
+import { Button, Checkbox, Field, IconButton, Input, TextArea } from './ui';
 
 interface Props {
     /** The display name of the repository, for the titles. */
@@ -26,10 +26,11 @@ function ScriptDialog({
     repoName: string;
     script?: RepoScript;
     onClose(): void;
-    onSubmit(name: string, command: string): Promise<void>;
+    onSubmit(values: Omit<RepoScript, 'id'>): Promise<void>;
 }) {
     const [name, setName] = useState(script?.name ?? '');
     const [command, setCommand] = useState(script?.command ?? '');
+    const [notify, setNotify] = useState(script?.notify !== false);
     const [error, setError] = useState<string>();
     const [busy, setBusy] = useState(false);
     const dialog = useRef<HTMLDivElement>(null);
@@ -43,7 +44,7 @@ function ScriptDialog({
         }
         setBusy(true);
         try {
-            await onSubmit(name.trim(), command.replace(/\s+$/, ''));
+            await onSubmit({ name: name.trim(), command: command.replace(/\s+$/, ''), ...(notify ? {} : { notify: false }) });
         } catch (err) {
             setError(errorText(err));
             setBusy(false);
@@ -99,6 +100,13 @@ function ScriptDialog({
                             }}
                         />
                     </Field>
+                    <Checkbox
+                        className="script-notify"
+                        checked={notify}
+                        onChange={setNotify}
+                        label="Notify me when the script finishes"
+                        description="You get no notification when you stop the script, for example a dev server with ⌃C, or while you look at its tab."
+                    />
                     {error && <div className="form-error">{error}</div>}
                 </div>
                 <footer className="modal-footer">
@@ -152,12 +160,9 @@ export function ScriptsMenu({ repoName, scripts, onRun, onSave }: Props) {
             void save(scripts.filter(item => item.id !== script.id)).catch(() => undefined);
         }
     };
-    const submit = async (name: string, command: string) => {
-        const list =
-            editing && editing !== 'new'
-                ? scripts.map(item => (item.id === editing.id ? { ...item, name, command } : item))
-                : [...scripts, { id: crypto.randomUUID(), name, command }];
-        await save(list);
+    const submit = async (values: Omit<RepoScript, 'id'>) => {
+        const id = editing && editing !== 'new' ? editing.id : crypto.randomUUID();
+        await save(withScript(scripts, { id, ...values }));
         closeDialog();
     };
     /** Closes the script dialog. The menu item that opened the dialog is gone, so the focus goes to the ▷ button. */

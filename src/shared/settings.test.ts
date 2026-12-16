@@ -10,7 +10,8 @@ import {
     normalizeScripts,
     normalizeSettings,
     repoDisplayName,
-    suggestCodeFolder
+    suggestCodeFolder,
+    withScript
 } from './settings';
 
 describe('normalizeCodeFolder', () => {
@@ -171,15 +172,26 @@ describe('repository scripts', () => {
                 { id: 'a', name: 'Duplicate', command: 'x' },
                 { id: 'b', name: '', command: 'x' },
                 { id: 'c', name: 'Empty', command: '  ' },
-                { id: 'd', name: 'Two lines', command: 'npm ci\nnpm run build' }
+                { id: 'd', name: 'Two lines', command: 'npm ci\nnpm run build', notify: false },
+                { id: 'e', name: 'On', command: 'x', notify: true }
             ])
         ).toEqual([
             { id: 'a', name: 'Test', command: 'npm test' },
-            { id: 'd', name: 'Two lines', command: 'npm ci\nnpm run build' }
+            { id: 'd', name: 'Two lines', command: 'npm ci\nnpm run build', notify: false },
+            { id: 'e', name: 'On', command: 'x' }
         ]);
         expect(normalizeSettings({ repos: { '/r/api': { scripts: [{ id: 'a', name: 'Lint', command: 'npm run lint' }] } } }).repos['/r/api'].scripts).toEqual([
             { id: 'a', name: 'Lint', command: 'npm run lint' }
         ]);
+    });
+});
+
+describe('withScript', () => {
+    it('adds a new script at the end, and replaces a script with the same ID', () => {
+        const one = { id: 'a', name: 'Test', command: 'npm test' };
+        const two = { id: 'b', name: 'Lint', command: 'npm run lint' };
+        expect(withScript([one], two)).toEqual([one, two]);
+        expect(withScript([one, two], { ...one, notify: false })).toEqual([{ ...one, notify: false }, two]);
     });
 });
 
