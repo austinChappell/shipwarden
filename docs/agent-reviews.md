@@ -15,6 +15,28 @@ A review continues when you leave the page of the pull request. These places sho
   agent has no state to show. A collapsed repository shows the icon too, and the **Review** item shows an amber dot.
 - **Right panel**: the pull request tab of the worktree shows an amber dot. Its tooltip gives the progress.
 
+## Approve if no comments
+
+You can finish your own review before the agent review finishes. Then you do not have to wait for it:
+
+1. While the agent review is running, select **Approve if no comments** on the review card of the Overview tab.
+2. Confirm the approval.
+
+ShipWarden approves the pull request as you when the agent review finishes without comments. Your summary and your
+pending comments go out with the approval. The summary of the agent does not go out, because you did not read it. It
+stays in your review text.
+
+ShipWarden does not approve in these cases, and the review card shows the reason:
+
+- The agent review has a comment, also a comment that is not on a changed line.
+- The review, a reviewer, or a check round fails.
+- ShipWarden cannot read all of the answer of the agent.
+- The pull request gets a new commit, or it is not open now.
+
+**Do not approve** stops the approval, and the agent review continues. The approval also stops when you cancel the agent
+review, or when you submit a review yourself. ShipWarden must stay open until the review finishes. The review of a PR
+group does not have this option.
+
 ## Strictness
 
 The strictness sets how many comments the agents write:
@@ -95,11 +117,12 @@ review of the round before it stays.
 ```sh
 shipwarden review reviewers --repo acme/api
 shipwarden review run 42 --reviewers security --reviewers tests --rounds 1 --wait
+shipwarden review approve 42
 shipwarden review get 42
 shipwarden group review run "Login plan" --reviewers security --reviewers architecture --wait
 ```
 
-The MCP tools are `review_run`, `review_get`, `review_reviewers`, and `group_review_run`. See [cli.md](cli.md) and
+The MCP tools are `review_run`, `review_approve`, `review_get`, `review_reviewers`, and `group_review_run`. See [cli.md](cli.md) and
 [mcp-server.md](mcp-server.md).
 
 A PR group review can also use the swarm. See [pr-groups.md](pr-groups.md#review-swarm).

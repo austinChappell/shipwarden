@@ -38,8 +38,21 @@ export type AgentReviewState =
           rounds?: number;
           /** The runs that failed. The review does not contain them. */
           failed?: string[];
+          /** The number of comments that the review does not show, because their lines changed. */
+          outdated?: number;
+          /** True when a part of the answer has a wrong format. */
+          unreadable?: true;
       }
     | { status: 'error'; error: string };
+
+/**
+ * The approval that waits for the agent review. See `approveWhenClean`.
+ * - "waiting": the agent review is running.
+ * - "sending": the agent review has no comments, and the approval is going out.
+ * - "approved": the approval went out.
+ * - "held": ShipWarden did not approve. `reason` is a sentence for the user.
+ */
+export type AutoApproveState = { status: 'waiting' } | { status: 'sending' } | { status: 'approved' } | { status: 'held'; reason: string };
 
 /**
  * Returns who wrote a done agent review, for the status line. A general review gives the agent name. A swarm gives
@@ -64,7 +77,7 @@ export function agentReviewSnapshot(state: ReviewState): AgentReviewSnapshot {
             accepted: !comment.needsDecision
         }));
     const summary = state.agentTexts?.join('\n\n');
-    const base = { comments, ...(summary ? { summary } : {}) };
+    const base = { comments, ...(summary ? { summary } : {}), ...(state.autoApprove ? { autoApprove: state.autoApprove } : {}) };
     if (!review) return { status: hasAgentReview(state) ? 'done' : 'none', ...base };
     if (review.status === 'running') return { status: 'running', ...(review.progress ? { progress: review.progress } : {}), ...base };
     if (review.status === 'error') return { status: 'error', error: review.error, ...base };
@@ -89,6 +102,8 @@ export interface ReviewState {
     agentReview?: AgentReviewState;
     /** The texts that agent reviews added to `body`. "Clear agent review" removes them. */
     agentTexts?: string[];
+    /** The approval that waits for the agent review, or its result. */
+    autoApprove?: AutoApproveState;
 }
 
 const EMPTY: ReviewState = { pending: [], body: '' };
@@ -278,7 +293,7 @@ class ReviewStore {
         this.asks.set(id, asks);
         this.runs.set(id, { repo, pr, startedAt: Date.now() });
         // A new review replaces the comments and the text of the last agent review.
-        this.update(repo, pr.number, state => ({ ...withoutAgentReview(state), agentReview: { status: 'running', id } }));
+        this.update(repo, pr.number, state => ({ ...withoutAgentReview(state), agentReview: { status: 'running', id }, autoApprove: undefined }));
         try {
             const [files, level, plan] = await Promise.all([
                 this.loadFiles(repo, pr.number),
@@ -359,7 +374,9 @@ class ReviewStore {
                     notes: review.unplaced.length,
                     ...(swarm.reviewers ? { reviewers: swarm.reviewers } : {}),
                     ...(swarm.rounds ? { rounds: swarm.rounds } : {}),
-                    ...(swarm.failed?.length ? { failed: swarm.failed } : {})
+                    ...(swarm.failed?.length ? { failed: swarm.failed } : {}),
+                    ...(comments.length < review.comments.length ? { outdated: review.comments.length - comments.length } : {}),
+                    ...(review.unreadable ? { unreadable: true as const } : {})
                 }
             };
         });
@@ -369,7 +386,7 @@ class ReviewStore {
     cancelAgentReview(repo: RepoRef, number: number): void {
         const current = this.get(repo, number).agentReview;
         if (current?.status !== 'running') return;
-        this.update(repo, number, state => ({ ...state, agentReview: undefined }));
+        this.update(repo, number, state => ({ ...state, agentReview: undefined, autoApprove: undefined }));
         for (const askId of this.asks.get(current.id) ?? []) void window.shipwarden.ask.cancel(askId);
         this.asks.delete(current.id);
     }
@@ -381,7 +398,7 @@ class ReviewStore {
     clearAgentReview(target: RepoTarget, number: number): void {
         this.update(target, number, state => {
             const cleared = withoutAgentReview(state);
-            return state.agentReview?.status === 'running' ? cleared : { ...cleared, agentReview: undefined };
+            return state.agentReview?.status === 'running' ? cleared : { ...cleared, agentReview: undefined, autoApprove: undefined };
         });
     }
 
@@ -397,7 +414,28 @@ class ReviewStore {
 
     /** Hides the result of the last agent review. */
     dismissAgentReview(repo: RepoRef, number: number): void {
-        this.update(repo, number, state => ({ ...state, agentReview: undefined }));
+        this.update(repo, number, state => ({ ...state, agentReview: undefined, autoApprove: undefined }));
+    }
+
+    /** Sets the state of the approval that waits for the agent review. `auto-approve.ts` calls it. */
+    setAutoApprove(target: RepoTarget, number: number, autoApprove: AutoApproveState | undefined): void {
+        this.update(target, number, state => ({ ...state, autoApprove }));
+    }
+
+    /**
+     * Removes the parts of the review that went out with the approval. `sent` is the state that went out. The summary
+     * of the agent did not go out, so it stays. A change of the user after `sent` also stays.
+     */
+    finishAutoApprove(target: RepoTarget, number: number, sent: ReviewState): void {
+        this.update(target, number, state => {
+            const text = (sent.agentTexts ?? []).join('\n\n');
+            return {
+                ...state,
+                pending: state.pending.filter(comment => !sent.pending.includes(comment)),
+                ...(state.body === sent.body ? { body: text, agentBody: text || undefined } : {}),
+                autoApprove: { status: 'approved' }
+            };
+        });
     }
 
     private isRun(repo: RepoRef, number: number, id: string): boolean {
@@ -407,7 +445,7 @@ class ReviewStore {
 
     /**
      * Resets the review state after the review goes out: the pending comments, the review text and the agent review.
-     * A running agent review continues.
+     * A running agent review continues. An approval that waits for it does not, because the user made a decision.
      */
     finishReview(target: RepoTarget, number: number): void {
         this.update(target, number, state => ({

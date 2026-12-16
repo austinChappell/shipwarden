@@ -203,6 +203,14 @@ export function PullRequestPanel({
             confirmLabel: unedited ? 'Submit anyway' : 'Submit review'
         });
         if (!confirmed) return;
+        // The approval that waits for the agent review can start to go out while the dialog is open.
+        // The Review view keeps it by the repository. This panel can be the panel of a worktree.
+        const reviewTarget = typeof target === 'string' ? status.repo : target;
+        if (reviewTarget) {
+            if (reviewStore.get(reviewTarget, pr.number).autoApprove?.status === 'sending') return;
+            // The user decides now, so an approval that waits for the agent review must not go out after this review.
+            reviewStore.setAutoApprove(reviewTarget, pr.number, undefined);
+        }
         run(async () => {
             await submitReview(target, pr, event, body.trim(), review.pending);
             reviewStore.finishReview(target, pr.number);

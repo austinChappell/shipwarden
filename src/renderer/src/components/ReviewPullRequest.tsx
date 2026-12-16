@@ -21,6 +21,7 @@ import type { BranchStatus, CheckRun, DiffSide, PullRequest, PullRequestCommit, 
 import type { ProjectsState, PullRepoTarget } from '@shared/projects';
 import { useBranchWorktree, useRepoClone } from '../github/pr-worktree';
 import { agentReviewAuthor, hasAgentReview, reviewStore, useReviewState, type AgentReviewOptions } from '../github/review-store';
+import { approveWhenClean, cancelApproveWhenClean } from '../github/auto-approve';
 import { useDefaultReviewStrictness } from '../github/review-strictness';
 import { rebasePrompt } from '../github/agent-prompts';
 import { confirmDialog } from './ConfirmDialog';
@@ -477,6 +478,22 @@ export function ReviewPullRequest({
     const openOnHost = () => openLink(pr.url);
     const runAgentReview = (options?: AgentReviewOptions) => void reviewStore.runAgentReview(repo, pr, options);
     const clearAgentReview = agentReview?.status !== 'running' && hasAgentReview(review) ? () => reviewStore.clearAgentReview(repo, pr.number) : undefined;
+    /** Sets the approval for the end of the running agent review, after the user confirms it. */
+    const confirmApproveWhenClean = async () => {
+        const confirmed = await confirmDialog({
+            title: `Approve pull request #${pr.number} if the agent review has no comments?`,
+            message:
+                'Your summary and your pending comments go out with the approval. The summary of the agent does not. ShipWarden does not approve if the agent review has a comment or fails, or if the pull request gets a new commit.',
+            confirmLabel: 'Approve if no comments'
+        });
+        if (!confirmed) return;
+        try {
+            approveWhenClean(repo, pr);
+        } catch (err) {
+            // The agent review can finish while the dialog is open.
+            reviewStore.setAutoApprove(repo, pr.number, { status: 'held', reason: errorText(err) });
+        }
+    };
     /** Opens the worktree of the head branch, or makes one. A branch in a fork cannot get a worktree. */
     const worktreeAction: HeaderAction | undefined = onNewWorktree && {
         label: branchWorktree ? 'Open worktree' : 'New worktree',
@@ -676,7 +693,10 @@ export function ReviewPullRequest({
                         {agentReview?.status === 'running' && tab !== 'overview' && (
                             <div className="agent-review-status running" role="status">
                                 <LoaderCircle size={13} className="spin" />
-                                <span>Agent review in progress{agentReview.progress ? `: ${agentReview.progress}` : ''}</span>
+                                <span>
+                                    Agent review in progress{agentReview.progress ? `: ${agentReview.progress}` : ''}
+                                    {review.autoApprove?.status === 'waiting' ? '. ShipWarden approves if it has no comments.' : ''}
+                                </span>
                                 <Button variant="link" onClick={() => reviewStore.cancelAgentReview(repo, pr.number)}>
                                     Cancel
                                 </Button>
@@ -688,6 +708,8 @@ export function ReviewPullRequest({
                                     <>
                                         <Bot size={13} strokeWidth={1.6} />
                                         <span>
+                                            {review.autoApprove?.status === 'approved' && 'ShipWarden approved the pull request. '}
+                                            {review.autoApprove?.status === 'held' && `ShipWarden did not approve. ${review.autoApprove.reason} `}
                                             {agentReviewAuthor(agentReview)} added {pluralize(agentReview.comments, 'pending comment')} and a summary to your
                                             review
                                             {agentReview.notes ? ` (with ${pluralize(agentReview.notes, 'note')} that are not on a changed line)` : ''}. Accept
@@ -762,7 +784,10 @@ export function ReviewPullRequest({
                                 run: runAgentReview,
                                 choose: () => setReviewersOpen(true),
                                 cancel: () => reviewStore.cancelAgentReview(repo, pr.number),
-                                clear: clearAgentReview
+                                clear: clearAgentReview,
+                                autoApprove: review.autoApprove,
+                                approveWhenClean: () => void confirmApproveWhenClean(),
+                                cancelApproveWhenClean: () => cancelApproveWhenClean(repo, pr.number)
                             }}
                         />
                     </div>

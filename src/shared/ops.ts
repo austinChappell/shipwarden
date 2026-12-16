@@ -877,6 +877,19 @@ export const OPS: readonly OpSpec[] = [
         params: [PR_NUMBER, PR_REPO, WORKTREE]
     },
     {
+        name: 'review.approve',
+        title: 'Approve after a clean agent review',
+        description:
+            'Approves a pull request when its running agent review finishes without comments. Start the review first with review.run. The summary and the pending comments of the user go out with the approval. The summary of the agent does not. ShipWarden does not approve when the review has a comment, when a part of the review fails, or when the pull request gets a new commit. Get the result with review.get.',
+        kind: 'write',
+        params: [
+            PR_NUMBER,
+            { name: 'cancel', type: 'boolean', description: 'True stops an approval that waits for the agent review. The review continues.' },
+            PR_REPO,
+            WORKTREE
+        ]
+    },
+    {
         name: 'review.reviewers',
         title: 'List the reviewers',
         description:

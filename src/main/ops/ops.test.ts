@@ -234,6 +234,9 @@ function setup(options: SetupOptions = {}) {
                 return { message: '', agentReview: next ?? { status: 'none', comments: [] } };
             }
             if (request.action === 'review.run') return { message: 'Started.', agentReview: { status: 'running', comments: [] } };
+            if (request.action === 'review.approve') {
+                return { message: '', agentReview: { status: 'running', comments: [], ...(request.cancel ? {} : { autoApprove: { status: 'waiting' } }) } };
+            }
             if (request.action === 'group.review.state') {
                 const next = groupRuns.length > 1 ? groupRuns.shift() : groupRuns[0];
                 return { message: '', groupRun: next ?? { status: 'idle' } };
@@ -1044,6 +1047,28 @@ describe('agent review operations', () => {
         expect(result.agentReview).toEqual(done);
         expect(result.message).toContain('by Claude Code (2 reviewers and 1 check round): 1 comment.');
         expect(result.message).toContain('src/login.ts line 3  (Security)');
+    });
+
+    it('sets the approval for the end of a running review', async () => {
+        const { run, approvals, pages, prCalls } = setup({ agentReviews: [{ status: 'running', comments: [] }] });
+        const result = await run('review.approve');
+        expect(approvals.at(-1)?.summary).toContain('Approve #7 "Add login"');
+        expect(pages.at(-1)).toEqual({ action: 'review.approve', repo: { owner: 'o', name: 'app' }, number: 7, headRefOid: 'abc' });
+        expect(result.agentReview).toMatchObject({ autoApprove: { status: 'waiting' } });
+        expect(prCalls.filter(call => call.startsWith('review'))).toEqual([]);
+    });
+
+    it('refuses an approval without a running review, and a cancel without an approval', async () => {
+        const { run, approvals } = setup({ agentReviews: [{ status: 'done', comments: [] }] });
+        await expect(run('review.approve')).rejects.toThrow(/review\.run.*pr\.review/);
+        await expect(run('review.approve', { cancel: true })).rejects.toThrow('No approval of #7 waits');
+        expect(approvals).toHaveLength(0);
+    });
+
+    it('stops an approval that waits for a review', async () => {
+        const { run, pages } = setup({ agentReviews: [{ status: 'running', comments: [], autoApprove: { status: 'waiting' } }] });
+        await run('review.approve', { cancel: true });
+        expect(pages.at(-1)).toMatchObject({ action: 'review.approve', cancel: true });
     });
 
     it('returns the review of the pull request of the worktree', async () => {

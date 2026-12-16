@@ -43,7 +43,7 @@ one command.
 | Factories | `factory list`, `factory get <factory>`, `factory create <name> --repo <repo>`, `factory update <factory>`, `factory remove <factory>`, `factory map [factory]` |
 | Blueprints | `blueprint list`, `blueprint get <blueprint>`, `blueprint apply [blueprint] [--json <json>] [--factory <factory>]`, `blueprint export [name] [--factory <factory>]` |
 | Pull requests | `pr list`, `pr get [number]`, `pr checks [number]`, `pr stack [number]`, `pr review [number] --event <approve\|request-changes\|comment>`, `pr merge [number]`, `pr update [number]`, `pr reply [number] --comment <id> --body <text>` |
-| Agent reviews | `review run [number] [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `review get [number]`, `review reviewers [--repo <repo>]` |
+| Agent reviews | `review run [number] [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `review approve [number] [--cancel]`, `review get [number]`, `review reviewers [--repo <repo>]` |
 | Tasks | `task connections`, `task list`, `task get`, `task progress`, `task pr list`, `task pr link [pr]`, `task pr unlink <pr>`, `task create <title>`, `task update`, `task status <status>`, `task comment <body>` |
 | Other | `skill [install [--dir <folder>]]` |
 
@@ -79,6 +79,9 @@ shipwarden group review send "Login plan" --comments c1 --comments c3
 # Run an agent review of pull request 42 with two specialist reviewers and one check round. Wait for the result.
 shipwarden review reviewers
 shipwarden review run 42 --reviewers security --reviewers architecture --rounds 1 --wait
+
+# Approve pull request 42 when its running agent review finishes without comments.
+shipwarden review approve 42
 
 # Turn an automation off.
 shipwarden automation status nightly-review off
@@ -116,6 +119,8 @@ Values:
   repository, else Settings › Code review. Without `--strictness`, each reviewer uses its own default strictness, else
   the default of the repository. `review reviewers` shows the agent, the model, and the strictness of each reviewer.
   `group review run` does the same for all pull requests of a PR group.
+- `review approve` needs a running agent review. ShipWarden approves the pull request when the review finishes without
+  comments. Else, it does not approve, and `review get` gives the reason. `--cancel` stops an approval that waits.
 - A `task` command without `--task` uses the task of the worktree.
 - A flag name is the kebab-case form of the value, for example `--draft-pull-requests`. A switch is true with the flag,
   and false with `--no-<flag>` or `--<flag>=false`.

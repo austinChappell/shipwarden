@@ -12,6 +12,7 @@ import { automationListQuery } from '../automations/automation-queries';
 import { answerAgentDialog, readAgentDialog } from '../terminal/agent-dialog-answer';
 import { automationEngine } from '../automations/engine';
 import { branchSummariesQuery } from '../github/use-branch-status';
+import { approveWhenClean, cancelApproveWhenClean } from '../github/auto-approve';
 import { agentReviewSnapshot, pullRequestQuery, reviewStore } from '../github/review-store';
 import {
     clearGroupReview,
@@ -151,14 +152,24 @@ export async function runCliRequest(
             return runGroupRequest(request);
         case 'review.run':
         case 'review.get':
+        case 'review.approve':
             return runReviewRequest(request);
     }
 }
 
-/** Starts or reads the agent review of a pull request with the same functions as the review button. */
+/** Starts or reads the agent review of a pull request, or sets the approval that waits for it, with the same functions as the review button. */
 async function runReviewRequest(request: Extract<CliPageRequest, { action: `review.${string}` }>): Promise<CliPageResult> {
     const { repo, number } = request;
     if (request.action === 'review.get') {
+        return { message: '', agentReview: agentReviewSnapshot(reviewStore.get(repo, number)) };
+    }
+    if (request.action === 'review.approve') {
+        if (request.cancel) cancelApproveWhenClean(repo, number);
+        else {
+            const pr = await queryClient.ensureQueryData(pullRequestQuery(repo, number));
+            // The page can have an old copy of the pull request. The caller saw the commit `headRefOid`.
+            approveWhenClean(repo, { ...pr, headRefOid: request.headRefOid });
+        }
         return { message: '', agentReview: agentReviewSnapshot(reviewStore.get(repo, number)) };
     }
     if (reviewStore.get(repo, number).agentReview?.status === 'running') {

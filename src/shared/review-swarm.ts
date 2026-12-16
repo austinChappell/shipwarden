@@ -337,7 +337,8 @@ export function joinReviews(reviews: readonly { name: string; review: ParsedRevi
             .map(item => `**${item.name}:** ${item.review.summary.trim()}`)
             .join('\n\n'),
         comments: reviews.flatMap(item => item.review.comments),
-        unplaced: reviews.flatMap(item => item.review.unplaced)
+        unplaced: reviews.flatMap(item => item.review.unplaced),
+        ...(reviews.some(item => item.review.unreadable) ? { unreadable: true as const } : {})
     };
 }
 
@@ -443,7 +444,7 @@ export function runReviewSwarm(input: ReviewPromptInput, plan: SwarmPlan, ask: S
         reviewPrompt: reviewer => reviewPrompt(reviewer ? { ...input, reviewer, strictness: reviewer.strictness ?? input.strictness } : input),
         checkPrompt: (review, round) => checkPrompt({ ...input, reviewerLevels }, review, round),
         read: (data, reviewer) => readReview(data, input.files, reviewer),
-        fallback: answer => ({ summary: answer.trim(), comments: [], unplaced: [] }),
+        fallback: answer => ({ summary: answer.trim(), comments: [], unplaced: [], unreadable: true }),
         join: joinReviews
     };
     return runSwarm(shape, plan, ask, onProgress);

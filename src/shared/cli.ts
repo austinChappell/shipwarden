@@ -186,6 +186,8 @@ export type CliPageRequest =
     | { action: 'review.run'; repo: RepoRef; number: number; strictness?: ReviewStrictness; reviewers?: string[]; rounds?: number }
     /** Reads the agent review of a pull request. */
     | { action: 'review.get'; repo: RepoRef; number: number }
+    /** Approves a pull request when its running agent review has no comments. `cancel` stops that. `headRefOid` is the commit that the caller saw. */
+    | { action: 'review.approve'; repo: RepoRef; number: number; headRefOid: string; cancel?: boolean }
     /** Starts an agent review of a PR group. A missing value uses the settings. The main process checked the reviewers. */
     | { action: 'group.review.run'; groupId: string; strictness?: ReviewStrictness; reviewers?: string[]; rounds?: number }
     /** Reads the state of the review of a PR group that runs in the page. */
@@ -210,6 +212,8 @@ export interface AgentReviewSnapshot {
     summary?: string;
     /** The pending comments of the review. `accepted` is true when the user accepted the comment. */
     comments: { path: string; line: number; side: DiffSide; reviewer?: string; body: string; accepted: boolean }[];
+    /** The approval that waits for the review (`review.approve`), or its result. "held": ShipWarden did not approve, for `reason`. */
+    autoApprove?: { status: 'waiting' | 'sending' | 'approved' } | { status: 'held'; reason: string };
 }
 
 /** The answer of the page. */
