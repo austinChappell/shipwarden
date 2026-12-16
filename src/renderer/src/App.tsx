@@ -1458,6 +1458,11 @@ export function App() {
                                         repoLabel={repoLabel}
                                         repoColor={repo => appSettings.repos[repo]?.color}
                                         onOpen={openAgent}
+                                        onOpenReview={review => {
+                                            const [pr] = review.pullRequests;
+                                            if (review.groupId) openPrGroup(review.groupId);
+                                            else if (pr) openPullRequest(pr.repo, pr.number, 'overview');
+                                        }}
                                         selectedPath={selectedPath}
                                         onPin={(session, place) => void pinAgentSession(session, place)}
                                         onUnpin={unpinAgentSession}

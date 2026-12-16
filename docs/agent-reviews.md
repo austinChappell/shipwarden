@@ -5,6 +5,16 @@ accept, edit, or remove each comment, and then you submit the review as yourself
 
 Start a review with **Run agent review** on the Overview tab of a pull request, or in the actions menu of the page.
 
+## See the running reviews
+
+A review continues when you leave the page of the pull request. These places show it while it runs:
+
+- **Agents**: the "PR reviews" list shows each running review with its progress and its time. Select a row to open the
+  pull request or the PR group.
+- **Sidebar**: the worktree of the pull request shows an amber review icon. It also shows "Reviewing PR" when its own
+  agent has no state to show. A collapsed repository shows the icon too, and the **Review** item shows an amber dot.
+- **Right panel**: the pull request tab of the worktree shows an amber dot. Its tooltip gives the progress.
+
 ## Strictness
 
 The strictness sets how many comments the agents write:

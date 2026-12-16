@@ -308,6 +308,13 @@ button {
     color: var(--muted);
 }
 
+.review-mark {
+    flex-shrink: 0;
+    display: inline-flex;
+    color: var(--pending);
+    animation: pulse 1.4s ease-in-out infinite;
+}
+
 .status-dot.blocked-ci {
     background: var(--purple);
 }
@@ -11434,6 +11441,11 @@ button.wg-job:hover {
 
 .panel-badge.pull {
     background: var(--info);
+}
+
+.panel-badge.reviewing {
+    background: var(--pending);
+    animation: pulse 1.4s ease-in-out infinite;
 }
 
 .confirm-input {

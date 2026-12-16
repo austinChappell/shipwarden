@@ -302,6 +302,10 @@ The main process connects to the helper socket when the helper runs (see "Backgr
   shows the state, the time since the last output, a name (the linked task, else the last prompt, else the branch),
   the activity, the pull request with its CI state, and the repository and branch. A click or Enter switches to the
   agent's project if necessary and opens its tab. The arrow keys, Home and End move between the rows.
+- The Agents view also lists the running agent reviews ("PR reviews"), of single pull requests and of PR groups. These
+  agents have no terminal, so they are not in the list of agents. `useRunningReviews`
+  (`src/renderer/src/github/running-reviews.ts`) joins the two review stores. The sidebar and the PR tab of the right
+  panel use the same list, and find the review of a worktree by the web address of its pull request.
 - `src/shared/agent-overview.ts` gives the state of a row (`overviewState`). The inputs are the hook state, the CI state
   of the branch's open pull request and the time of the last terminal output:
   - The hook states "waiting", "working" and "starting" stay as they are.

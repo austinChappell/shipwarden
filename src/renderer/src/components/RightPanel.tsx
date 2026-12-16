@@ -11,6 +11,8 @@ import { PipelinesPanel } from './PipelinesPanel';
 import { changeCount, type ChangeSide, type FileChange } from '@shared/git';
 import { useGitChanges } from '../git/git-store';
 import { PullRequestPanel } from './PullRequestPanel';
+import { reviewOfUrl, runningReviewTitle } from '@shared/running-reviews';
+import { useRunningReviews } from '../github/running-reviews';
 import { CheckpointsPanel } from '../checkpoints/CheckpointsPanel';
 import { ScreenshotsPanel } from '../screenshots/ScreenshotsPanel';
 import type { ScreenshotSettings } from '@shared/screenshots';
@@ -97,6 +99,7 @@ export function RightPanel(props: Props) {
     const tab = noGit && !NO_GIT_TABS.includes(props.tab) ? 'files' : props.tab;
     const status = props.github.status;
     const pr = status?.pullRequest;
+    const review = reviewOfUrl(useRunningReviews(), pr?.url);
     const openInReview = props.onOpenInReview;
     const unresolved = pr?.threads.filter(thread => !thread.isResolved).length ?? 0;
     // The changes load while the panel shows, also on other tabs, for the count on the Changes tab.
@@ -145,12 +148,14 @@ export function RightPanel(props: Props) {
                         'pr',
                         [
                             pr ? `Pull request #${pr.number}` : 'Pull request',
+                            review ? runningReviewTitle(review) : '',
                             unresolved ? `${unresolved} unresolved ${unresolved === 1 ? 'thread' : 'threads'}` : ''
                         ]
                             .filter(Boolean)
                             .join(' · '),
                         <GitPullRequest size={17} strokeWidth={1.5} />,
-                        unresolved > 0 ? <span className="panel-badge" aria-hidden="true" /> : undefined
+                        // A running agent review (amber) comes before the unresolved threads (accent). The tooltip has both.
+                        review || unresolved > 0 ? <span className={`panel-badge${review ? ' reviewing' : ''}`} aria-hidden="true" /> : undefined
                     )}
                 {!noGit && tabButton('checks', 'Checks', <CircleCheck size={17} strokeWidth={1.5} />)}
                 {!noGit && tabButton('pipelines', 'Pipelines of this repository', <Workflow size={17} strokeWidth={1.5} />)}
