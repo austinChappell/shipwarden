@@ -558,7 +558,7 @@ export function App() {
             showSessionTab(worktreePath, sessionId);
         })().catch(err => setError(errorText(err)));
     };
-    const notifyAgent = useNotifications({
+    const { notifyAgent, notifyScript } = useNotifications({
         appSettings,
         summaries: project.summaries,
         worktreesByRepo,
@@ -611,7 +611,8 @@ export function App() {
         startTaskQuietly: worktreeActions.startTaskQuietly,
         startInNewWorktree: worktreeActions.startInNewWorktree,
         beginTaskWork: worktreeActions.beginTaskWork,
-        stopAgent: tabs.closeSession
+        stopAgent: tabs.closeSession,
+        saveScript: worktreeActions.saveScript
     });
     const automationsCount = useAutomationRuns().state.runs.filter(run => run.status === 'pending').length;
 
@@ -771,6 +772,8 @@ export function App() {
     sessionExitedRef.current = tabs.sessionExited;
     const notifyAgentRef = useRef(notifyAgent);
     notifyAgentRef.current = notifyAgent;
+    const notifyScriptRef = useRef(notifyScript);
+    notifyScriptRef.current = notifyScript;
     // biome-ignore lint/correctness/useExhaustiveDependencies: The start-up effect runs one time. project.setProjects only sets state, so an old copy is correct.
     useEffect(() => {
         (async () => {
@@ -799,6 +802,8 @@ export function App() {
                 setStartupDone(true);
             }
         })();
+        // This event comes before the exit, so the session of a script that ended its shell is still in the list.
+        const offCommandEnd = api.terminals.onCommandEnd((id, exitCode) => notifyScriptRef.current(id, exitCode));
         const offExit = api.terminals.onExit(id => sessionExitedRef.current(id));
         // The agent state goes to its own store, not to `sessions`: an agent reports it at each tool call, and a
         // render of the full app for each report makes the typing in a terminal slow.
@@ -820,6 +825,7 @@ export function App() {
         return () => {
             offOpenSettings();
             offHelp();
+            offCommandEnd();
             offExit();
             offAgentState();
             offAgentProgram();

@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { agentNotice, answerNotice, ciNotice, dashboardNotice } from './notices';
+import { agentNotice, answerNotice, ciNotice, dashboardNotice, scriptNotice } from './notices';
+
+describe('scriptNotice', () => {
+    const session = { id: 's1', title: 'Test', worktreePath: '/w' };
+
+    it('tells the result, the branch, and the exit code of a failure', () => {
+        expect(scriptNotice(session, 'feature', 0)).toEqual({
+            event: 'scriptDone',
+            title: 'Test finished',
+            body: 'feature',
+            target: { view: 'worktree', worktreePath: '/w', sessionId: 's1' }
+        });
+        expect(scriptNotice(session, 'feature', 2)).toMatchObject({ title: 'Test failed', body: 'Exit code 2 · feature' });
+    });
+});
 
 describe('agentNotice', () => {
     const session = { id: 's1', title: 'Claude Code', worktreePath: '/w' };

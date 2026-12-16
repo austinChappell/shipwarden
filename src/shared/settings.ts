@@ -85,6 +85,13 @@ export interface RepoScript {
     name: string;
     /** A shell command or a script with more lines. It runs in the login shell of the user. */
     command: string;
+    /** False: no notification when the script ends. Without it, a notification shows. */
+    notify?: boolean;
+}
+
+/** Adds a script to the list, or replaces the script with the same ID. The order stays. */
+export function withScript(scripts: readonly RepoScript[], script: RepoScript): RepoScript[] {
+    return scripts.some(item => item.id === script.id) ? scripts.map(item => (item.id === script.id ? script : item)) : [...scripts, script];
 }
 
 /** Keeps the scripts with an ID, a name and a command. The order stays. */
@@ -96,7 +103,7 @@ export function normalizeScripts(value: unknown): RepoScript[] {
         const name = typeof raw.name === 'string' ? raw.name.trim() : '';
         const command = typeof raw.command === 'string' ? raw.command.replace(/\s+$/, '') : '';
         if (typeof raw.id !== 'string' || !raw.id || !name || !command.trim() || scripts.some(script => script.id === raw.id)) continue;
-        scripts.push({ id: raw.id, name, command });
+        scripts.push({ id: raw.id, name, command, ...(raw.notify === false ? { notify: false } : {}) });
     }
     return scripts;
 }

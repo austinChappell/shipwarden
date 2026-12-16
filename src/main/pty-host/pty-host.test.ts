@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -43,12 +43,14 @@ describe('PTY host', () => {
         const olderSocketPath = join(folder, 'pty-host-v1.sock');
         const output: Record<string, string> = {};
         const exits: string[] = [];
+        const ends: { id: string; exitCode: number }[] = [];
         const events: TerminalEvents = {
             data: (id, data) => {
                 output[id] = (output[id] ?? '') + data;
             },
             exit: id => exits.push(id),
-            agentState: () => undefined
+            agentState: () => undefined,
+            commandEnd: (id, exitCode) => ends.push({ id, exitCode })
         };
         const spawned: string[] = [];
         const spawnHost = (path: string, id: string) => {
@@ -79,7 +81,7 @@ describe('PTY host', () => {
             clients.push(client);
             return client;
         };
-        return { olderSocketPath, output, exits, spawned, spawnHost, makeClient, idle };
+        return { olderSocketPath, output, exits, ends, spawned, spawnHost, makeClient, idle };
     }
 
     it('keeps a session when the app disconnects, and a new app gets its output', async () => {
@@ -102,6 +104,48 @@ describe('PTY host', () => {
 
         await second.kill(session.id);
         expect(await second.list()).toEqual([]);
+    });
+
+    describe.each(['/bin/sh', '/bin/bash', '/bin/zsh'].filter(shell => existsSync(shell)))('the end of a command in %s', shell => {
+        const env = { ...SHELL_ENV, SHELL: shell };
+        const base = { cwd: tmpdir(), title: 'Test', cols: 80, rows: 24, reportsCommandEnd: true };
+
+        it('reports the exit code, and the shell continues', async () => {
+            const { ends, exits, makeClient } = setup('build-1');
+            const client = makeClient();
+            // The comment is the last line, so the code after the command must start on a new line.
+            const session = await client.create({ ...base, command: '(exit 3)\n# The end.' }, env);
+            await until(() => ends.length > 0);
+            expect(ends).toEqual([{ id: session.id, exitCode: 3 }]);
+            expect(exits).toEqual([]);
+        });
+
+        it('reports a script that ends its shell', async () => {
+            const { ends, exits, makeClient } = setup('build-1');
+            const session = await makeClient().create({ ...base, command: 'set -e\nfalse\necho no' }, env);
+            await until(() => exits.length > 0);
+            expect(ends).toEqual([{ id: session.id, exitCode: 1 }]);
+        });
+
+        it('reports nothing when the user stops a server with Ctrl+C', async () => {
+            const { ends, exits, output, makeClient } = setup('build-1');
+            const client = makeClient();
+            // As many dev servers do, this one handles the signal and exits with 0.
+            const server = `sh -c 'trap "echo bye; exit 0" INT; echo ready; while :; do sleep 0.1; done'`;
+            const session = await client.create({ ...base, command: server }, env);
+            await until(() => (output[session.id] ?? '').includes('ready'));
+            client.write(session.id, '\x03');
+            await until(() => /bye[\s\S]*7717/.test(output[session.id] ?? '') || exits.length > 0);
+            expect(ends).toEqual([]);
+        });
+    });
+
+    it('reports no end for a command without the option', async () => {
+        const { ends, output, makeClient } = setup('build-1');
+        const session = await makeClient().create({ cwd: tmpdir(), title: 'x', cols: 80, rows: 24, command: 'echo yard-hello' }, SHELL_ENV);
+        await until(() => (output[session.id] ?? '').includes('yard-hello'));
+        expect(output[session.id]).not.toContain('7717');
+        expect(ends).toEqual([]);
     });
 
     it('calls the cleanup of the start after the host listens', async () => {

@@ -1002,6 +1002,8 @@ export interface ShipWardenApi {
          */
         onData(listener: (id: string, data: string, seq: number) => void): () => void;
         onExit(listener: (id: string, exitCode: number) => void): () => void;
+        /** Calls the listener when the command of a session with `reportsCommandEnd` ends. Its shell can continue. */
+        onCommandEnd(listener: (id: string, exitCode: number) => void): () => void;
         onAgentState(listener: (id: string, update: AgentUpdate) => void): () => void;
         /** Calls the listener when an agent starts or stops in a shell tab. The program is null when the agent stopped. */
         onAgentProgram(listener: (id: string, program: AgentProgram | null) => void): () => void;
@@ -1296,6 +1298,7 @@ export const IpcChannels = {
     terminalsData: 'terminals:data',
     terminalsExit: 'terminals:exit',
     terminalsAgentState: 'terminals:agentState',
+    terminalsCommandEnd: 'terminals:commandEnd',
     terminalsAgentProgram: 'terminals:agentProgram',
     appFocus: 'app:focus',
     appInfo: 'app:info',

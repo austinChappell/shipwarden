@@ -10,6 +10,7 @@ import { findOp } from './ops';
 import type { PlanEdit } from './plan-edits';
 import type { Plan } from './plans';
 import type { RemoteTaskChoice } from './remote';
+import type { RepoScript } from './settings';
 
 /**
  * The version of the protocol between the CLI and the app.
@@ -141,6 +142,8 @@ export type CliPageRequest =
            */
           task?: { connectionId: string; pluginId: string; id: string; status?: string | null };
       }
+    /** Adds a script to a repository, or changes the script with the same ID. */
+    | { action: 'script.save'; repoPath: string; script: RepoScript }
     | { action: 'worktree.remove'; repoPath: string; worktreePath: string; deleteBranch: boolean }
     | { action: 'agent.start'; repoPath: string; worktreePath: string; agentId?: string; prompt?: string }
     | { action: 'agent.send'; repoPath: string; worktreePath: string; prompt: string; sessionId?: string }

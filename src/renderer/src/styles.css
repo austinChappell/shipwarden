@@ -9416,6 +9416,10 @@ button:focus-visible,
     margin-top: 8px;
 }
 
+.script-notify {
+    margin-top: 12px;
+}
+
 .copy-preview {
     display: flex;
     flex-wrap: wrap;

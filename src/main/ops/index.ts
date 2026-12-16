@@ -6,6 +6,7 @@ import type { OpHandler } from './ops-runner';
 import { PLAN_OPS } from './plan-ops';
 import { PR_OPS } from './pr-ops';
 import { REVIEW_OPS } from './review-ops';
+import { SCRIPT_OPS } from './script-ops';
 import { TASK_OPS } from './task-ops';
 
 /** The handlers of all operations, by the operation name. Each spec in `src/shared/ops.ts` has one. */
@@ -17,6 +18,7 @@ export const OP_HANDLERS: Readonly<Record<string, OpHandler>> = {
     ...FACTORY_OPS,
     ...PR_OPS,
     ...REVIEW_OPS,
+    ...SCRIPT_OPS,
     ...TASK_OPS
 };
 

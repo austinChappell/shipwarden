@@ -103,6 +103,18 @@ const PROJECT: OpParam = {
     description: 'The project: its ID or its name. Without it, the project of the current repository.'
 };
 
+const SCRIPT_REPO: OpParam = {
+    name: 'repo',
+    type: 'string',
+    description: 'The repository: its folder or its folder name. Without it, the current repository.'
+};
+const SCRIPT_NOTIFY: OpParam = {
+    name: 'notify',
+    type: 'boolean',
+    description:
+        'True shows a macOS notification when the script ends. False shows no notification. The default is true. A script that the user stops never shows a notification.'
+};
+
 const STEP_FIELDS: readonly OpParam[] = [
     { name: 'title', type: 'string', description: 'The title of the step.' },
     { name: 'description', type: 'string', description: 'The work of the step, in Markdown. The agent of the step gets it in its prompt.' },
@@ -189,6 +201,38 @@ export const OPS: readonly OpSpec[] = [
         params: [
             { ...WORKTREE, required: true, positional: true, description: 'The worktree to remove: its path, its branch, or its name.' },
             { name: 'deleteBranch', type: 'boolean', description: 'True also deletes the branch.' }
+        ]
+    },
+    {
+        name: 'script.list',
+        title: 'List the scripts',
+        description: 'Lists the saved scripts of a repository with their IDs, their commands, and their notification setting.',
+        kind: 'read',
+        params: [SCRIPT_REPO]
+    },
+    {
+        name: 'script.add',
+        title: 'Add a script',
+        description: 'Adds a saved script to a repository. The user runs the script from the ▷ menu of a worktree.',
+        kind: 'write',
+        params: [
+            { name: 'name', type: 'string', required: true, positional: true, description: 'The name of the script.' },
+            { name: 'command', type: 'string', required: true, description: 'The shell command. It can have more than one line.' },
+            SCRIPT_NOTIFY,
+            SCRIPT_REPO
+        ]
+    },
+    {
+        name: 'script.update',
+        title: 'Change a script',
+        description: 'Changes a saved script of a repository. A value that you do not give stays the same.',
+        kind: 'write',
+        params: [
+            { name: 'script', type: 'string', required: true, positional: true, description: 'The script: its ID or its name.' },
+            { name: 'name', type: 'string', description: 'The new name of the script.' },
+            { name: 'command', type: 'string', description: 'The new shell command. It can have more than one line.' },
+            { ...SCRIPT_NOTIFY, description: 'True shows a macOS notification when the script ends. False shows no notification.' },
+            SCRIPT_REPO
         ]
     },
     {

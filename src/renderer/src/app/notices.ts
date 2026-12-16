@@ -30,6 +30,16 @@ export function agentNotice(
     };
 }
 
+/** Returns the notification for a saved script that ended. `branch` is the branch of its worktree. */
+export function scriptNotice(session: Pick<TerminalSession, 'id' | 'title' | 'worktreePath'>, branch: string | undefined, exitCode: number): Notice {
+    return {
+        event: 'scriptDone',
+        title: exitCode === 0 ? `${session.title} finished` : `${session.title} failed`,
+        body: [exitCode === 0 ? '' : `Exit code ${exitCode}`, branch ?? ''].filter(Boolean).join(' · '),
+        target: session.worktreePath ? { view: 'worktree', worktreePath: session.worktreePath, sessionId: session.id } : undefined
+    };
+}
+
 /** Returns the notification for an agent that answered a chat or a question about lines of code, or that failed. */
 export function answerNotice({ id, agent, answer, error, path, place }: AgentAnswerNews): Notice {
     const file = path?.split('/').pop();

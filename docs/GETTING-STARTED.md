@@ -259,6 +259,10 @@ Use **Settings › Notifications** to select when ShipWarden tells you about an 
 When you chat with an agent about a line in a diff, you can open a different page. A notification tells you when the
 agent answers. Click it to go back to the line.
 
+A script from the ▷ menu also sends a notification when it ends or fails. You get none when you stop the script
+yourself, for example a dev server with ⌃C. To turn it off for one script, edit the script and clear **Notify me when
+the script finishes**.
+
 If no notification shows,
 allow notifications for ShipWarden in **System Settings › Notifications**.
 

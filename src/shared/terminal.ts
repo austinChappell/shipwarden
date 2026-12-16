@@ -140,6 +140,8 @@ export interface CreateTerminalOptions {
      * The main process sets it. Other agents get no state, so they do not show "Starting" for ever.
      */
     reportsAgentState?: boolean;
+    /** True to report the end of `command` with `onCommandEnd`. A command that the user stops does not report it. */
+    reportsCommandEnd?: boolean;
 }
 
 /** The recent output of a session. */

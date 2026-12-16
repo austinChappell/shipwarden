@@ -366,7 +366,7 @@ export const NOTICE_TIPS: readonly Tip[] = [
     {
         id: 'scripts',
         title: 'Run the scripts of a repository',
-        body: 'The ▷ button in the tab strip lists the scripts of the repository. Click "Add script…" to add your own commands.'
+        body: 'The ▷ button in the tab strip lists the scripts of the repository. Click "Add script…" to add your own commands. A notification tells you when a script ends.'
     },
     {
         id: 'repoSettings',

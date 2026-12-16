@@ -231,10 +231,11 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
     /**
      * Starts a command in a new terminal tab of a worktree, and shows the tab.
      * On a failure, the error banner shows `failure` and the error text.
+     * With `reportsCommandEnd`, a notification shows when the command ends.
      */
-    const startCommand = async (worktreePath: string, title: string, command: string, failure: string) => {
+    const startCommand = async (worktreePath: string, title: string, command: string, failure: string, reportsCommandEnd = false) => {
         try {
-            const session = await api.terminals.create({ cwd: worktreePath, worktreePath, title, command, cols: 120, rows: 32 });
+            const session = await api.terminals.create({ cwd: worktreePath, worktreePath, title, command, reportsCommandEnd, cols: 120, rows: 32 });
             showSession(session);
             return session;
         } catch (err) {
@@ -481,7 +482,7 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
             branch: worktree.branch,
             repoName: repoFolderName(repoPath)
         });
-        await startCommand(worktree.path, script.name, command, `The script "${script.name}" did not start`);
+        await startCommand(worktree.path, script.name, command, `The script "${script.name}" did not start`, script.notify !== false);
     };
 
     return { showSession, startTerminal, sendToAgent, promptAgent, sendLogToAgent, sendChecksToAgent, prepareWorktree, runScript };

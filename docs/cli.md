@@ -35,6 +35,7 @@ one command.
 |---|---|
 | App | `status`, `project list` |
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>` |
+| Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
 | Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan update <plan>`, `plan remove <plan>`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
 | Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step continue`, `plan step done`, `plan step skip` |
@@ -56,6 +57,9 @@ cat step.md | shipwarden plan step add "Login plan" --title "Add the API" --repo
 # Create a plan from a JSON file, approve it, and run it.
 shipwarden plan create --input @plan.json
 shipwarden plan approve "Login plan" && shipwarden plan run "Login plan"
+
+# Add a script to the ▷ menu. It shows a notification when it ends.
+shipwarden script add Test --command "npm test"
 
 # Approve and merge a pull request.
 shipwarden pr review 42 --repo acme/api --event approve
