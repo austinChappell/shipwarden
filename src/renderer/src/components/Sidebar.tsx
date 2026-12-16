@@ -21,6 +21,7 @@ import {
     ListOrdered,
     NotebookPen,
     Plug,
+    ScanSearch,
     Workflow,
     ListTodo,
     Bot,
@@ -34,6 +35,7 @@ import {
 import { AGENT_STATE_LABELS, worktreeAgentState, type AgentState } from '@shared/agents';
 import type { BranchSummary } from '@shared/github';
 import type { ProjectsState } from '@shared/projects';
+import { reviewOfUrl, runningReviewText, runningReviewTitle, type RunningReview } from '@shared/running-reviews';
 import type { RepoColor } from '@shared/settings';
 import { RepoIcon, repoColorStyle } from './RepoIcon';
 import type { TaskLink } from '@shared/tasks';
@@ -47,6 +49,7 @@ import { confirmDialog } from './ConfirmDialog';
 import { NewWorktreeDialog, type NewWorktreeRequest } from './NewWorktreeDialog';
 import { moveMenuFocus, useMenuClose } from './use-menu';
 import { worktreeLabel } from '@shared/worktrees';
+import { useRunningReviews } from '../github/running-reviews';
 import { useAgentSessions } from '../terminal/agent-state-store';
 import { useWorktreePorts } from '../worktree-ports-query';
 import type { PortOwner } from '@shared/processes';
@@ -428,10 +431,27 @@ interface RepoGroupProps {
     reorderHint?: string;
     /** The listening ports of each worktree, by worktree path. */
     ports: Record<string, PortOwner[]>;
+    /** The agent reviews of pull requests that run now. */
+    reviews: readonly RunningReview[];
 }
 
 /** One repository: a header that collapses, and its worktrees. */
-function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, total, dragProps, dropClass, moveByKey, reorderHint, ports }: RepoGroupProps) {
+function RepoGroup({
+    repo,
+    collapsed,
+    onToggle,
+    parent,
+    worktrees,
+    hidden,
+    now,
+    total,
+    dragProps,
+    dropClass,
+    moveByKey,
+    reorderHint,
+    ports,
+    reviews
+}: RepoGroupProps) {
     const { sessions, selectedPath } = parent;
     const summaries = parent.summaries[repo] ?? {};
     const [creating, setCreating] = useState(false);
@@ -462,6 +482,10 @@ function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, 
     const runningInRepo = collapsed && sessions.some(session => runsAgent(session) && shown.some(worktree => worktree.path === session.worktreePath));
     const repoPorts = collapsed ? [...new Set(shown.flatMap(worktree => (ports[worktree.path] ?? []).map(item => item.port)))].sort((a, b) => a - b) : [];
 
+    /** The running agent review of the pull request of a worktree. */
+    const reviewOf = (worktree: Worktree) => reviewOfUrl(reviews, worktree.branch ? summaries[worktree.branch]?.url : undefined);
+    const repoReviews = collapsed ? shown.filter(reviewOf).length : 0;
+
     const renderRow = (worktree: Worktree) => {
         const running = sessions.some(session => session.worktreePath === worktree.path && runsAgent(session));
         const link = parent.links[worktree.path];
@@ -469,6 +493,8 @@ function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, 
         const dotClass = agentState ?? (running ? 'running' : '');
         const dotTitle = agentState ? AGENT_STATE_LABELS[agentState] : running ? 'Agent is running' : 'No agent';
         const pr = worktree.branch ? summaries[worktree.branch] : undefined;
+        const review = reviewOf(worktree);
+        const showAgentState = !!agentState && agentState !== 'idle' && agentState !== 'exited';
         const name = worktreeLabel(worktree, parent.worktreeNames);
         const named = !!parent.worktreeNames?.[worktree.path];
         const hiddenEntry = parent.hiddenWorktrees?.[worktree.path];
@@ -483,7 +509,7 @@ function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, 
                 tabIndex={0}
                 role="button"
                 data-sidebar-item
-                aria-label={name}
+                aria-label={review ? `${name}. ${runningReviewTitle(review)}` : name}
                 onClick={() => parent.onSelect(worktree)}
                 onKeyDown={itemKeys(() => parent.onSelect(worktree))}
                 onContextMenu={event => {
@@ -507,8 +533,12 @@ function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, 
                         {name}
                     </div>
                     <div className="worktree-detail">
-                        {agentState && agentState !== 'idle' && agentState !== 'exited' && (
-                            <span className={`agent-state ${agentState}`}>{AGENT_STATE_LABELS[agentState]}</span>
+                        {showAgentState && <span className={`agent-state ${agentState}`}>{AGENT_STATE_LABELS[agentState]}</span>}
+                        {/* The row has space for one state. The state of the agent wins, and the mark at the pull request stays. */}
+                        {review && !showAgentState && (
+                            <span className="agent-state working" title={runningReviewText(review)}>
+                                Reviewing PR
+                            </span>
                         )}
                         {isHidden && hiddenEntry?.until && <span className="worktree-snooze">Snoozed {snoozeText(hiddenEntry.until, now)} · </span>}
                         {link ? (
@@ -534,6 +564,11 @@ function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, 
                         <SquareTerminal size={12} strokeWidth={1.8} aria-hidden />
                         {shells}
                         <span className="visually-hidden"> open {shells === 1 ? 'shell' : 'shells'}</span>
+                    </span>
+                )}
+                {review && (
+                    <span className="review-mark" title={runningReviewTitle(review)}>
+                        <ScanSearch size={13} strokeWidth={2} aria-hidden="true" />
                     </span>
                 )}
                 {pr && (
@@ -579,6 +614,11 @@ function RepoGroup({ repo, collapsed, onToggle, parent, worktrees, hidden, now, 
                         className={`status-dot ${repoState ?? 'running'}`}
                         title={repoState ? `An agent in this repository: ${AGENT_STATE_LABELS[repoState]}` : 'An agent is running in this repository'}
                     />
+                )}
+                {repoReviews > 0 && (
+                    <span className="review-mark" title={`Agent reviews running in this repository: ${repoReviews}`}>
+                        <ScanSearch size={13} strokeWidth={2} aria-hidden="true" />
+                    </span>
                 )}
                 {repoPorts.length > 0 && (
                     <Chip
@@ -732,6 +772,7 @@ export function Sidebar(outerProps: Props) {
         [repos, worktreesByRepo, worktreeSort, worktreeNames, hiddenWorktrees, now, links, repoLabel, search]
     );
     const ports = useWorktreePorts(repos.flatMap(repo => (worktreesByRepo[repo] ?? []).map(worktree => worktree.path)));
+    const reviews = useRunningReviews();
     /** The agents of all projects that still run, and the state that needs the user most. */
     const runningAgents = props.sessions.filter(session => runsAgent(session)).length;
     const agentsState = worktreeAgentState(props.sessions.filter(session => runsAgent(session)).map(session => session.agentState));
@@ -799,6 +840,7 @@ export function Sidebar(outerProps: Props) {
             <button data-sidebar-item data-tour="review" className={`nav-row${props.reviewActive ? ' selected' : ''}`} onClick={props.onOpenReview}>
                 <GitPullRequest size={15} strokeWidth={1.6} />
                 <span className="nav-row-label">Review</span>
+                {reviews.length > 0 && <span className="status-dot working" title={`Agent reviews running: ${reviews.length}`} />}
                 {props.reviewCount > 0 && <Count value={props.reviewCount} tone="accent" label={`${props.reviewCount} pull requests wait for your review`} />}
             </button>
             <button data-sidebar-item className={`nav-row${props.pipelinesActive ? ' selected' : ''}`} onClick={props.onOpenPipelines}>
@@ -886,6 +928,7 @@ export function Sidebar(outerProps: Props) {
                         moveByKey={event => reorder.moveByKey(event, repo)}
                         reorderHint={reorder.hint}
                         ports={ports}
+                        reviews={reviews}
                     />
                 ))}
                 {search && groups.length === 0 && <li className="repo-empty repo-no-match">No repositories or worktrees match “{query.trim()}”.</li>}

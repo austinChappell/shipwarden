@@ -63,8 +63,8 @@ export function AgentReviewDialog({ repos, title = 'Run agent review', defaultSt
                 <div className="modal-body">
                     <p className="panel-note">
                         Each reviewer looks at one area. The check rounds then check the review. With no reviewer selected, one agent does a general review.
-                        Each reviewer and each round is a separate agent, so a reviewer does not see the work of the other reviewers. Change the reviewers
-                        in Settings › Code review.
+                        Each reviewer and each round is a separate agent, so a reviewer does not see the work of the other reviewers. Change the reviewers in
+                        Settings › Code review.
                     </p>
                     <Field label="Reviewers">
                         <div className="agent-review-dialog-reviewers">

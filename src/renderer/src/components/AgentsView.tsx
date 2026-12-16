@@ -19,6 +19,7 @@ import {
     type OverviewState
 } from '@shared/agent-overview';
 import type { BranchSummary } from '@shared/github';
+import type { RunningReview } from '@shared/running-reviews';
 import type { ProjectsState } from '@shared/projects';
 import type { RepoColor } from '@shared/settings';
 import { branchSummariesQuery, summariesByRepo } from '../github/use-branch-status';
@@ -35,6 +36,8 @@ import { InlineTip } from './Tips';
 import { Button, Chip, Count, FilterField, IconButton, PageHeader, type ChipTone } from './ui';
 import { TranscriptSearch } from './TranscriptSearch';
 import { OverlapChip } from './OverlapChip';
+import { RunningReviews } from './RunningReviews';
+import { useRunningReviews } from '../github/running-reviews';
 import { useOverlaps } from '../git/overlap-query';
 import { overlapChipText } from '@shared/worktree-overlap';
 import { hasTags, sessionIdOf, tagCounts, type PinnedSession } from '@shared/pinned-sessions';
@@ -57,6 +60,8 @@ interface Props {
     repoColor(repo: string): RepoColor | undefined;
     /** Shows the tab of the agent. `projectId` is the project of the agent's worktree, if ShipWarden found one. */
     onOpen(session: TerminalSession, projectId: string | undefined): void;
+    /** Opens the pull request or the PR group of a running agent review. */
+    onOpenReview(review: RunningReview): void;
     /** Goes to a place where the user can start an agent: the selected worktree, the New worktree dialog or "Add a repository". */
     onStartAgent(): void;
     /** The worktree that the app shows now. */
@@ -142,6 +147,7 @@ export function AgentsView({
     repoLabel,
     repoColor,
     onOpen,
+    onOpenReview,
     onStartAgent,
     selectedPath,
     onPin,
@@ -150,6 +156,7 @@ export function AgentsView({
     onResumeRecent,
     onStop
 }: Props) {
+    const reviews = useRunningReviews();
     const pins = usePinnedSessions();
     const unpinned = useUnpinnedSessions();
     const sessionTags = useSessionTags();
@@ -439,7 +446,7 @@ export function AgentsView({
                     />
                 )}
                 {!searching && agents.length > 0 && <InlineTip id="agents" />}
-                {!searching && agents.length === 0 && pins.length === 0 && unpinned.length === 0 && recent.length === 0 && (
+                {!searching && agents.length === 0 && reviews.length === 0 && pins.length === 0 && unpinned.length === 0 && recent.length === 0 && (
                     <EmptyState
                         icon={Bot}
                         title="No agents running"
@@ -453,6 +460,7 @@ export function AgentsView({
                         Agents from every project show here with their state.
                     </EmptyState>
                 )}
+                {!searching && reviews.length > 0 && <RunningReviews reviews={reviews} now={now} onOpen={onOpenReview} />}
                 {(searching ? [] : groups).map(group => {
                     const headingId = `agents-group-${group.id ?? 'other'}`;
                     const groupIds = group.rows.map(row => row.session.id);

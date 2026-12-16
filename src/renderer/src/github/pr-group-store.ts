@@ -112,6 +112,8 @@ export type GroupRunState =
     | {
           status: 'running';
           id: string;
+          /** The start time, in milliseconds. */
+          startedAt: number;
           stage: 'load' | 'agent';
           /** The progress of a review swarm, for example "2 of 4 reviewers are done". */
           progress?: string;
@@ -157,15 +159,24 @@ function isRun(groupId: string, id: string): boolean {
     return current.status === 'running' && current.id === id;
 }
 
+/** Calls `listener` after each change of a group review. Returns a function that stops the calls. */
+export function subscribeGroupRuns(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+}
+
+/** Returns the group reviews that run now, with their groups. */
+export function runningGroupReviews(): { id: string; group: PrGroup; startedAt: number; progress?: string }[] {
+    return [...runs].flatMap(([groupId, run]) => {
+        const group = run.status === 'running' ? cachedGroup(groupId) : undefined;
+        if (run.status !== 'running' || !group) return [];
+        return [{ id: run.id, group, startedAt: run.startedAt, ...(run.progress ? { progress: run.progress } : {}) }];
+    });
+}
+
 /** The review state of a group, for a view. The view can close and open again while the agent works. */
 export function useGroupRun(groupId: string | undefined): GroupRunState {
-    return useSyncExternalStore(
-        listener => {
-            listeners.add(listener);
-            return () => listeners.delete(listener);
-        },
-        () => (groupId ? runOf(groupId) : IDLE)
-    );
+    return useSyncExternalStore(subscribeGroupRuns, () => (groupId ? runOf(groupId) : IDLE));
 }
 
 /**
@@ -184,9 +195,10 @@ export async function runGroupReview(groupId: string, options: AgentReviewOption
         return;
     }
     const id = crypto.randomUUID();
+    const startedAt = Date.now();
     const asks = new Set<string>();
     groupAsks.set(id, asks);
-    setRun(groupId, { status: 'running', id, stage: 'load' });
+    setRun(groupId, { status: 'running', id, startedAt, stage: 'load' });
     try {
         // The newest data: the agent must review the current head commits.
         const loaded = await Promise.all(
@@ -199,7 +211,7 @@ export async function runGroupReview(groupId: string, options: AgentReviewOption
             })
         );
         if (!isRun(groupId, id)) return;
-        setRun(groupId, { status: 'running', id, stage: 'agent' });
+        setRun(groupId, { status: 'running', id, startedAt, stage: 'agent' });
         const inputs: ReviewPromptInput[] = loaded.map(({ item, pr, files }) => ({ pr, repo: item.repo, files }));
         const repos = group.pullRequests.map(item => item.repo);
         const [level, plan] = await Promise.all([options.strictness ?? defaultReviewStrictness(repos), agentReviewPlan(repos, options)]);
@@ -225,7 +237,7 @@ export async function runGroupReview(groupId: string, options: AgentReviewOption
                 }
             },
             progress => {
-                if (isRun(groupId, id)) setRun(groupId, { status: 'running', id, stage: 'agent', progress: progress.text });
+                if (isRun(groupId, id)) setRun(groupId, { status: 'running', id, startedAt, stage: 'agent', progress: progress.text });
             }
         );
         if (!isRun(groupId, id)) return;

@@ -255,6 +255,17 @@ class ReviewStore {
 
     /** The IDs of the agent runs of each running agent review, by the ID of the review. A cancel stops all of them. */
     private readonly asks = new Map<string, Set<string>>();
+    /** The pull request and the start time of each agent review, by the ID of the review. */
+    private readonly runs = new Map<string, { repo: RepoRef; pr: PullRequest; startedAt: number }>();
+
+    /** Returns the agent reviews that run now. A cancelled review is not in the list. */
+    runningReviews(): { id: string; repo: RepoRef; pr: PullRequest; startedAt: number; progress?: string }[] {
+        return [...this.runs].flatMap(([id, run]) => {
+            const review = this.get(run.repo, run.pr.number).agentReview;
+            if (review?.status !== 'running' || review.id !== id) return [];
+            return [{ id, ...run, ...(review.progress ? { progress: review.progress } : {}) }];
+        });
+    }
 
     /**
      * Asks agents to review the pull request. The agents post nothing.
@@ -268,6 +279,7 @@ class ReviewStore {
         const id = crypto.randomUUID();
         const asks = new Set<string>();
         this.asks.set(id, asks);
+        this.runs.set(id, { repo, pr, startedAt: Date.now() });
         // A new review replaces the comments and the text of the last agent review.
         this.update(repo, pr.number, state => ({ ...withoutAgentReview(state), agentReview: { status: 'running', id } }));
         try {
@@ -313,6 +325,7 @@ class ReviewStore {
             this.update(repo, pr.number, state => ({ ...state, agentReview: { status: 'error', error: errorText(error) } }));
         } finally {
             this.asks.delete(id);
+            this.runs.delete(id);
         }
     }
 
