@@ -5,7 +5,7 @@ import { printCommand } from '@shared/ask-agent';
 import { exploreCommand } from '@shared/plans';
 import { groupFolderNote, MAX_GROUP_PULL_REQUESTS, prKey, type GroupReviewAnswer, type GroupReviewRequest } from '@shared/pr-groups';
 import { checkCommitSha, checkPullNumber, checkRepoRef } from '@shared/review-checkout';
-import { agentForRepo } from '@shared/settings';
+import { reviewAgent } from '@shared/review-agent';
 import type { Services } from '../services';
 
 type GroupIpcDependencies = Pick<
@@ -59,9 +59,8 @@ async function review(deps: GroupIpcDependencies, value: unknown): Promise<Group
     );
     const repoPath = await deps.projectWorktrees.localClone(targets[0].repo);
     const settings = await deps.settings.get();
-    const wanted = typeof raw.agentId === 'string' ? raw.agentId : undefined;
-    const agent = settings.agents.find(item => item.id === wanted) ?? agentForRepo(settings, repoPath);
-    const print = printCommand(agent.command);
+    const { agent, model } = reviewAgent(settings, repoPath, raw);
+    const print = printCommand(agent.command, model);
     if (!print) {
         throw new Error(
             `ShipWarden can review a group only with Claude Code, Codex, Gemini CLI or opencode. The agent "${agent.name}" runs "${agent.command}". Select a different agent in Settings › Agents.`

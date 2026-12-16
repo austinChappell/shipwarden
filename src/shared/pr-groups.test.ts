@@ -417,6 +417,18 @@ describe('group review swarm', () => {
         expect(result).toMatchObject({ agents: ['Claude Code', 'Codex'], reviewers: 2, rounds: 1, failed: [] });
     });
 
+    it('uses the model and the strictness of each reviewer', async () => {
+        const asks: { prompt: string; model?: string }[] = [];
+        const strict = { ...security, model: 'opus', strictness: 'strict' as const };
+        await runGroupReviewSwarm(group, { reviewers: [strict], rounds: 1, checkerModel: 'haiku' }, async request => {
+            asks.push(request);
+            return { agent: 'Claude Code', answer: answer('Safe.', []) };
+        });
+        expect(asks.map(item => item.model)).toEqual(['opus', 'haiku']);
+        expect(asks[0].prompt).toContain('also for small problems');
+        expect(asks[1].prompt).toContain('- Security: Strict.');
+    });
+
     it('numbers the check rounds in the prompt', () => {
         const prompt = groupCheckPrompt(group, { summary: 'S', reviews: new Map() }, { round: 1, rounds: 2 });
         expect(prompt).toContain('This is check 1 of 2.');

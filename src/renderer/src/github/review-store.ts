@@ -12,7 +12,6 @@ import {
     type RepoTarget
 } from '@shared/github';
 import { agentCommentApplies, reviewBody, withoutAgentTexts, type ParsedReview } from '@shared/agent-review';
-import type { ReviewStrictness } from '@shared/review-strictness';
 import { runReviewSwarm, swarmPlan, type SwarmChoice, type SwarmPlan } from '@shared/review-swarm';
 import { keyRoots, queryClient } from '../query-client';
 import { defaultReviewStrictness, reviewSwarmSettings } from './review-strictness';
@@ -74,9 +73,7 @@ export function agentReviewSnapshot(state: ReviewState): AgentReviewSnapshot {
 }
 
 /** The choice of the user for one agent review. A missing value uses the settings. */
-export interface AgentReviewOptions extends SwarmChoice {
-    strictness?: ReviewStrictness;
-}
+export type AgentReviewOptions = SwarmChoice;
 
 /** Returns the plan of an agent review of the repositories from the settings and the choice of the user. */
 export async function agentReviewPlan(repos: readonly RepoRef[], choice: SwarmChoice = {}): Promise<SwarmPlan> {
@@ -271,8 +268,8 @@ class ReviewStore {
      * Asks agents to review the pull request. The agents post nothing.
      * Their line comments become pending comments of the user, and the summary goes into the review text.
      * The user must accept or remove each line comment before the review can go out.
-     * Without a choice, the review uses the default strictness of the repository, and the reviewers and the check
-     * rounds of the settings. See `runReviewSwarm`.
+     * Without a choice, the review uses the default strictness of each reviewer, else of the repository, and the
+     * reviewers and the check rounds of the settings. See `runReviewSwarm`.
      */
     async runAgentReview(repo: RepoRef, pr: PullRequest, options: AgentReviewOptions = {}): Promise<void> {
         if (this.get(repo, pr.number).agentReview?.status === 'running') return;
@@ -302,7 +299,8 @@ class ReviewStore {
                             repo,
                             headRefOid: pr.headRefOid,
                             prompt: request.prompt,
-                            agentId: request.agentId
+                            agentId: request.agentId,
+                            model: request.model
                         });
                     } finally {
                         asks.delete(askId);

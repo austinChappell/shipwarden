@@ -10,7 +10,7 @@ export function ReviewStrictnessGroup({ settings, onSave }: { settings: AppSetti
     return (
         <SettingsGroup
             title="Agent reviews"
-            description="How many comments the agent writes when it reviews a pull request. A repository can have its own default in its repository settings. The arrow of the review button selects a different level for one review."
+            description="How many comments the agent writes when it reviews a pull request. A repository can have its own default in its repository settings. A specialist reviewer can also have its own default. The arrow of the review button selects a different level for one review."
             card
         >
             <SettingsRow

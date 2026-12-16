@@ -11,7 +11,9 @@ import {
     type Reviewer,
     type ReviewSwarmSettings
 } from '@shared/review-swarm';
-import type { AppSettings } from '@shared/settings';
+import { isReviewStrictness, REVIEW_STRICTNESS_LEVELS, REVIEW_STRICTNESS_TEXT, type ReviewStrictness } from '@shared/review-strictness';
+import { agentForRepo, type AppSettings } from '@shared/settings';
+import { ModelSelect } from './ModelSelect';
 import { SettingsGroup, SettingsRow } from './settings-ui';
 import { Button, Checkbox, Field, IconButton, Input, Select, TextArea } from './ui';
 
@@ -25,6 +27,24 @@ export const ROUND_OPTIONS = Array.from({ length: MAX_REVIEW_ROUNDS + 1 }, (_, r
 function agentOptions(settings: AppSettings) {
     return [{ value: '', label: 'Repository agent' }, ...settings.agents.map(agent => ({ value: agent.id, label: agent.name }))];
 }
+
+/** The command whose models a model select shows: the command of the selected agent, else of the default agent. */
+function modelCommand(settings: AppSettings, agentId: string | undefined): string {
+    return (settings.agents.find(agent => agent.id === agentId) ?? agentForRepo(settings, undefined)).command;
+}
+
+/** The tooltip of a model select. */
+function modelHint(agentId: string | undefined): string {
+    return agentId
+        ? 'The model of this agent for the review. "Own setting" uses the model that the agent selects.'
+        : 'The models of the default agent. A repository with a different agent program uses the own setting of its agent.';
+}
+
+/** The options of the strictness of one reviewer. The empty value is the default strictness of the review. */
+const REVIEWER_STRICTNESS_OPTIONS: { value: ReviewStrictness | ''; label: string }[] = [
+    { value: '', label: 'Review default' },
+    ...REVIEW_STRICTNESS_LEVELS.map(level => ({ value: level, label: REVIEW_STRICTNESS_TEXT[level].label }))
+];
 
 /** The form that changes a reviewer or adds a reviewer. */
 function ReviewerForm({
@@ -44,6 +64,8 @@ function ReviewerForm({
     const [name, setName] = useState(reviewer?.name ?? '');
     const [focus, setFocus] = useState(reviewer?.focus ?? '');
     const [agentId, setAgentId] = useState(reviewer?.agentId ?? '');
+    const [model, setModel] = useState(reviewer?.model);
+    const [strictness, setStrictness] = useState<ReviewStrictness | ''>(reviewer?.strictness ?? '');
     const id = reviewer?.id ?? reviewerId(name);
     const problem = !name.trim()
         ? 'Write a name.'
@@ -66,16 +88,52 @@ function ReviewerForm({
                     onChange={event => setFocus(event.target.value)}
                 />
             </Field>
-            <Field label="Agent">
-                <Select value={agentId} aria-label="Agent" options={agentOptions(settings)} onChange={setAgentId} />
-            </Field>
+            <div className="review-swarm-form-choices">
+                <Field label="Agent">
+                    <Select
+                        value={agentId}
+                        aria-label="Agent"
+                        options={agentOptions(settings)}
+                        onChange={value => {
+                            setAgentId(value);
+                            // The models of one agent are not the models of another agent.
+                            setModel(undefined);
+                        }}
+                    />
+                </Field>
+                <Field label="Model">
+                    <ModelSelect command={modelCommand(settings, agentId)} model={model} hint={modelHint(agentId)} onChange={setModel} />
+                </Field>
+                <Field label="Default strictness">
+                    <Select<ReviewStrictness | ''>
+                        value={strictness}
+                        aria-label="Default strictness"
+                        title={
+                            strictness
+                                ? REVIEW_STRICTNESS_TEXT[strictness].description
+                                : 'The default strictness of the repository, else of Settings › Code review.'
+                        }
+                        options={REVIEWER_STRICTNESS_OPTIONS}
+                        onChange={setStrictness}
+                    />
+                </Field>
+            </div>
             <div className="review-swarm-form-actions">
                 {problem && (name || focus) && <span className="panel-note">{problem}</span>}
                 <Button onClick={onCancel}>Cancel</Button>
                 <Button
                     variant="primary"
                     disabled={!!problem}
-                    onClick={() => onSave({ id, name: name.trim(), focus: focus.trim(), ...(agentId ? { agentId } : {}) })}
+                    onClick={() =>
+                        onSave({
+                            id,
+                            name: name.trim(),
+                            focus: focus.trim(),
+                            ...(agentId ? { agentId } : {}),
+                            ...(model ? { model } : {}),
+                            ...(isReviewStrictness(strictness) ? { strictness } : {})
+                        })
+                    }
                 >
                     {reviewer ? 'Save' : 'Add'}
                 </Button>
@@ -104,6 +162,9 @@ export function ReviewSwarmGroup({ settings, onSave }: { settings: AppSettings; 
         save({ reviewers: swarm.reviewers.filter(item => item.id !== id), defaultReviewers: swarm.defaultReviewers.filter(item => item !== id) });
     const missingBuiltIns = BUILT_IN_REVIEWERS.filter(builtIn => !swarm.reviewers.some(item => item.id === builtIn.id));
     const agentName = (agentId: string | undefined) => settings.agents.find(agent => agent.id === agentId)?.name ?? 'Repository agent';
+    /** The agent, the model, and the strictness of a reviewer. A value without an own choice does not show. */
+    const runText = (reviewer: Reviewer) =>
+        [agentName(reviewer.agentId), reviewer.model, reviewer.strictness && REVIEW_STRICTNESS_TEXT[reviewer.strictness].label].filter(Boolean).join(' · ');
 
     return (
         <SettingsGroup
@@ -139,7 +200,13 @@ export function ReviewSwarmGroup({ settings, onSave }: { settings: AppSettings; 
                                 <Checkbox
                                     checked={swarm.defaultReviewers.includes(reviewer.id)}
                                     label={reviewer.name}
-                                    description={`${reviewer.focus} · ${agentName(reviewer.agentId)}`}
+                                    description={
+                                        <>
+                                            {runText(reviewer)}
+                                            <br />
+                                            {reviewer.focus}
+                                        </>
+                                    }
                                     onChange={on => setDefault(reviewer.id, on)}
                                 />
                                 <span className="review-swarm-item-actions">
@@ -203,7 +270,20 @@ export function ReviewSwarmGroup({ settings, onSave }: { settings: AppSettings; 
                         value={swarm.checkerAgentId ?? ''}
                         aria-label="Checker agent"
                         options={agentOptions(settings)}
-                        onChange={value => save({ checkerAgentId: value || undefined })}
+                        onChange={value => save({ checkerAgentId: value || undefined, checkerModel: undefined })}
+                    />
+                }
+            />
+            <SettingsRow
+                label="Checker model"
+                description="The model of the checker agent."
+                control={
+                    <ModelSelect
+                        aria-label="Checker model"
+                        command={modelCommand(settings, swarm.checkerAgentId)}
+                        model={swarm.checkerModel}
+                        hint={modelHint(swarm.checkerAgentId)}
+                        onChange={checkerModel => save({ checkerModel })}
                     />
                 }
             />

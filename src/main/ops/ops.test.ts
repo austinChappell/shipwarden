@@ -986,6 +986,14 @@ describe('agent review operations', () => {
         expect(result.message).toContain('Default for o/app: Security, then 1 check round.');
     });
 
+    it('lists the agent, the model, and the strictness of a reviewer', async () => {
+        const [first, ...others] = swarm.reviewers;
+        const { run } = setup({ reviewSwarm: { ...swarm, reviewers: [{ ...first, agentId: 'codex', model: 'gpt-6', strictness: 'strict' }, ...others] } });
+        const result = await run('review.reviewers');
+        expect(result.message).toContain('security  (default)  [agent: codex, model: gpt-6, strictness: strict]');
+        expect(result.message).toContain('compliance  Compliance.');
+    });
+
     it('lists the global defaults outside a worktree', async () => {
         const { run, swarmRepos } = setup({ reviewSwarm: swarm });
         const result = await run('review.reviewers', {}, '/tmp');

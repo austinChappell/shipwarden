@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Bot, X } from 'lucide-react';
 import { REVIEW_STRICTNESS_LEVELS, REVIEW_STRICTNESS_TEXT, type ReviewStrictness } from '@shared/review-strictness';
 import type { RepoRef } from '@shared/github';
-import { swarmPlan, swarmPlanText } from '@shared/review-swarm';
+import { MAX_REVIEWERS, swarmPlan, swarmPlanText } from '@shared/review-swarm';
 import type { AgentReviewOptions } from '../github/review-store';
 import { useReviewSwarmSettings } from '../github/review-strictness';
 import { Button, Checkbox, Field, IconButton, Select } from './ui';
@@ -33,12 +33,18 @@ export function AgentReviewDialog({ repos, title = 'Run agent review', defaultSt
     const [chosenStrictness, setStrictness] = useState<ReviewStrictness>();
     const reviewers = chosenReviewers ?? swarm?.defaultReviewers ?? [];
     const rounds = chosenRounds ?? swarm?.rounds ?? 0;
-    const strictness = chosenStrictness ?? defaultStrictness;
-    const plan = swarm ? swarmPlan(swarm, { reviewers, rounds }) : undefined;
+    const plan = swarm ? swarmPlan(swarm, { reviewers, rounds, strictness: chosenStrictness }) : undefined;
     const runs = plan ? Math.max(1, plan.reviewers.length) + plan.rounds : 0;
     const toggle = (id: string, on: boolean) => setReviewers(on ? [...reviewers, id] : reviewers.filter(item => item !== id));
+    // Without a choice, each reviewer uses its own default strictness. A choice applies to all reviewers.
+    const own = chosenStrictness ? [] : (plan?.reviewers.filter(reviewer => reviewer.strictness) ?? []);
+    const ownText = own.map(reviewer => `${reviewer.name}: ${REVIEW_STRICTNESS_TEXT[reviewer.strictness as ReviewStrictness].label}.`).join(' ');
+    const level = chosenStrictness ?? defaultStrictness;
+    const strictnessHint = ownText
+        ? `${ownText}${defaultStrictness ? ` All other agents: ${REVIEW_STRICTNESS_TEXT[defaultStrictness].label}.` : ''}`
+        : level && REVIEW_STRICTNESS_TEXT[level].description;
     const run = () => {
-        onRun({ reviewers, rounds, ...(strictness ? { strictness } : {}) });
+        onRun({ reviewers, rounds, ...(chosenStrictness ? { strictness: chosenStrictness } : {}) });
         onClose();
     };
 
@@ -74,6 +80,7 @@ export function AgentReviewDialog({ repos, title = 'Run agent review', defaultSt
                                     checked={reviewers.includes(reviewer.id)}
                                     label={reviewer.name}
                                     title={reviewer.focus}
+                                    disabled={!reviewers.includes(reviewer.id) && reviewers.length >= MAX_REVIEWERS}
                                     onChange={on => toggle(reviewer.id, on)}
                                 />
                             ))}
@@ -82,15 +89,18 @@ export function AgentReviewDialog({ repos, title = 'Run agent review', defaultSt
                     <Field label="Check rounds">
                         <Select value={String(rounds)} aria-label="Check rounds" options={ROUND_OPTIONS} onChange={value => setRounds(Number(value))} />
                     </Field>
-                    <Field label="Strictness" hint={strictness ? REVIEW_STRICTNESS_TEXT[strictness].description : undefined}>
-                        <Select<ReviewStrictness>
-                            value={strictness}
+                    <Field label="Strictness" hint={strictnessHint}>
+                        <Select<ReviewStrictness | ''>
+                            value={chosenStrictness ?? ''}
                             aria-label="Strictness"
-                            options={REVIEW_STRICTNESS_LEVELS.map(level => ({
-                                value: level,
-                                label: `${REVIEW_STRICTNESS_TEXT[level].label}${level === defaultStrictness ? ' (default)' : ''}`
-                            }))}
-                            onChange={setStrictness}
+                            options={[
+                                {
+                                    value: '',
+                                    label: ownText ? 'Default of each reviewer' : `Default${level ? ` (${REVIEW_STRICTNESS_TEXT[level].label})` : ''}`
+                                },
+                                ...REVIEW_STRICTNESS_LEVELS.map(item => ({ value: item, label: REVIEW_STRICTNESS_TEXT[item].label }))
+                            ]}
+                            onChange={value => setStrictness(value || undefined)}
                         />
                     </Field>
                     {plan && (

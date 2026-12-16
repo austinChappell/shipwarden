@@ -146,7 +146,15 @@ export const REVIEW_OPS: Record<string, OpHandler> = {
     async 'review.reviewers'(call) {
         const repo = await listRepo(call);
         const swarm = normalizeReviewSwarm(await call.service.reviewSwarm(repo ? [repo] : []));
-        const lines = swarm.reviewers.map(reviewer => `${reviewer.id}${swarm.defaultReviewers.includes(reviewer.id) ? '  (default)' : ''}  ${reviewer.focus}`);
+        const lines = swarm.reviewers.map(reviewer => {
+            const own = [
+                ...(reviewer.agentId ? [`agent: ${reviewer.agentId}`] : []),
+                ...(reviewer.model ? [`model: ${reviewer.model}`] : []),
+                ...(reviewer.strictness ? [`strictness: ${reviewer.strictness}`] : [])
+            ];
+            const isDefault = swarm.defaultReviewers.includes(reviewer.id) ? '  (default)' : '';
+            return `${reviewer.id}${isDefault}${own.length ? `  [${own.join(', ')}]` : ''}  ${reviewer.focus}`;
+        });
         lines.push(
             '',
             `Default${repo ? ` for ${repo.owner}/${repo.name}` : ''}: ${swarmPlanText(swarmPlan(swarm))}.`,
@@ -154,7 +162,15 @@ export const REVIEW_OPS: Record<string, OpHandler> = {
         );
         return {
             message: swarm.reviewers.length ? lines.join('\n') : 'No reviewers. Add reviewers in ShipWarden: Settings › Code review › Review swarm.',
-            reviewers: swarm.reviewers.map(({ id, name, focus }) => ({ id, name, focus, default: swarm.defaultReviewers.includes(id) })),
+            reviewers: swarm.reviewers.map(({ id, name, focus, agentId, model, strictness }) => ({
+                id,
+                name,
+                focus,
+                default: swarm.defaultReviewers.includes(id),
+                ...(agentId ? { agentId } : {}),
+                ...(model ? { model } : {}),
+                ...(strictness ? { strictness } : {})
+            })),
             defaultReviewers: swarm.defaultReviewers,
             rounds: swarm.rounds
         };

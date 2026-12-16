@@ -17,6 +17,7 @@ import {
 import type { RepoRef } from '@shared/github';
 import type { PullRequestTask } from '@shared/pr-template';
 import type { TaskLink } from '@shared/tasks';
+import { reviewAgent } from '@shared/review-agent';
 import { agentForRepo, type AgentDefinition } from '@shared/settings';
 import type { Services } from '../services';
 import { repoRefOf } from './args';
@@ -64,11 +65,10 @@ async function askAgent(deps: AskIpcDependencies, request: AskAgentRequest): Pro
         prompt = `${folderNote(!!repoPath, String(request?.headRefOid ?? ''))}\n\n${String(request?.prompt ?? '')}`;
     }
     const settings = await deps.settings.get();
-    const wanted = isWorktreeAsk(request) ? undefined : request?.agentId;
-    const agent = settings.agents.find(item => typeof wanted === 'string' && item.id === wanted) ?? agentForRepo(settings, repoPath);
+    const { agent, model } = reviewAgent(settings, repoPath, isWorktreeAsk(request) ? {} : (request ?? {}));
     // The automations ask Claude Code for JSON output, which has the tokens of the answer.
     const json = isWorktreeAsk(request) && request.withTokens === true && agentProgramOf(agent.command.trim()) === 'claude';
-    const print = printCommand(agent.command);
+    const print = printCommand(agent.command, model);
     const command = print && json ? `${print} --output-format json` : print;
     const answer = await runPrint(deps, String(request?.id ?? ''), agent, command, prompt, cwd);
     const parsed = json ? parseClaudeJson(answer) : undefined;

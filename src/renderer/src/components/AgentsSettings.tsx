@@ -1,13 +1,13 @@
 import { useEffect, useId, useState } from 'react';
 import { CircleAlert, CircleCheck, Plus, Trash2 } from 'lucide-react';
 import { AGENT_MODES, modesOf, type AgentMode } from '@shared/agent-modes';
-import { canSetModel } from '@shared/agent-models';
 import { agentProgramOf } from '@shared/agent-programs';
 import { hookAgentOf } from '@shared/agents';
 import { cleanCommand, commandProgram, missingDefaultAgents, type AgentDefinition, type AppSettings, type CommandCheck } from '@shared/settings';
 import { errorText } from '../util';
-import { Button, Chip, Combobox, IconButton, Input, Select, Switch, type ComboboxGroup } from './ui';
-import { hasModelChoice, useAgentModels } from '../app/agent-models-query';
+import { ModelSelect } from './ModelSelect';
+import { Button, Chip, IconButton, Input, Select, Switch } from './ui';
+import { hasModelChoice } from '../app/agent-models-query';
 import { SettingsGroup, SettingsRow } from './settings-ui';
 import { DraftSettingsGroup } from './DraftSettings';
 import { McpSettingsGroup } from './McpSettings';
@@ -62,38 +62,6 @@ function CommandCheckLine({ command }: { command: string }) {
             <CircleAlert size={13} strokeWidth={2} /> "{check.program}" is not in the PATH of your login shell. It can still work if it is a shell alias or
             function.
         </span>
-    );
-}
-
-/** The models of the agent, from the agent program. A saved model that is not in the list shows as not available. */
-function ModelSelect({ agent, onChange }: { agent: AgentDefinition; onChange(model: string | undefined): void }) {
-    const choice = hasModelChoice(agent.command);
-    const models = useAgentModels(agent.command);
-    const items = (models.data ?? []).map(model => ({ value: model.id, label: model.label }));
-    if (agent.model && !items.some(item => item.value === agent.model)) {
-        // Without a list (it is loading or it failed), ShipWarden cannot check the saved model. It shows the name only.
-        if (models.data) items.push({ value: agent.model, label: `${agent.model} (not available)` });
-        else if (!models.isFetching) items.push({ value: agent.model, label: agent.model });
-    }
-    const groups: ComboboxGroup[] = [{ label: '', items: [{ value: '', label: 'Own setting' }, ...items] }];
-    const title = !choice
-        ? canSetModel(agentProgramOf(agent.command))
-            ? 'The command sets the model.'
-            : 'ShipWarden sets a model only for Claude Code and Codex.'
-        : models.isError
-          ? `ShipWarden did not get the models of the agent. ${errorText(models.error)}`
-          : 'The model of a new session. ShipWarden gets the list from the agent. When the model is not available, the agent uses its own setting.';
-    return (
-        <Combobox
-            aria-label="Model"
-            value={choice ? (agent.model ?? '') : ''}
-            groups={groups}
-            placeholder={models.isFetching ? 'Loading models…' : 'Own setting'}
-            searchPlaceholder="Search models"
-            disabled={!choice}
-            title={title}
-            onChange={value => onChange(value || undefined)}
-        />
     );
 }
 
@@ -202,7 +170,12 @@ function AgentRow({ agent, isDefault, canRemove, onChange, onMakeDefault, onRemo
                     </div>
                     <div className="flow-field agent-field agent-model-select">
                         <span className="flow-field-label muted">Model</span>
-                        <ModelSelect agent={agent} onChange={changeModel} />
+                        <ModelSelect
+                            command={agent.command}
+                            model={agent.model}
+                            hint="The model of a new session. ShipWarden gets the list from the agent. When the model is not available, the agent uses its own setting."
+                            onChange={changeModel}
+                        />
                     </div>
                 </div>
                 <IconButton

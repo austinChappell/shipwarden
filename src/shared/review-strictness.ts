@@ -54,3 +54,24 @@ export function strictnessInstructions(level: ReviewStrictness, scope?: string, 
             ];
     }
 }
+
+/** A specialist reviewer whose strictness is different from the strictness of the review. */
+export interface ReviewerLevel {
+    name: string;
+    strictness: ReviewStrictness;
+}
+
+/** Returns the lines of a check prompt about the reviewers with their own strictness. Without such reviewers, no lines. */
+export function reviewerLevelInstructions(levels: readonly ReviewerLevel[] = []): string[] {
+    if (levels.length === 0) return [];
+    return [
+        'These reviewers have their own strictness. For a comment of one of them, use its strictness to decide if the comment stays:',
+        ...levels.map(({ name, strictness }) => `- ${name}: ${REVIEW_STRICTNESS_TEXT[strictness].label}. ${LEVEL_CHECK[strictness]}`)
+    ];
+}
+
+const LEVEL_CHECK: Record<ReviewStrictness, string> = {
+    relaxed: 'Keep only the comments about real problems with a large effect.',
+    balanced: 'Keep the important comments. Remove small style matters.',
+    strict: 'Keep each correct comment, also when the problem is small.'
+};

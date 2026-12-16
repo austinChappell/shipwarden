@@ -1,7 +1,7 @@
 import type { DiffSide, PendingComment, RepoRef } from './github';
 import { categoryInstructions, isCommentCategory, splitCategory, withCategory } from './comment-category';
 import { hunkLines } from './pr-search';
-import { DEFAULT_REVIEW_STRICTNESS, strictnessInstructions, type ReviewStrictness } from './review-strictness';
+import { DEFAULT_REVIEW_STRICTNESS, reviewerLevelInstructions, strictnessInstructions, type ReviewerLevel, type ReviewStrictness } from './review-strictness';
 
 /** The most diff text that a review prompt contains, for all files together. */
 export const MAX_REVIEW_PATCH = 200_000;
@@ -12,6 +12,8 @@ export interface ReviewPromptInput {
     files: { path: string; previousPath?: string; status: string; patch?: string }[];
     /** How many comments the agent writes. Without it, "balanced". */
     strictness?: ReviewStrictness;
+    /** The reviewers with their own strictness. Only a check prompt uses them. */
+    reviewerLevels?: readonly ReviewerLevel[];
     /** The specialist reviewer of the review. Without it, the agent does a general review. */
     reviewer?: { name: string; focus: string };
 }
@@ -198,6 +200,7 @@ export function checkPrompt(input: ReviewPromptInput, review: ParsedReview, roun
             '6. Write one new summary of the full review. Do not write about the other agents or about this check.',
             'Keep the "reviewer" value of each comment that stays. A joined comment gets the "reviewer" value of one of its comments. A comment that you add gets "reviewer": "Checker".',
             ...strictnessInstructions(level),
+            ...reviewerLevelInstructions(input.reviewerLevels),
             ...answerInstructions(true)
         ].join('\n')
     ].join('\n\n');
