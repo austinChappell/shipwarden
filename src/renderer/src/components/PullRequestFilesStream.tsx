@@ -7,19 +7,11 @@ import { errorText, timeAgo } from '../util';
 import { CopyButton } from './CopyButton';
 import { Button, ButtonGroup, Checkbox, Chip, Count, IconButton } from './ui';
 import { radioGroupKeys } from './keyboard';
-import { askPrompt, lineLabel, sliceLines } from '@shared/ask-agent';
+import { lineLabel } from '@shared/ask-agent';
 import { searchPatches, type PatchMatch } from '@shared/pr-search';
 import { isCommentKey, pendingCommentStep } from '@shared/shortcuts';
-import {
-    addLoaded,
-    answerQuestion,
-    changeQuestion as changeQuestionIn,
-    failQuestion,
-    fromSaved,
-    toSaved,
-    type AgentQuestion,
-    type QuestionAction
-} from '../github/agent-questions';
+import type { AgentQuestion, QuestionAction } from '../github/agent-questions';
+import { askDiffQuestion, changeDiffQuestion, loadDiffQuestions, removeDiffQuestion, runDiffQuestion, useDiffQuestions } from '../github/diff-question-store';
 import { allFilesOpen, currentMatchIndex, isFileOpen, nextMatchIndex, seekDelta, type Composer } from '../github/diff-notes';
 import { nextPendingIndex, openCommentCount, pendingOrder } from '../github/review-state';
 import { readStyle, STYLE_KEY, useColorMode, useMetaKey, type DiffStyle } from './diff-style';
@@ -101,7 +93,6 @@ export function PullRequestFilesStream({
     /** The open state of each file, by path. A file without an entry is open unless it is viewed. */
     const [open, setOpen] = useState<Record<string, boolean>>({});
     const [composer, setComposer] = useState<Composer & { path: string }>();
-    const [questions, setQuestions] = useState<AgentQuestion[]>([]);
     const [answersOpen, setAnswersOpen] = useState(false);
     /** The index of the pending comment that the ↑ and ↓ buttons showed last. Undefined before the first click. */
     const [pendingIndex, setPendingIndex] = useState<number>();
@@ -113,6 +104,7 @@ export function PullRequestFilesStream({
     const current: PatchMatch | undefined = matches[currentMatchIndex(matchIndex, matches.length)];
     /** The repository for the agent. Only the Review view has one. */
     const repo = typeof target === 'string' ? undefined : target;
+    const questions = useDiffQuestions(repo, pr.number);
     const sections = useRef(new Map<string, HTMLElement>());
     /** True while ⌘ is down. Then the names on the new side show as links. */
     const armed = useMetaKey(!!onGoToDefinition);
@@ -127,75 +119,29 @@ export function PullRequestFilesStream({
     useEffect(() => {
         setOpen({});
         setComposer(undefined);
-        setQuestions([]);
         setAnswersOpen(false);
         setPendingIndex(undefined);
         if (!repo) return;
-        let active = true;
-        window.shipwarden.ask
-            .answers(repo, pr.number)
-            .then(saved => {
-                if (!active) return;
-                const loaded = saved.map(fromSaved);
-                // A question that the user asked while the list loaded stays.
-                setQuestions(list => addLoaded(list, loaded));
-            })
-            .catch(err => onError(`The saved answers did not load. ${errorText(err)}`));
-        return () => {
-            active = false;
-        };
+        loadDiffQuestions(repo, pr.number).catch(err => onError(`The saved answers did not load. ${errorText(err)}`));
     }, [pr.number, repo?.owner, repo?.name]);
 
-    const changeQuestion = (id: string, change: Partial<AgentQuestion>) => setQuestions(list => changeQuestionIn(list, id, change));
+    const changeQuestion = (id: string, change: Partial<AgentQuestion>) => repo && changeDiffQuestion(repo, pr.number, id, change);
 
-    /** Sends a question to the agent. The answer shows under the lines of the question. */
-    const runQuestion = async (question: AgentQuestion) => {
-        if (!repo) return;
-        changeQuestion(question.id, { status: 'running', error: undefined, answer: undefined });
-        const file = files?.find(item => item.path === question.path);
-        let code: string | undefined;
-        if (file) {
-            try {
-                const versions = await reviewStore.fileVersions(target, file, pr.baseRefOid, pr.headRefOid);
-                if (!versions.unavailable) code = sliceLines(question.side === 'LEFT' ? versions.base : versions.head, question.startLine, question.line);
-            } catch {
-                // The prompt has the diff. The agent can read the file itself.
-            }
-        }
-        const prompt = askPrompt({
-            pr,
-            repo,
-            path: question.path,
-            side: question.side,
-            startLine: question.startLine,
-            endLine: question.line,
-            code,
-            patch: file?.patch,
-            question: question.question
-        });
-        try {
-            const result = await window.shipwarden.ask.run({ id: question.id, repo, headRefOid: pr.headRefOid, prompt });
-            const answeredAt = Date.now();
-            setQuestions(list => answerQuestion(list, question.id, result, pr.headRefOid, answeredAt));
-            // A cancelled run rejects, so each answer here is a real answer. It is saved also when the user opened a different pull request.
-            const saved = toSaved(question, repo, pr.number, result, pr.headRefOid, answeredAt);
-            window.shipwarden.ask.saveAnswer(saved).catch(err => onError(`The answer was not saved. ${errorText(err)}`));
-        } catch (err) {
-            setQuestions(list => failQuestion(list, question.id, errorText(err)));
-        }
-    };
+    const questionContext = (path: string) => repo && { repo, pr, file: files?.find(item => item.path === path), onError };
 
     const ask = (path: string, at: Composer, text: string) => {
-        const question: AgentQuestion = { id: crypto.randomUUID(), path, ...at, question: text, status: 'running' };
-        setQuestions(list => [...list, question]);
+        const context = questionContext(path);
+        if (!context) return;
         setComposer(undefined);
-        void runQuestion(question);
+        void askDiffQuestion(context, { path, ...at }, text);
     };
 
     const onQuestion = (question: AgentQuestion, action: QuestionAction) => {
+        const context = questionContext(question.path);
+        if (!context) return;
         switch (action) {
             case 'retry':
-                void runQuestion(question);
+                void runDiffQuestion(context, question);
                 return;
             case 'toggle':
                 changeQuestion(question.id, { collapsed: !question.collapsed });
@@ -217,9 +163,8 @@ export function PullRequestFilesStream({
                 window.shipwarden.ask.removeAnswer(question.id).catch(err => onError(`The answer was not deleted. ${errorText(err)}`));
                 break;
             default:
-                if (question.status === 'running') void window.shipwarden.ask.cancel(question.id);
         }
-        setQuestions(list => list.filter(item => item.id !== question.id));
+        removeDiffQuestion(context.repo, pr.number, question);
     };
 
     /** Opens the file of a saved answer, opens the card and scrolls to its line. */

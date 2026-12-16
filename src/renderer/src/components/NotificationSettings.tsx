@@ -49,7 +49,7 @@ export function NotificationSettings({ settings, onSave }: Props) {
         <>
             <SettingsGroup
                 title="Notifications"
-                description="macOS notifications for the events below. A click on a notification opens the agent, the worktree or the Dashboard."
+                description="macOS notifications for the events below. A click on a notification opens the agent, the answer, the worktree, or the Dashboard."
                 card
             >
                 <SettingsRow
@@ -59,7 +59,7 @@ export function NotificationSettings({ settings, onSave }: Props) {
                 />
                 <SettingsRow
                     label="Also when ShipWarden is active"
-                    description="Off: no notification while ShipWarden is the active app. An agent that you look at never sends one."
+                    description="Off: no notification while ShipWarden is the active app. An agent or an answer that you look at never sends one."
                     control={
                         <Switch
                             checked={value.whenFocused}

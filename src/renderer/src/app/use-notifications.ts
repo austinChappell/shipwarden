@@ -7,10 +7,11 @@ import type { AppSettings } from '@shared/settings';
 import type { TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import type { Worktree } from '@shared/worktrees';
+import { isAnswerOnScreen, onAgentAnswer, type AgentAnswerNews } from '../agent-answers';
 import { onDashboardNews, type DashboardNews } from '../dashboard-store';
 import { seenStore } from '../seen-store';
 import { isPipelineSnoozed, snoozeStore } from '../snooze-store';
-import { agentNotice, ciNotice, dashboardNotice, type Notice } from './notices';
+import { agentNotice, answerNotice, ciNotice, dashboardNotice, type Notice } from './notices';
 
 const api = window.shipwarden;
 
@@ -30,7 +31,7 @@ interface Options {
 }
 
 /**
- * Shows macOS notifications for agents, for finished CI checks and for new Dashboard items.
+ * Shows macOS notifications for agents, for answers about lines of code, for finished CI checks and for new Dashboard items.
  * Returns the function for the agent notifications. An IPC listener calls it.
  */
 export function useNotifications(options: Options) {
@@ -57,6 +58,15 @@ export function useNotifications(options: Options) {
         const taskKey = session.worktreePath ? options.links[session.worktreePath]?.key : undefined;
         notify(agentNotice(session, { taskKey, branch: worktree?.branch }, state, message));
     };
+
+    // An agent answered a chat or a question about lines of code. No notification shows while the user looks at it.
+    const agentAnswer = (news: AgentAnswerNews) => {
+        if (document.hasFocus() && isAnswerOnScreen(news.id)) return;
+        notify(answerNotice(news));
+    };
+    const agentAnswerRef = useRef(agentAnswer);
+    agentAnswerRef.current = agentAnswer;
+    useEffect(() => onAgentAnswer(news => agentAnswerRef.current(news)), []);
 
     const openTargetRef = useRef(options.openTarget);
     openTargetRef.current = options.openTarget;

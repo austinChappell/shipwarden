@@ -10,6 +10,7 @@ import {
     useCommentChat,
     type CommentChatContext
 } from '../github/comment-chat-store';
+import { answerMarker } from '../agent-answers';
 import { pluralize } from '@shared/format';
 import { timeAgo } from '../util';
 import { confirmDialog } from './ConfirmDialog';
@@ -62,7 +63,7 @@ export function CommentChat({ context, useLabel, onUse }: { context: CommentChat
         offerUndo({ title: 'Cleared the chat', detail: `${pluralize(count, 'message')} removed`, undo: clearChat(key) });
     };
     return (
-        <div className="comment-chat">
+        <div className="comment-chat" {...answerMarker(key)}>
             {chat.messages.map(message => (
                 <div key={message.id} className={`comment-chat-message ${message.role}`}>
                     <div className="comment-author">

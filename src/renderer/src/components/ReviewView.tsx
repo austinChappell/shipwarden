@@ -310,11 +310,11 @@ export function ReviewView({
     );
 }
 
-/** Reads a place in the diff from the query of the page: `file`, `line`, and `side`. */
+/** Reads a place in the diff from the query of the page: `file`, `line`, `side`, and `at`. */
 function diffLocation(query: NavQuery | undefined): DiffLocation | undefined {
     const path = query?.file;
     if (!path) return undefined;
     const line = Number(query.line);
     const side = query.side === 'LEFT' || query.side === 'RIGHT' ? query.side : undefined;
-    return { path, ...(Number.isInteger(line) && line > 0 ? { line } : {}), ...(side ? { side } : {}) };
+    return { path, ...(Number.isInteger(line) && line > 0 ? { line } : {}), ...(side ? { side } : {}), ...(query.at ? { at: query.at } : {}) };
 }

@@ -168,7 +168,7 @@ export const FileBody = memo(function FileBody({
         if (note.kind === 'question') {
             const question = note.question;
             return (
-                <div className="stream-zone">
+                <div className="stream-zone" data-note="question" data-line={question.line} data-side={question.side}>
                     <QuestionZone question={question} headRefOid={pr.headRefOid} canComment={canComment} onAction={action => onQuestion(question, action)} />
                 </div>
             );

@@ -157,6 +157,8 @@ export interface DiffLocation {
     path: string;
     line?: number;
     side?: DiffSide;
+    /** A different value opens the same place again. */
+    at?: string;
 }
 
 /** True when the text is the name of a tab of a pull request. */
@@ -423,13 +425,13 @@ export function ReviewPullRequest({
     // biome-ignore lint/correctness/useExhaustiveDependencies: The parts of the place are the dependencies. A new object with the same place does not open the file again.
     useEffect(() => {
         if (!openAt || !files || prNumber === undefined) return;
-        const id = `${prNumber}:${openAt.path}:${openAt.line ?? ''}:${openAt.side ?? ''}`;
+        const id = `${prNumber}:${openAt.path}:${openAt.line ?? ''}:${openAt.side ?? ''}:${openAt.at ?? ''}`;
         if (openedAt.current === id) return;
         const target = files.find(item => item.path === openAt.path);
         if (!target) return;
         openedAt.current = id;
         setFile({ file: target, line: openAt.line, side: openAt.side, nonce: Date.now() });
-    }, [openAt?.path, openAt?.line, openAt?.side, files, prNumber]);
+    }, [openAt?.path, openAt?.line, openAt?.side, openAt?.at, files, prNumber]);
     const agentReview = review.agentReview;
     const defaultStrictness = useDefaultReviewStrictness([repo]);
     // ⇧⌘C copies the link of the pull request.

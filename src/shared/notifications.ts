@@ -1,11 +1,16 @@
 import type { BranchSummary } from './github';
 
 /** The events that can show a macOS notification. */
-export type NotificationEvent = 'agentWaiting' | 'agentDone' | 'ciFinished' | 'dashboard' | 'automation';
+export type NotificationEvent = 'agentWaiting' | 'agentDone' | 'agentAnswer' | 'ciFinished' | 'dashboard' | 'automation';
 
 export const NOTIFICATION_EVENTS: { id: NotificationEvent; label: string; description: string }[] = [
     { id: 'agentWaiting', label: 'Agent needs input', description: 'An agent is waiting for your answer or for a permission.' },
     { id: 'agentDone', label: 'Agent finished', description: 'An agent ended its turn.' },
+    {
+        id: 'agentAnswer',
+        label: 'Agent answered in a diff or a file',
+        description: 'An agent answered your chat or your question about lines of code, or it failed.'
+    },
     { id: 'ciFinished', label: 'CI finished', description: 'The checks of a pull request passed or failed. The menu selects which pull requests.' },
     {
         id: 'dashboard',
@@ -50,6 +55,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
     events: {
         agentWaiting: { enabled: true, sound: 'Glass' },
         agentDone: { enabled: true, sound: null },
+        agentAnswer: { enabled: true, sound: null },
         ciFinished: { enabled: true, sound: 'Pop' },
         dashboard: { enabled: true, sound: null },
         automation: { enabled: true, sound: 'Ping' }

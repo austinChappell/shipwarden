@@ -5,6 +5,7 @@ import { noteTargetOptions, type NoteTarget, type NoteTargetOption } from '@shar
 import type { AgentDefinition } from '@shared/settings';
 import type { PendingComment, ReviewThread } from '@shared/github';
 import { splitCategory, withCategory, type CommentCategory } from '@shared/comment-category';
+import { answerMarker } from '../agent-answers';
 import { answerOutdated, type AgentQuestion, type QuestionAction } from '../github/agent-questions';
 import { composerModes, composerPlaceholder, composerSubmitLabel, type ComposerMode } from '../github/diff-notes';
 import { useWorktreeSessions } from '../terminal/session-list-store';
@@ -466,7 +467,7 @@ export function QuestionZone({
     const done = question.status === 'done' && !!question.answer;
     if (done && question.collapsed) {
         return (
-            <Card tone="info" className="zone-card agent-question collapsed">
+            <Card tone="info" className="zone-card agent-question collapsed" {...answerMarker(question.id)}>
                 <button className="agent-question-toggle" title="Show the answer" onClick={() => onAction('toggle')}>
                     <ChevronRight size={13} strokeWidth={1.8} />
                     <Bot size={12} strokeWidth={1.6} />
@@ -478,7 +479,7 @@ export function QuestionZone({
     }
     const outdated = answerOutdated(question, headRefOid);
     return (
-        <Card tone="info" className="zone-card agent-question">
+        <Card tone="info" className="zone-card agent-question" {...answerMarker(question.id)}>
             <CardBody>
                 <div className="comment-author">
                     <Bot size={12} strokeWidth={1.6} /> You asked {question.agent ?? 'the agent'}
