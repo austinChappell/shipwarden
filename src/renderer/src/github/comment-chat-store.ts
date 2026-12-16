@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { sliceLines } from '@shared/ask-agent';
 import { commentChatKey, commentChatPrompt, subjectLines, type CommentChatMessage, type CommentChatSubject } from '@shared/comment-chat';
 import { targetKey, type PullRequest, type PullRequestFile, type RepoTarget } from '@shared/github';
+import { reportAgentAnswer, type AnswerPlace } from '../agent-answers';
 import { errorText } from '../util';
 import { reviewStore } from './review-store';
 
@@ -60,6 +61,11 @@ export function setChatOpen(key: string, open: boolean): void {
     change(key, chat => ({ ...chat, open }));
 }
 
+/** Shows the chat of a key when it exists. Does nothing for another key. */
+export function showChat(key: string): void {
+    if (chats.has(key)) setChatOpen(key, true);
+}
+
 /** Keeps the text of the chat box. */
 export function setChatDraft(key: string, draft: string): void {
     change(key, chat => ({ ...chat, draft }));
@@ -82,6 +88,14 @@ export function clearChat(key: string): () => void {
     const removed = chats.get(key)?.messages ?? [];
     change(key, chat => ({ ...chat, messages: [], error: undefined }));
     return () => change(key, chat => ({ ...chat, messages: [...removed, ...chat.messages.filter(message => !removed.includes(message))] }));
+}
+
+/** Returns the place of the comment, for a click on the notification of an answer. An outdated thread has no line in the diff. */
+function chatPlace({ target, pr, subject, file }: CommentChatContext): AnswerPlace | undefined {
+    const lines = subjectLines(subject);
+    const line = lines?.outdated ? undefined : lines?.line;
+    if (typeof target !== 'string') return { kind: 'review', repo: target, number: pr.number, path: lines?.path, line, side: lines?.side };
+    return file && { kind: 'diff', worktree: target, pr, file, line };
 }
 
 /** Returns the text of the lines of the comment in the head commit, or undefined when it is not available. */
@@ -144,9 +158,12 @@ export async function sendChatMessage(context: CommentChatContext, text: string)
             running: undefined,
             messages: [...chat.messages, { id: run, role: 'agent', text: result.answer, agent: result.agent, at: Date.now() }]
         }));
+        reportAgentAnswer({ id: key, agent: result.agent, answer: result.answer, path: context.file?.path, place: chatPlace(context) });
     } catch (err) {
         if (chats.get(key)?.running !== run) return;
-        change(key, chat => ({ ...chat, running: undefined, error: errorText(err) }));
+        const error = errorText(err);
+        change(key, chat => ({ ...chat, running: undefined, error }));
+        reportAgentAnswer({ id: key, error, path: context.file?.path, place: chatPlace(context) });
     }
 }
 

@@ -116,6 +116,8 @@ import type { CloseRange, OpenMode, StripItem, TabKey } from './app/tabs';
 import { useAgentActions } from './app/use-agent-actions';
 import { useBrowserTabs } from './app/use-browser-tabs';
 import { useNavHistory } from './app/use-nav-history';
+import { answerPlace } from './agent-answers';
+import { showChat } from './github/comment-chat-store';
 import { useNotifications } from './app/use-notifications';
 import { useProjects } from './app/use-projects';
 import { useShortcuts } from './app/use-shortcuts';
@@ -514,14 +516,40 @@ export function App() {
         openViewAt('plans', { page: id });
     };
 
+    /** Shows the place of a chat or a question about lines of code, after a click on its notification. */
+    const openAnswer = async (id: string) => {
+        const place = answerPlace(id);
+        if (!place) return;
+        // The user can hide a chat while the agent works. An ID of a question does nothing here.
+        showChat(id);
+        if (place.kind === 'review') {
+            const { repo, number, path, line, side } = place;
+            // `at` makes each click a new request, so a second click on the same place scrolls to it again.
+            const query = { tab: 'files', file: path, line: line?.toString(), side, at: Date.now().toString() };
+            setRoute('review', { page: reviewPage(repoId(repo), number), query });
+            setMainView('review');
+            return;
+        }
+        await worktreeActions.showAnyWorktree(place.worktree);
+        if (place.kind === 'file') {
+            openFile(place.path, place.line, undefined, place.worktree);
+            return;
+        }
+        const { pr, file, line } = place;
+        openExtra(place.worktree, { key: `d:${file.path}`, kind: 'diff', pr, file, line, nonce: Date.now() });
+    };
     /**
-     * A click on a notification: show the worktree (and the agent tab), or the Dashboard. When the worktree is in
-     * another project, that project becomes active first.
+     * A click on a notification: show the worktree (and the agent tab), the answer about lines of code, or the Dashboard.
+     * When the worktree is in another project, that project becomes active first.
      */
     const openNotificationTarget = (target: NotificationTarget | undefined) => {
         if (!target) return;
         if (target.view === 'dashboard' || target.view === 'automations') {
             setMainView(target.view);
+            return;
+        }
+        if (target.view === 'answer') {
+            void openAnswer(target.id).catch(err => setError(errorText(err)));
             return;
         }
         const { worktreePath, sessionId } = target;

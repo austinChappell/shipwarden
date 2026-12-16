@@ -89,7 +89,12 @@ import type { Plan, PlanExploreRequest, PlanExploreResult } from './plans';
 import type { GroupReviewAnswer, GroupReviewRequest, PrGroup } from './pr-groups';
 
 /** Where a click on a notification goes. */
-export type NotificationTarget = { view: 'worktree'; worktreePath: string; sessionId?: string } | { view: 'dashboard' } | { view: 'automations' };
+export type NotificationTarget =
+    | { view: 'worktree'; worktreePath: string; sessionId?: string }
+    | { view: 'dashboard' }
+    | { view: 'automations' }
+    /** A chat or a question about lines of code. The page keeps the place of each ID. */
+    | { view: 'answer'; id: string };
 
 /** A notification that the page asks the main process to show. */
 export interface NotificationRequest {

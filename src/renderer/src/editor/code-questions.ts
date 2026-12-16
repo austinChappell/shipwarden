@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { canSaveCode, codeAskPrompt, type SavedCodeAnswer } from '@shared/ask-agent';
 import type { AgentQuestion } from '../components/DiffView';
+import { reportAgentAnswer } from '../agent-answers';
 import { errorText } from '../util';
 
 const EMPTY: AgentQuestion[] = [];
@@ -109,11 +110,14 @@ class CodeQuestionStore {
     private async run(root: string, question: AgentQuestion, onError: (message: string) => void): Promise<void> {
         const { path, id } = question;
         const code = this.codes.get(id) ?? '';
+        const place = { kind: 'file', worktree: root, path, line: question.line } as const;
+        const isRunning = () => this.list(root, path).some(item => item.id === id && item.status === 'running');
         this.change(root, path, id, { status: 'running', error: undefined, answer: undefined });
         const prompt = codeAskPrompt({ path, startLine: question.startLine, endLine: question.line, code, question: question.question });
         try {
             const result = await window.shipwarden.ask.run({ id, worktree: root, prompt });
             const answeredAt = Date.now();
+            const running = isRunning();
             this.set(root, path, list =>
                 list.map(item =>
                     item.id === id && item.status === 'running'
@@ -121,6 +125,7 @@ class CodeQuestionStore {
                         : item
                 )
             );
+            if (running) reportAgentAnswer({ id, agent: result.agent, answer: result.answer, path, place });
             // A cancelled run rejects, so each answer here is a real answer. Very long code stays only in memory.
             if (canSaveCode(code)) {
                 const saved: SavedCodeAnswer = {
@@ -138,9 +143,10 @@ class CodeQuestionStore {
                 window.shipwarden.ask.saveCodeAnswer(saved).catch(err => onError(`The answer was not saved. ${errorText(err)}`));
             }
         } catch (err) {
-            this.set(root, path, list =>
-                list.map(item => (item.id === id && item.status === 'running' ? { ...item, status: 'error', error: errorText(err) } : item))
-            );
+            const error = errorText(err);
+            const running = isRunning();
+            this.set(root, path, list => list.map(item => (item.id === id && item.status === 'running' ? { ...item, status: 'error', error } : item)));
+            if (running) reportAgentAnswer({ id, error, path, place });
         }
     }
 

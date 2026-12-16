@@ -185,6 +185,9 @@ The main process connects to the helper socket when the helper runs (see "Backgr
   messages into each prompt.
 - `comment-chat-store.ts` keeps the chats in memory for the app session. A chat stays when the diff makes its zone
   again. A thread chat uses the thread ID. A pending comment has no ID, so its chat uses its file and lines.
+- The user can open a different page while the agent works. The chat continues, and a notification tells the user about
+  the answer (see "Notifications"). The questions of "Ask agent" in a pull request diff do the same
+  (`diff-question-store.ts`).
 - "Use as reply" puts an answer into the reply box of a thread. "Use as comment" opens the edit box of a pending
   comment with the answer. The user saves the text.
 
@@ -662,7 +665,12 @@ ShipWarden ignores it.
   macOS sound. `NotificationService` keeps a reference to each open notification, so its click handler stays. A click
   brings the window to the front and sends `notifications:clicked` with the target (a worktree and an agent tab, or
   the Dashboard). The sound preview uses `afplay`.
-- Events: an agent needs input or finished (not when the user looks at that agent), CI finished (`ciChanges`: the
+- "Agent answered in a diff or a file" (`agentAnswer`): an agent answered a chat about a review comment, or an "Ask
+  agent" question in a pull request diff or in the editor, or its run failed. The stores call `reportAgentAnswer`
+  (`agent-answers.ts`). No notification shows while the app has the focus and the chat is on the screen
+  (`isAnswerOnScreen`), or when the user stops the run. A click opens the file at the line. The target has only the ID.
+  The page keeps the place of each ID for the app session.
+- Other events: an agent needs input or finished (not when the user looks at that agent), CI finished (`ciChanges`: the
   checks of a worktree pull request went from waiting to a result, between two loads of the PR summaries), and new
   Dashboard items (`dashboardStore.onNews`: items that no earlier refresh had, without hidden authors and seen
   comments; one notification for each refresh, and none for the first refresh of a project).

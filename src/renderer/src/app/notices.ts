@@ -1,6 +1,7 @@
 import type { NotificationTarget } from '@shared/api';
 import type { NotificationEvent } from '@shared/notifications';
 import type { TerminalSession } from '@shared/terminal';
+import type { AgentAnswerNews } from '../agent-answers';
 
 /** The content of a macOS notification, before the settings filter it. */
 export interface Notice {
@@ -26,6 +27,18 @@ export function agentNotice(
         title: state === 'waiting' ? `${name} needs your input` : `${name} is done`,
         body: message ? message.slice(0, 180) : state === 'waiting' ? 'The agent is waiting for you.' : 'The agent finished its turn.',
         target: session.worktreePath ? { view: 'worktree', worktreePath: session.worktreePath, sessionId: session.id } : undefined
+    };
+}
+
+/** Returns the notification for an agent that answered a chat or a question about lines of code, or that failed. */
+export function answerNotice({ id, agent, answer, error, path, place }: AgentAnswerNews): Notice {
+    const file = path?.split('/').pop();
+    const about = file ? ` about ${file}` : '';
+    return {
+        event: 'agentAnswer',
+        title: error === undefined ? `${agent ?? 'The agent'} answered${about}` : `The agent did not answer${about}`,
+        body: (error ?? answer ?? '').trim().slice(0, 180),
+        target: place && { view: 'answer', id }
     };
 }
 

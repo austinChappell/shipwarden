@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentNotice, ciNotice, dashboardNotice } from './notices';
+import { agentNotice, answerNotice, ciNotice, dashboardNotice } from './notices';
 
 describe('agentNotice', () => {
     const session = { id: 's1', title: 'Claude Code', worktreePath: '/w' };
@@ -31,6 +31,26 @@ describe('agentNotice', () => {
 
     it('opens the agent tab of the worktree', () => {
         expect(agentNotice(session, {}, 'done').target).toEqual({ view: 'worktree', worktreePath: '/w', sessionId: 's1' });
+    });
+});
+
+describe('answerNotice', () => {
+    const place = { kind: 'file', worktree: '/w', path: 'src/a.ts', line: 3 } as const;
+
+    it('names the agent and the file, and opens the answer', () => {
+        expect(answerNotice({ id: 'q1', agent: 'Claude Code', answer: 'Because.', path: 'src/a.ts', place })).toEqual({
+            event: 'agentAnswer',
+            title: 'Claude Code answered about a.ts',
+            body: 'Because.',
+            target: { view: 'answer', id: 'q1' }
+        });
+    });
+
+    it('tells about a run that failed', () => {
+        const notice = answerNotice({ id: 'q1', error: 'The agent gave no answer.' });
+        expect(notice.title).toBe('The agent did not answer');
+        expect(notice.body).toBe('The agent gave no answer.');
+        expect(notice.target).toBeUndefined();
     });
 });
 
