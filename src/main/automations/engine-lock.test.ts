@@ -73,8 +73,11 @@ beforeEach(() => {
     writeFileSync(script, CHILD);
 });
 
-afterEach(() => {
-    for (const child of children.splice(0)) child.kill('SIGKILL');
+afterEach(async () => {
+    const started = children.splice(0);
+    for (const child of started) child.kill('SIGKILL');
+    // A live child writes heartbeat files. Wait for its exit, or it can add a file while the folder is being removed.
+    await Promise.all(started.map(exited));
     rmSync(folder, { recursive: true, force: true });
 });
 
