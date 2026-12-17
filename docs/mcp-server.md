@@ -145,7 +145,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 | PR groups | `group_review_run`, `group_review_get`, `group_review_send`, `group_prompt`, `group_review_comment_edit`, `group_review_comment_remove`, `group_review_clear`, `group_pr_remove` |
 | Automations | `automation_list`, `automation_get`, `automation_create`, `automation_save`, `automation_status`, `automation_station`, `automation_remove`, `automation_run` |
 | Factories and blueprints | `factory_list`, `factory_get`, `factory_create`, `factory_update`, `factory_remove`, `factory_map`, `blueprint_list`, `blueprint_get`, `blueprint_apply`, `blueprint_export` |
-| Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_review`, `pr_merge`, `pr_update`, `pr_reply` |
+| Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_review`, `pr_merge`, `pr_update`, `pr_reviewer_request`, `pr_reply` |
 | Agent reviews | `review_run`, `review_approve`, `review_get`, `review_reviewers` |
 | Tasks | `task_connections`, `task_list`, `task_get`, `task_progress`, `task_pr_list`, `task_pr_link`, `task_pr_unlink`, `task_create`, `task_update`, `task_status`, `task_comment` |
 
@@ -155,6 +155,8 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 - A `plan` is an ID or a title. A `step` is an ID, a number (1 is the first step), or a title.
 - The `pr_*` tools take a `number` and a `repo` (a project folder, its name, or `owner/name`). Without them, they use the
   pull request of the branch of this worktree.
+- `pr_reviewer_request` asks for a review. Without `reviewers`, it asks each user that reviewed the pull request and that
+  has no pending request. Use it after you push the changes for a review.
 - `review_run` starts an agent review of a pull request in the window. Specialist reviewers (IDs from
   `review_reviewers`) each review one area, then the check rounds check the review. The comments wait in the review of
   the user. Nothing goes to the code host. `wait` returns the result. Else, `review_get` returns it.

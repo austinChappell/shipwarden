@@ -570,6 +570,11 @@ export class GitLabService implements SourceHost {
                 const login = change.kind === 'assignee' ? change.login : change.reviewer.login;
                 const [mr, id] = await Promise.all([this.client.request<GlMergeRequest>('GET', base), this.userId(login)]);
                 const current = ((change.kind === 'assignee' ? mr.assignees : mr.reviewers) ?? []).map(user => user.id);
+                if (change.kind === 'reviewer' && change.add && current.includes(id)) {
+                    // An update with the same reviewers does nothing. GitLab has only a quick action for a new review request.
+                    await this.client.request('POST', `${base}/notes`, { body: `/request_review @${login}` });
+                    return;
+                }
                 const next = change.add ? [...new Set([...current, id])] : current.filter(item => item !== id);
                 await this.client.request('PUT', base, change.kind === 'assignee' ? { assignee_ids: next } : { reviewer_ids: next });
                 return;

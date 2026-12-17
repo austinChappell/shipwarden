@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Check, Pencil, Plus, Search, Settings2, Users, X } from 'lucide-react';
+import { Check, Pencil, Plus, RefreshCw, Search, Settings2, Users, X } from 'lucide-react';
 import { targetKey, type GitHubLabel, type PullRequest, type RepoTarget, type RequestedReviewer } from '@shared/github';
+import { reReviewers, reviewedBy } from '@shared/re-review';
 import { changePullRequest } from '../github/pull-request-mutations';
 import { keyRoots } from '../query-client';
 import { errorText, optionalErrorText } from '../util';
@@ -246,7 +247,7 @@ function MetaRow({ title, picker, empty, card, children }: { title: string; pick
 }
 
 /**
- * A value of a meta row as a chip, with an optional button that removes it. A `label` chip uses the label palette.
+ * A value of a meta row as a chip, with optional buttons: one that asks for a new review, and one that removes the value. A `label` chip uses the label palette.
  * The palette color comes from the label name. The color of the label on GitHub does not apply.
  */
 function Chip({
@@ -254,19 +255,26 @@ function Chip({
     label,
     tone = 'neutral',
     onRemove,
+    onRequestAgain,
     title
 }: {
     children: ReactNode;
     label?: string;
     tone?: ChipTone;
     onRemove?(): void;
+    onRequestAgain?(): void;
     title?: string;
 }) {
     return (
         <UiChip tone={label !== undefined ? 'label' : tone} labelIndex={label !== undefined ? labelIndex(label) : undefined} title={title} className="pr-chip">
             {children}
+            {onRequestAgain && (
+                <button type="button" className="pr-chip-action" title="Request a new review" aria-label="Request a new review" onClick={onRequestAgain}>
+                    <RefreshCw size={11} strokeWidth={2} />
+                </button>
+            )}
             {onRemove && (
-                <button type="button" className="pr-chip-remove" title="Remove" aria-label="Remove" onClick={onRemove}>
+                <button type="button" className="pr-chip-action" title="Remove" aria-label="Remove" onClick={onRemove}>
                     <X size={11} strokeWidth={2} />
                 </button>
             )}
@@ -281,19 +289,6 @@ const REVIEW_STATE: Record<string, string> = { APPROVED: 'approved', CHANGES_REQ
 
 /** The chip tone of each review state. Only "changes requested" uses the review tone. */
 const REVIEW_TONE: Record<string, ChipTone> = { APPROVED: 'success', CHANGES_REQUESTED: 'review' };
-
-/** The latest review state of each reviewer that is not the author, from the newest review to the oldest. */
-function reviewedBy(pr: PullRequest): Map<string, string> {
-    const states = new Map<string, string>();
-    for (const review of [...pr.reviews].reverse()) {
-        const login = review.author?.login;
-        if (!login || login === pr.author?.login || states.has(login)) continue;
-        // A comment does not replace an earlier approval or request for changes.
-        if (review.state === 'COMMENTED' && [...pr.reviews].some(item => item.author?.login === login && item.state !== 'COMMENTED')) continue;
-        states.set(login, review.state);
-    }
-    return states;
-}
 
 /** A change that the sidebar shows before GitHub confirms it. `sent` is true when the request is done. */
 interface PendingChange {
@@ -388,6 +383,7 @@ export function PullRequestMeta({
     const manage = pr.viewerCanManage;
 
     const reviewed = reviewedBy(pr);
+    const askAgain = new Set(manage && pr.state === 'OPEN' ? reReviewers({ ...pr, reviewRequests: shown.reviewRequests }) : []);
     const requestedUsers = new Set(shown.reviewRequests.filter(item => item.kind === 'user').map(item => item.login));
     // The reviewer picker has users and teams. A team value is "team:" and the slug. A login cannot have ":".
     const requestedReviewers = new Set(shown.reviewRequests.map(item => (item.kind === 'team' ? `${TEAM_PREFIX}${item.login}` : item.login)));
@@ -477,7 +473,13 @@ export function PullRequestMeta({
                     ...[...reviewed]
                         .filter(([login]) => !requestedUsers.has(login))
                         .map(([login, state]) => (
-                            <Chip key={`reviewed:${login}`} tone={REVIEW_TONE[state] ?? 'neutral'}>
+                            <Chip
+                                key={`reviewed:${login}`}
+                                tone={REVIEW_TONE[state] ?? 'neutral'}
+                                onRequestAgain={
+                                    askAgain.has(login) ? () => onChange({ kind: 'reviewer', reviewer: { kind: 'user', login }, add: true }) : undefined
+                                }
+                            >
                                 {login}
                                 <span className="pr-chip-state">· {REVIEW_STATE[state] ?? state.toLowerCase()}</span>
                             </Chip>

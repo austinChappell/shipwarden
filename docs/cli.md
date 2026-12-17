@@ -43,7 +43,7 @@ one command.
 | Automations | `automation list`, `automation get <automation>`, `automation create <description>`, `automation save --automation <json>`, `automation status <automation> <on\|off\|dry-run>`, `automation station <automation> <station\|none\|auto>`, `automation remove <automation>`, `automation run <automation>` |
 | Factories | `factory list`, `factory get <factory>`, `factory create <name> --repo <repo>`, `factory update <factory>`, `factory remove <factory>`, `factory map [factory]` |
 | Blueprints | `blueprint list`, `blueprint get <blueprint>`, `blueprint apply [blueprint] [--json <json>] [--factory <factory>]`, `blueprint export [name] [--factory <factory>]` |
-| Pull requests | `pr list`, `pr get [number]`, `pr checks [number]`, `pr stack [number]`, `pr review [number] --event <approve\|request-changes\|comment>`, `pr merge [number]`, `pr update [number]`, `pr reply [number] --comment <id> --body <text>` |
+| Pull requests | `pr list`, `pr get [number]`, `pr checks [number]`, `pr stack [number]`, `pr review [number] --event <approve\|request-changes\|comment>`, `pr merge [number]`, `pr update [number]`, `pr reviewer request [number] [--reviewers <logins>]`, `pr reply [number] --comment <id> --body <text>` |
 | Agent reviews | `review run [number] [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `review approve [number] [--cancel]`, `review get [number]`, `review reviewers [--repo <repo>]` |
 | Tasks | `task connections`, `task list`, `task get`, `task progress`, `task pr list`, `task pr link [pr]`, `task pr unlink <pr>`, `task create <title>`, `task update`, `task status <status>`, `task comment <body>` |
 | Other | `skill [install [--dir <folder>]]` |
@@ -87,6 +87,9 @@ shipwarden review run 42 --reviewers security --reviewers architecture --rounds 
 # Approve pull request 42 when its running agent review finishes without comments.
 shipwarden review approve 42
 
+# Ask the users that reviewed pull request 42 for a new review.
+shipwarden pr reviewer request 42
+
 # Turn an automation off.
 shipwarden automation status nightly-review off
 
@@ -117,6 +120,9 @@ Values:
   requests of the group get the prompt.
 - A `pr` command without a number uses the pull request of the branch of the worktree. `--repo` is a project folder,
   its name, or `owner/name`.
+- `pr reviewer request` asks for a review. Without `--reviewers`, it asks each user that reviewed the pull request and
+  that has no pending request. A value of `--reviewers` is a login, or `team:<slug>`. Bitbucket has no API to request a
+  new review from a user that reviewed already.
 - A `review` command finds the pull request in the same way as a `pr` command. `review run` puts the comments and the
   summary into the review of the user in the window. Nothing goes to the code host. The user accepts or removes each
   comment, then submits the review. Without `--reviewers` and `--rounds`, the review uses the defaults of the

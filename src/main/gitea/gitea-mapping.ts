@@ -306,6 +306,17 @@ export function latestVerdicts(reviews: readonly GtReview[]): Map<string, 'APPRO
 }
 
 /**
+ * True when a requested reviewer must still review: the user has no verdict, or a review request is newer than the verdict.
+ * Gitea gives a review request as a review of the requested user.
+ */
+function waitsForReview(reviews: readonly GtReview[], user: GtUser): boolean {
+    const newest = reviews
+        .filter(review => sameUser(review.user, user) && !review.dismissed && ['APPROVED', 'REQUEST_CHANGES', 'REQUEST_REVIEW'].includes(review.state))
+        .reduce<GtReview | undefined>((latest, review) => (latest && latest.id > review.id ? latest : review), undefined);
+    return !newest || newest.state === 'REQUEST_REVIEW';
+}
+
+/**
  * The review decision of a pull request from its reviews.
  * - "changes requested": a user's newest verdict asks for changes.
  * - "approved": at least one approval and no request for changes.
@@ -487,7 +498,6 @@ export function mapPullRequest(parts: PullRequestParts): { pullRequest: PullRequ
             url: review.html_url ?? url
         }));
     const requested = pr.requested_reviewers ?? [];
-    const verdicts = latestVerdicts(parts.reviews);
     const state = pullRequestState(pr);
     const methods = giteaMergeMethods(parts.repoInfo ?? {});
     const canPush = parts.repoInfo?.permissions ? !!parts.repoInfo.permissions.push : true;
@@ -524,7 +534,7 @@ export function mapPullRequest(parts: PullRequestParts): { pullRequest: PullRequ
             commitCount: parts.commits.length,
             checkCount: parts.checkCount ?? 0,
             assignees: (pr.assignees ?? []).map(userOf).filter((user): user is GitHubUser => !!user),
-            reviewRequests: requested.filter(user => !verdicts.has(user.login.toLowerCase())).map(user => ({ kind: 'user' as const, login: user.login })),
+            reviewRequests: requested.filter(user => waitsForReview(parts.reviews, user)).map(user => ({ kind: 'user' as const, login: user.login })),
             viewerIsRequested: viewer ? !draft && requested.some(user => sameUser(user, viewer)) : undefined,
             labels: (pr.labels ?? []).map(labelOf),
             viewerCanUpdate: true,

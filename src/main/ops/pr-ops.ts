@@ -1,5 +1,16 @@
 import { basename } from 'path';
-import type { CheckRun, MergeMethod, PullRequest, PullRequestFilter, RepoRef, RepoTarget, ReviewEvent } from '@shared/github';
+import type {
+    CheckRun,
+    MergeMethod,
+    PullRequest,
+    PullRequestChange,
+    PullRequestFilter,
+    RepoRef,
+    RepoTarget,
+    RequestedReviewer,
+    ReviewEvent
+} from '@shared/github';
+import { reReviewers, reviewedBy } from '@shared/re-review';
 import { stackEntryOf, stackText } from '@shared/pr-stack';
 import { CliError } from '../cli/cli-server';
 import { appliedChange, changeText, clip, pullRequestChanges, pullRequestSummary, threadOf, type McpWorktree } from '../mcp/tools';
@@ -61,6 +72,29 @@ export async function repoRefOf(call: OpCall, place: PrPlace): Promise<RepoRef |
 
 export function openPullRequest(pr: PullRequest): void {
     if (pr.state !== 'OPEN') throw new CliError('badRequest', `Pull request #${pr.number} is ${pr.state.toLowerCase()}.`);
+}
+
+/** Returns the reviewers of the input, else the users that can review the pull request again. */
+function requestedReviewersOf(call: OpCall, pr: PullRequest): RequestedReviewer[] {
+    const raw = call.input.reviewers;
+    const texts = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && !!item.trim()) : [];
+    const given = [...new Set(texts.map(item => item.trim()))];
+    if (given.length === 0) {
+        const again = reReviewers(pr);
+        if (again.length > 0) return again.map(login => ({ kind: 'user', login }));
+        throw new CliError('badRequest', `No user can review #${pr.number} again: no reviews, or the requests are pending. Give the reviewers.`);
+    }
+    return given.map((value): RequestedReviewer => {
+        const reviewer: RequestedReviewer = value.startsWith('team:') ? { kind: 'team', login: value.slice(5).trim() } : { kind: 'user', login: value };
+        if (!reviewer.login) throw new CliError('badRequest', 'Give the slug of the team after "team:".');
+        if (reviewer.kind === 'user' && reviewer.login === pr.author?.login) {
+            throw new CliError('badRequest', `${reviewer.login} is the author of #${pr.number}. The author cannot review the pull request.`);
+        }
+        if (pr.host === 'bitbucket' && reviewedBy(pr).has(reviewer.login)) {
+            throw new CliError('badRequest', `${reviewer.login} reviewed #${pr.number}. The Bitbucket API cannot request a new review.`);
+        }
+        return reviewer;
+    });
 }
 
 export const PR_OPS: Record<string, OpHandler> = {
@@ -171,6 +205,20 @@ export const PR_OPS: Record<string, OpHandler> = {
         }
         const changed = changes.map(changeText);
         return { message: `Changed #${pr.number}: ${changed.join(', ')}.`, number: pr.number, url: pr.url, changed };
+    },
+
+    async 'pr.reviewer.request'(call) {
+        const { place, pr } = await pullRequestOf(call);
+        openPullRequest(pr);
+        const reviewers = requestedReviewersOf(call, pr);
+        const names = reviewers.map(reviewer => (reviewer.kind === 'team' ? `team ${reviewer.login}` : reviewer.login));
+        await call.approve(`Request a review of #${pr.number} "${clip(pr.title, 80)}" in ${place.label} from ${names.join(', ')}`);
+        for (const reviewer of reviewers) {
+            const change: PullRequestChange = { kind: 'reviewer', reviewer, add: true };
+            await call.service.pullRequests.change(place.target, pr.number, change);
+            call.service.pullRequests.changed({ kind: 'changed', pr, change });
+        }
+        return { message: `Requested a review of #${pr.number} from ${names.join(', ')}.`, number: pr.number, url: pr.url, reviewers };
     },
 
     async 'pr.reply'(call) {

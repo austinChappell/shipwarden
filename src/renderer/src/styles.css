@@ -2780,7 +2780,7 @@ textarea.review-body {
     padding: 0;
 }
 
-.pr-chip-remove {
+.pr-chip-action {
     display: grid;
     place-items: center;
     margin-right: -4px;
@@ -2793,7 +2793,7 @@ textarea.review-body {
     cursor: pointer;
 }
 
-.pr-chip-remove:hover {
+.pr-chip-action:hover {
     opacity: 1;
 }
 
