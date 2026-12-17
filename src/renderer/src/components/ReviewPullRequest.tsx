@@ -780,6 +780,7 @@ export function ReviewPullRequest({
                             agentReview={{
                                 running: agentReview?.status === 'running',
                                 progress: agentReview?.status === 'running' ? agentReview.progress : undefined,
+                                steps: agentReview?.status === 'running' ? agentReview.steps : undefined,
                                 defaultStrictness,
                                 run: runAgentReview,
                                 choose: () => setReviewersOpen(true),

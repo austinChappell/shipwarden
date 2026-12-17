@@ -13186,6 +13186,66 @@ button.pr-summary-cell:hover {
     gap: 8px;
 }
 
+/* The progress of a running agent review: one bullet for each reviewer and each check round. */
+.agent-review-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12.5px;
+}
+
+.agent-review-step {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.agent-review-step-dot {
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--border);
+}
+
+.agent-review-step.running .agent-review-step-dot {
+    background: var(--pending);
+    animation: pulse 1.4s ease-in-out infinite;
+}
+
+.agent-review-step.done .agent-review-step-dot {
+    background: var(--ok);
+}
+
+.agent-review-step.failed .agent-review-step-dot {
+    background: var(--danger);
+}
+
+.agent-review-step-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.agent-review-step-state {
+    margin-left: auto;
+    color: var(--muted);
+}
+
+.agent-review-step.waiting .agent-review-step-name {
+    color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .agent-review-step.running .agent-review-step-dot {
+        animation: none;
+    }
+}
+
 /* The review buttons have the width of their text. They are at the right of the card. */
 .review-decisions {
     display: flex;

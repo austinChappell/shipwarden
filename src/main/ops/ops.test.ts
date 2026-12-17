@@ -1428,6 +1428,16 @@ describe('agent review operations', () => {
         const result = await run('review.get');
         expect(result.message).toBe('The agent review of #7 is running: Check round is running.');
     });
+
+    it('lists the steps of a running review', async () => {
+        const steps = [
+            { key: 'reviewer:security', name: 'Security', state: 'failed' as const, error: 'The agent stopped.' },
+            { key: 'check:1', name: 'Check round', state: 'running' as const }
+        ];
+        const { run } = setup({ agentReviews: [{ status: 'running', steps, comments: [] }] });
+        const result = await run('review.get');
+        expect(result.message).toBe('The agent review of #7 is running.\n- Security: Failed. The agent stopped.\n- Check round: Running');
+    });
 });
 
 describe('group.review.run', () => {

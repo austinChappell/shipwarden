@@ -2,7 +2,7 @@ import type { AgentReviewSnapshot, CliResult } from '@shared/cli';
 import { pluralize } from '@shared/format';
 import type { RepoRef } from '@shared/github';
 import { isReviewStrictness } from '@shared/review-strictness';
-import { normalizeReviewSwarm, swarmPlan, swarmPlanText } from '@shared/review-swarm';
+import { normalizeReviewSwarm, SWARM_STEP_TEXT, swarmPlan, swarmPlanText } from '@shared/review-swarm';
 import { waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
@@ -25,7 +25,8 @@ export function agentReviewText(number: number, review: AgentReviewSnapshot): st
     if (review.status === 'none') return `#${number} has no agent review. Start one with review.run.`;
     if (review.status === 'running') {
         const approve = review.autoApprove?.status === 'waiting' ? ' ShipWarden approves the pull request if the review has no comments.' : '';
-        return `The agent review of #${number} is running${review.progress ? `: ${review.progress}` : ''}.${approve}`;
+        const steps = (review.steps ?? []).map(step => `- ${step.name}: ${SWARM_STEP_TEXT[step.state]}${step.error ? `. ${step.error}` : ''}`);
+        return [`The agent review of #${number} is running${review.progress ? `: ${review.progress}` : ''}.${approve}`, ...steps].join('\n');
     }
     const lines: string[] = [];
     if (review.status === 'error') lines.push(`The agent review of #${number} failed: ${review.error ?? 'unknown error'}`);

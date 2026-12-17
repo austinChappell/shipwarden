@@ -12,7 +12,7 @@ import {
     type RepoTarget
 } from '@shared/github';
 import { agentCommentApplies, reviewBody, withoutAgentTexts, type ParsedReview } from '@shared/agent-review';
-import { runReviewSwarm, swarmPlan, type SwarmChoice, type SwarmPlan } from '@shared/review-swarm';
+import { runReviewSwarm, swarmPlan, type SwarmChoice, type SwarmPlan, type SwarmStep } from '@shared/review-swarm';
 import { keyRoots, queryClient } from '../query-client';
 import { defaultReviewStrictness, reviewSwarmSettings } from './review-strictness';
 import { errorText } from '../util';
@@ -26,6 +26,8 @@ export type AgentReviewState =
           id: string;
           /** The progress for the user, for example "2 of 4 reviewers are done". */
           progress?: string;
+          /** All reviewers and check rounds of the review. Missing until the plan is known. */
+          steps?: SwarmStep[];
       }
     | {
           status: 'done';
@@ -79,7 +81,10 @@ export function agentReviewSnapshot(state: ReviewState): AgentReviewSnapshot {
     const summary = state.agentTexts?.join('\n\n');
     const base = { comments, ...(summary ? { summary } : {}), ...(state.autoApprove ? { autoApprove: state.autoApprove } : {}) };
     if (!review) return { status: hasAgentReview(state) ? 'done' : 'none', ...base };
-    if (review.status === 'running') return { status: 'running', ...(review.progress ? { progress: review.progress } : {}), ...base };
+    if (review.status === 'running') {
+        const { progress, steps } = review;
+        return { status: 'running', ...(progress ? { progress } : {}), ...(steps ? { steps } : {}), ...base };
+    }
     if (review.status === 'error') return { status: 'error', error: review.error, ...base };
     const { status, agent, reviewers, rounds, failed } = review;
     return { status, agent, ...(reviewers ? { reviewers } : {}), ...(rounds ? { rounds } : {}), ...(failed ? { failed } : {}), ...base };
@@ -323,7 +328,10 @@ class ReviewStore {
                 },
                 progress => {
                     if (!this.isRun(repo, pr.number, id)) return;
-                    this.update(repo, pr.number, state => ({ ...state, agentReview: { status: 'running', id, progress: progress.text } }));
+                    this.update(repo, pr.number, state => ({
+                        ...state,
+                        agentReview: { status: 'running', id, progress: progress.text, steps: progress.steps }
+                    }));
                 }
             );
             // The user can cancel the run, or start a new run, while this run works.
