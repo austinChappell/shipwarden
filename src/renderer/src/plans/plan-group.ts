@@ -11,7 +11,7 @@ import {
     type PrGroup
 } from '@shared/pr-groups';
 import type { Plan, PlanStep } from '@shared/plans';
-import { cachedGroup, createGroup, loadGroups, updateGroup, useGroups } from '../github/pr-group-store';
+import { cachedGroup, createGroup, loadGroups, removeGroup, updateGroup, useGroups } from '../github/pr-group-store';
 import { cachedPlan, loadPlans, updatePlan } from './plan-queries';
 
 /** The pull requests of the steps, in the order of the steps. */
@@ -54,6 +54,22 @@ export async function syncPlanGroup(plan: Plan, pullRequests = planPullRequests(
         return updated ?? existing;
     }
     return createGroup({ ...newGroup(Date.now(), plan.title, pullRequests), planId: plan.id, note: planGroupNote(plan.title, pullRequests) });
+}
+
+/**
+ * Makes the PR group of a plan when the user asks for it, or updates the group that exists. The next pull requests of
+ * the plan go into the group too, also when the user turned the group off before.
+ */
+export async function openPlanGroup(plan: Plan): Promise<PrGroup> {
+    if (plan.noPrGroup) await updatePlan(plan.id, current => ({ ...current, noPrGroup: undefined }));
+    return syncPlanGroup(plan);
+}
+
+/** Deletes a group. The plan of the group does not make the group again with its next pull request. */
+export async function deleteGroup(groupId: string): Promise<void> {
+    const planId = cachedGroup(groupId)?.planId;
+    await removeGroup(groupId);
+    if (planId) await updatePlan(planId, plan => ({ ...plan, noPrGroup: true }));
 }
 
 /**

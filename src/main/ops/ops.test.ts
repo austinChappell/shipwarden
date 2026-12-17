@@ -6,6 +6,7 @@ import { EMPTY_LINKS, withLinks, withoutLink, type TaskPullRequest, type TaskPul
 import type { AgentReviewSnapshot, CliPageRequest, CliPageResult } from '@shared/cli';
 import { DEFAULT_REVIEW_SWARM, type ReviewSwarmSettings } from '@shared/review-swarm';
 import type { PullRequest } from '@shared/github';
+import type { ItemChatSnapshot } from '@shared/item-chat';
 import type { AgentPullRequestChange } from '@shared/mcp';
 import { OPS } from '@shared/ops';
 import { newPlan, newStep, type Plan } from '@shared/plans';
@@ -85,6 +86,8 @@ interface SetupOptions {
     agentReviews?: AgentReviewSnapshot[];
     /** The answers of the page to "group.review.state", in order. The last one repeats. */
     groupRuns?: NonNullable<CliPageResult['groupRun']>[];
+    /** The answers of the page to the chat requests, in order. The last one repeats. */
+    chats?: ItemChatSnapshot[];
 }
 
 function group(change: Partial<PrGroup> = {}): PrGroup {
@@ -128,6 +131,7 @@ function setup(options: SetupOptions = {}) {
     const answers = [...(options.answers ?? [])];
     const agentReviews = [...(options.agentReviews ?? [])];
     const groupRuns = [...(options.groupRuns ?? [])];
+    const chats = [...(options.chats ?? [])];
     const swarmRepos: string[][] = [];
     let time = 1000;
     let linkState: TaskPullRequestState = withLinks(EMPTY_LINKS, options.pullRequestLinks ?? []);
@@ -201,10 +205,17 @@ function setup(options: SetupOptions = {}) {
         },
         tasks: {
             connections: async () => [{ id: 'c1', pluginId: 'clickup', name: 'ClickUp', enabled: true, startStatus: 'In progress' } as never],
-            source: async () => ({ name: 'ClickUp', capabilities: { update: true, statuses: true, edit: true, comments: true, create: true } }) as never,
+            source: async () =>
+                ({ name: 'ClickUp', pluginId: 'clickup', capabilities: { update: true, statuses: true, edit: true, comments: true, create: true } }) as never,
             request: async <T>(_connectionId: string, method: string, params: unknown) => {
                 taskRequests.push({ method, params });
                 if (method === 'tasks/statuses') return [status('Open'), status('In review')] as T;
+                if (method === 'collections/list')
+                    return [
+                        { id: 'list1', name: 'Sprint' },
+                        { id: 'list2', name: 'Backlog', path: 'A' },
+                        { id: 'list3', name: 'backlog', path: 'B' }
+                    ] as T;
                 if (method === 'comments/list') return [] as T;
                 if (method === 'tasks/update') return { ...task, status: status('In review') } as T;
                 return task as T;
@@ -241,10 +252,15 @@ function setup(options: SetupOptions = {}) {
             if (request.action === 'review.approve') {
                 return { message: '', agentReview: { status: 'running', comments: [], ...(request.cancel ? {} : { autoApprove: { status: 'waiting' } }) } };
             }
+            if (request.action.startsWith('chat.')) {
+                const next = chats.length > 1 ? chats.shift() : chats[0];
+                return { message: 'Done.', chat: next ?? { running: false, messages: [] } };
+            }
             if (request.action === 'group.review.state') {
                 const next = groupRuns.length > 1 ? groupRuns.shift() : groupRuns[0];
                 return { message: '', groupRun: next ?? { status: 'idle' } };
             }
+            if (request.action === 'group.create') return { ...result, group: request.group };
             return request.action === 'plan.create' ? { ...result, plan: request.plan } : result;
         },
         now: () => {
@@ -597,6 +613,271 @@ describe('the plan operations', () => {
         const { run } = setup({ plans: [plan(), plan({ id: 'plan2' })] });
         await expect(run('plan.get', { plan: 'Login plan' })).rejects.toThrow('plan1, plan2');
         expect((await run('plan.get', { plan: 'plan2' })).message).toContain('1. First');
+    });
+});
+
+describe('the pull requests, the copies, and the decisions of a plan', () => {
+    const pr = { number: 3, url: 'https://github.com/o/app/pull/3', base: 'main' };
+    const ran = (change: Partial<Plan> = {}) =>
+        plan({
+            status: 'paused',
+            steps: [
+                { ...plan().steps[0], status: 'done', pr },
+                { ...plan().steps[1], status: 'failed' }
+            ],
+            ...change
+        });
+
+    it('assigns a pull request to a step, and names the pull request that it replaces', async () => {
+        const { run, pages, approvals } = setup({ plans: [ran()] });
+        await run('plan.step.pr.link', { plan: 'plan1', step: '2', pr: 'https://github.com/o/app/pull/7' });
+        await run('plan.step.pr.link', { plan: 'plan1', step: '1', pr: 'o/app#7' });
+        expect(approvals[0].summary).toBe('Link o/app#7 "Add login" to step 2 "Second" of the plan "Login plan".');
+        expect(approvals[1].summary).toContain('It replaces #3.');
+        expect(pages[0]).toEqual({
+            action: 'plan.step.pr.link',
+            planId: 'plan1',
+            stepId: 's2',
+            link: 'https://github.com/o/app/pull/7',
+            repos: ['/r/app', '/r/api']
+        });
+    });
+
+    it('refuses a pull request that the plan cannot get, before the approval', async () => {
+        const { run, approvals } = setup({ plans: [ran()] });
+        await expect(run('plan.step.pr.link', { plan: 'plan1', step: '2', pr: 'o/app#3' })).rejects.toThrow(
+            'Step 1 of the plan "Login plan" has o/app#3 already.'
+        );
+        await expect(run('plan.pr.add', { plan: 'plan1', pr: 'x/web#1' })).rejects.toThrow('has no clone of x/web');
+        await expect(run('plan.pr.add', { plan: 'plan1', pr: 'seven' })).rejects.toThrow('is not a pull request');
+        const draft = setup();
+        await expect(draft.run('plan.step.pr.link', { plan: 'plan1', step: '1', pr: 'o/app#7' })).rejects.toThrow('The plan is a draft.');
+        await expect(draft.run('plan.pr.add', { plan: 'plan1', pr: 'o/app#7' })).rejects.toThrow('The plan is a draft.');
+        const working = setup({ plans: [plan({ status: 'running', steps: [{ ...plan().steps[0], status: 'running' }] })] });
+        await expect(working.run('plan.step.pr.link', { plan: 'plan1', step: '1', pr: 'o/app#7' })).rejects.toThrow('The agent of step 1 is working.');
+        expect([...approvals, ...draft.approvals, ...working.approvals]).toEqual([]);
+    });
+
+    it('adds a pull request as a new step', async () => {
+        const { run, pages } = setup({ plans: [ran()] });
+        await run('plan.pr.add', { plan: 'plan1', pr: 'o/app#7' });
+        expect(pages).toEqual([{ action: 'plan.pr.add', planId: 'plan1', link: 'o/app#7', repos: ['/r/app', '/r/api'] }]);
+    });
+
+    it('makes a draft copy', async () => {
+        const { run, pages } = setup({ plans: [ran()] });
+        await run('plan.duplicate', { plan: 'plan1' });
+        const copy = (pages[0] as Extract<CliPageRequest, { action: 'plan.create' }>).plan;
+        expect(copy).toMatchObject({ title: 'Login plan (copy)', status: 'draft' });
+        expect(copy.id).not.toBe('plan1');
+        expect(copy.steps.map(step => [step.status, step.pr])).toEqual([
+            ['pending', undefined],
+            ['pending', undefined]
+        ]);
+    });
+
+    it('confirms a decision by its number, and opens it again', async () => {
+        const decisions = [{ id: 'd1', text: 'Use tokens', confirmed: false }];
+        const { run, pages } = setup({ plans: [plan({ decisions })] });
+        expect((await run('plan.get', { plan: 'plan1' })).message).toContain('1. Use tokens  (not confirmed)');
+        await run('plan.decision.confirm', { plan: 'plan1', decision: '1' });
+        await run('plan.decision.confirm', { plan: 'plan1', decision: 'use tokens', confirmed: false });
+        expect(pages).toMatchObject([
+            { edit: { kind: 'decision.confirm', decisionId: 'd1', confirmed: true } },
+            { edit: { kind: 'decision.confirm', decisionId: 'd1', confirmed: false } }
+        ]);
+        await expect(run('plan.decision.confirm', { plan: 'plan1', decision: '2' })).rejects.toThrow('has no decision "2"');
+    });
+});
+
+describe('the tasks of a plan', () => {
+    const target = { connectionId: 'c1', collectionId: 'list1', collectionName: 'Sprint' };
+
+    it('sets the task manager by the name of the collection, or with the selected one, and removes it', async () => {
+        const { run, pages, approvals } = setup();
+        await run('plan.task.target', { plan: 'plan1', connection: 'clickup', collection: 'sprint' });
+        await run('plan.task.target', { plan: 'plan1' });
+        await run('plan.task.target', { plan: 'plan1', clear: true });
+        expect(pages).toEqual([
+            { action: 'plan.edit', planId: 'plan1', edit: { kind: 'task.target', target } },
+            { action: 'plan.edit', planId: 'plan1', edit: { kind: 'task.target', target } },
+            { action: 'plan.edit', planId: 'plan1', edit: { kind: 'task.target' } }
+        ]);
+        expect(approvals[0].summary).toContain('"Sprint" of ClickUp');
+        await expect(run('plan.task.target', { plan: 'plan1', collection: 'Backlog' })).rejects.toThrow('list2 (A), list3 (B)');
+        await expect(run('plan.task.target', { plan: 'plan1', collection: 'x' })).rejects.toMatchObject({ code: 'notFound' });
+    });
+
+    it('links a task that exists, sets a new task, and removes the task', async () => {
+        const { run, pages } = setup({ plans: [plan({ taskTarget: target })] });
+        await run('plan.step.task', { plan: 'plan1', step: '2', task: 't1' });
+        await run('plan.step.task', { plan: 'plan1', step: '2', new: true });
+        await run('plan.step.task', { plan: 'plan1', step: '2', clear: true });
+        expect(pages).toMatchObject([
+            {
+                edit: {
+                    kind: 'step.task',
+                    stepId: 's2',
+                    task: { kind: 'existing', link: { connectionId: 'c1', pluginId: 'clickup', taskId: 't1', key: 'ENG-1' } }
+                }
+            },
+            { edit: { task: { kind: 'new' } } },
+            { edit: { task: { kind: 'none' } } }
+        ]);
+    });
+
+    it('refuses wrong values and states before the approval and before a request', async () => {
+        const { run, approvals } = setup();
+        await expect(run('plan.step.task', { plan: 'plan1', step: '1' })).rejects.toThrow('Give one value');
+        await expect(run('plan.step.task', { plan: 'plan1', step: '1', task: 't1', new: true })).rejects.toThrow('Give one value');
+        await expect(run('plan.step.task', { plan: 'plan1', step: '1', new: true })).rejects.toThrow('plan.task.target first');
+        const running = setup({
+            plans: [plan({ status: 'running', taskTarget: target, steps: [{ ...plan().steps[0], status: 'running' }, plan().steps[1]] })]
+        });
+        await expect(running.run('plan.step.task', { plan: 'plan1', step: '1', task: 't1' })).rejects.toThrow('started already');
+        await expect(running.run('plan.step.task', { plan: 'plan1', step: '2', new: true })).rejects.toThrow('not a draft');
+        await expect(running.run('plan.task.target', { plan: 'plan1' })).rejects.toThrow('not a draft');
+        expect([...approvals, ...running.approvals, ...running.taskRequests]).toEqual([]);
+        await running.run('plan.step.task', { plan: 'plan1', step: '2', task: 't1' });
+        expect(running.pages).toHaveLength(1);
+    });
+});
+
+describe('the chat operations', () => {
+    const question = { id: 'm1', role: 'user', text: 'Why?', at: 1 } as const;
+    const answer = { id: 'm2', role: 'agent', text: 'Because.', agent: 'Codex', at: 2 } as const;
+    const proposal = { changes: [{ text: 'Remove step 2: "Second"' }], applied: false };
+
+    it('sends a message with the repositories of the plan, and waits for the answer', async () => {
+        const chats = [
+            { running: false, messages: [] },
+            { running: true, messages: [question] },
+            { running: false, messages: [question, answer] }
+        ];
+        const { run, approvals, pages } = setup({ chats });
+        const result = await run('chat.send', { plan: 'Login plan', message: ' Why? ', wait: true });
+        expect(result.message).toContain('Because.');
+        expect(result.answer).toEqual(answer);
+        expect(approvals).toHaveLength(1);
+        expect(pages[1]).toEqual({
+            action: 'chat.send',
+            subject: { kind: 'plan', id: 'plan1' },
+            message: 'Why?',
+            repos: [
+                { name: 'app', path: '/r/app' },
+                { name: 'api', path: '/r/api' }
+            ]
+        });
+    });
+
+    it('needs one target, and refuses a second message while the agent writes', async () => {
+        const { run, approvals } = setup({ chats: [{ running: true, messages: [question] }] });
+        await expect(run('chat.send', { message: 'x' })).rejects.toThrow('Give the plan or the group');
+        await expect(run('chat.get', { plan: 'plan1', group: 'g1' })).rejects.toThrow('Do not give both');
+        await expect(run('chat.send', { group: 'g1', message: 'x' })).rejects.toThrow('chat.stop');
+        expect(approvals).toEqual([]);
+    });
+
+    it('reads a chat without an approval', async () => {
+        const { run, approvals } = setup({ chats: [{ running: false, messages: [question, { ...answer, proposal }] }] });
+        expect((await run('chat.get', { plan: 'plan1' })).message).toContain('- Remove step 2: "Second"');
+        expect(approvals).toEqual([]);
+    });
+
+    it('applies the newest proposal, and names the changes in the approval', async () => {
+        const { run, approvals, pages } = setup({ chats: [{ running: false, messages: [question, { ...answer, proposal }] }] });
+        await run('chat.apply', { plan: 'plan1' });
+        expect(approvals[0].summary).toContain('Remove step 2: "Second"');
+        expect(pages.at(-1)).toEqual({ action: 'chat.apply', subject: { kind: 'plan', id: 'plan1' }, messageId: 'm2' });
+    });
+
+    it('refuses an old or a missing proposal before the approval', async () => {
+        const old = setup({ chats: [{ running: false, messages: [{ ...answer, proposal: { ...proposal, problem: 'The plan changed.' } }] }] });
+        await expect(old.run('chat.apply', { plan: 'plan1' })).rejects.toThrow('The plan changed.');
+        const none = setup({ chats: [{ running: false, messages: [answer] }] });
+        await expect(none.run('chat.apply', { plan: 'plan1' })).rejects.toThrow('has no proposal');
+        expect([...old.approvals, ...none.approvals]).toEqual([]);
+    });
+
+    it('asks at each call before it stops or clears a chat', async () => {
+        const { run, approvals } = setup({ chats: [{ running: true, messages: [question] }] });
+        await run('chat.stop', { group: 'g1' });
+        await run('chat.clear', { group: 'g1' });
+        expect(approvals.map(item => item.once)).toEqual([true, true]);
+        await expect(setup().run('chat.stop', { group: 'g1' })).rejects.toThrow('No agent is working');
+    });
+});
+
+describe('the PR groups', () => {
+    it('lists the groups, and shows one with the steps of its plan', async () => {
+        const pr = { number: 7, url: 'https://github.com/o/app/pull/7', base: 'main' };
+        const { run, approvals } = setup({ plans: [plan({ steps: [plan().steps[0], { ...plan().steps[1], pr }] })] });
+        expect((await run('group.list')).message).toBe('g1  Login group  [2 PRs in 2 repositories]  plan: Login plan');
+        const result = await run('group.get', { group: 'Login group' });
+        expect(result.message).toContain('1. o/app#7  Add login  (step 2)');
+        expect(result.group).toMatchObject({
+            id: 'g1',
+            planId: 'plan1',
+            pullRequests: [
+                { key: 'o/app#7', position: 1, step: 2 },
+                { key: 'o/api#3', position: 2 }
+            ]
+        });
+        expect(approvals).toEqual([]);
+    });
+
+    it('creates a group with the pull requests in order, and each one only once', async () => {
+        const { run, pages, approvals, prCalls } = setup();
+        await run('group.create', { name: ' Release ', pullRequests: ['o/api#3', 'https://github.com/o/app/pull/7', 'O/API#3'], note: 'API first.' });
+        const created = (pages[0] as Extract<CliPageRequest, { action: 'group.create' }>).group;
+        expect(created).toMatchObject({ name: 'Release', note: 'API first.' });
+        expect(created.pullRequests.map(item => item.number)).toEqual([3, 7]);
+        expect(prCalls).toHaveLength(2);
+        expect(approvals[0].summary).toContain('"Release" with 2 pull requests');
+    });
+
+    it('makes the group of a plan', async () => {
+        const pr = { number: 7, url: 'https://github.com/o/app/pull/7', base: 'main' };
+        const { run, pages } = setup({ plans: [plan({ status: 'done', steps: [{ ...plan().steps[0], pr }] })] });
+        await run('group.create', { plan: 'Login plan' });
+        expect(pages).toEqual([{ action: 'group.create.plan', planId: 'plan1' }]);
+        await expect(run('group.create', { plan: 'Login plan', name: 'X' })).rejects.toThrow('Give only the plan');
+        await expect(setup().run('group.create', { plan: 'Login plan' })).rejects.toThrow('has no pull requests');
+        await expect(run('group.create', {})).rejects.toThrow('Give a name');
+    });
+
+    it('changes the name and the note, and asks for each delete', async () => {
+        const { run, pages, approvals } = setup();
+        await run('group.update', { group: 'g1', clearNote: true });
+        await run('group.remove', { group: 'g1' });
+        expect(pages).toEqual([
+            { action: 'group.update', groupId: 'g1', note: '' },
+            { action: 'group.remove', groupId: 'g1' }
+        ]);
+        expect(approvals[0]).not.toHaveProperty('once');
+        expect(approvals[1]).toMatchObject({ once: true });
+        await expect(run('group.update', { group: 'g1', clearNote: true, note: 'x' })).rejects.toThrow('Do not give both');
+        await expect(run('group.update', { group: 'g1' })).rejects.toThrow('Give a value to change');
+        await expect(run('group.update', { group: 'g1', name: ' ' })).rejects.toThrow('name of the PR group is empty');
+    });
+
+    it('adds and moves a pull request', async () => {
+        const { run, pages } = setup();
+        await run('group.pr.add', { group: 'g1', pr: 'o/app#8' });
+        await run('group.pr.move', { group: 'g1', pr: 'o/api#3', to: 1 });
+        expect(pages).toEqual([
+            {
+                action: 'group.pr.add',
+                groupId: 'g1',
+                pullRequest: { repo: expect.objectContaining({ owner: 'o', name: 'app' }), number: 8, title: 'Add login' }
+            },
+            { action: 'group.pr.move', groupId: 'g1', key: 'o/api#3', to: 0 }
+        ]);
+        await expect(run('group.pr.add', { group: 'g1', pr: 'o/app#7' })).rejects.toThrow('has o/app#7 already');
+        await expect(run('group.pr.move', { group: 'g1', pr: 'o/api#3', to: 3 })).rejects.toThrow('from 1 to 2');
+        const running = setup({ plans: [plan({ status: 'running' })] });
+        await expect(running.run('group.pr.move', { group: 'g1', pr: 'o/api#3', to: 1 })).rejects.toThrow('Pause the plan first');
+        expect(running.approvals).toEqual([]);
     });
 });
 

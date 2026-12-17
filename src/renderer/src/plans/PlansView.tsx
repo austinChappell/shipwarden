@@ -7,7 +7,10 @@ import { EmptyState } from '../components/EmptyState';
 import { Button, Card, Chip, PageHeader } from '../components/ui';
 import { formatAgo, pluralize } from '@shared/format';
 import type { RepoColor } from '@shared/settings';
-import { PLAN_STATUS_TONES, PlanPage } from './PlanPage';
+import { ItemChatButton, ItemChatPanel } from '../chat/ItemChatPanel';
+import { usePromptDraft } from '../chat/use-prompt-draft';
+import { canPromptStep } from './plan-actions';
+import { PLAN_PROMPT_ID, PLAN_STATUS_TONES, PlanPage } from './PlanPage';
 import { createPlan, usePlans } from './plan-queries';
 
 interface Props {
@@ -37,6 +40,8 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
     const open = route.page ? plans.find(plan => plan.id === route.page) : undefined;
     const openProject = open && projects.find(item => item.id === open.projectId);
 
+    const putIntoPrompt = usePromptDraft(`plan:${open?.id}`, PLAN_PROMPT_ID);
+
     const startPlan = async () => {
         const plan = newPlan(project.id, Date.now());
         // createPlan puts the plan in the cache at once, so the page can show it.
@@ -46,25 +51,37 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
     };
 
     if (open && openProject) {
+        const subject = { kind: 'plan', id: open.id } as const;
         return (
             <div className="plans-view">
                 <header className="form-page-back">
                     <Button variant="ghost" size="lg" className="view-back" icon={<ChevronLeft size={16} />} onClick={() => onRoute({})}>
                         Plans
                     </Button>
+                    <div className="page-header-space" />
+                    <ItemChatButton subject={subject} />
                 </header>
-                <div className="plans-scroll">
-                    <PlanPage
+                <div className="item-chat-layout">
+                    <div className="plans-scroll">
+                        <PlanPage
+                            key={open.id}
+                            plan={open}
+                            project={openProject}
+                            projects={projects}
+                            repoLabel={repoLabel}
+                            repoColor={repoColor}
+                            onOpenWorktree={onOpenWorktree}
+                            onClosed={() => onRoute({})}
+                            onOpenPlan={id => onRoute({ page: id })}
+                            onOpenGroup={onOpenGroup}
+                        />
+                    </div>
+                    <ItemChatPanel
                         key={open.id}
+                        subject={subject}
                         plan={open}
-                        project={openProject}
-                        projects={projects}
-                        repoLabel={repoLabel}
-                        repoColor={repoColor}
-                        onOpenWorktree={onOpenWorktree}
-                        onClosed={() => onRoute({})}
-                        onOpenPlan={id => onRoute({ page: id })}
-                        onOpenGroup={onOpenGroup}
+                        repos={openProject.repos.map(path => ({ name: repoLabel(path), path }))}
+                        onUsePrompt={!open.coordinator && open.status !== 'draft' && open.steps.some(canPromptStep) ? putIntoPrompt : undefined}
                     />
                 </div>
             </div>

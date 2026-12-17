@@ -27,6 +27,7 @@ const GROUPS: { prefix: string; title: string }[] = [
     { prefix: 'agent', title: 'Agents' },
     { prefix: 'plan', title: 'Plans' },
     { prefix: 'group', title: 'PR groups' },
+    { prefix: 'chat', title: 'Chats about a plan or a PR group' },
     { prefix: 'automation', title: 'Automations' },
     { prefix: 'factory', title: 'Factory' },
     { prefix: 'blueprint', title: 'Blueprints' },

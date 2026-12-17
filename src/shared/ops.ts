@@ -77,6 +77,14 @@ const GROUP: OpParam = {
     positional: true,
     description: 'The PR group: its ID, its name, or the ID or the title of its plan.'
 };
+const CHAT_TARGET: readonly OpParam[] = [
+    { name: 'plan', type: 'string', description: 'The plan of the chat: its ID or its title. Give the plan or the group.' },
+    {
+        name: 'group',
+        type: 'string',
+        description: 'The PR group of the chat: its ID, its name, or the ID or the title of its plan. Give the plan or the group.'
+    }
+];
 const FACTORY: OpParam = { name: 'factory', type: 'string', required: true, positional: true, description: 'The factory: its ID or its name.' };
 const AUTOMATION: OpParam = { name: 'automation', type: 'string', required: true, positional: true, description: 'The automation: its ID or its name.' };
 const PR_NUMBER: OpParam = {
@@ -130,7 +138,12 @@ const PLAN_OPTIONS: readonly OpParam[] = [
     { name: 'draftPullRequests', type: 'boolean', description: 'True opens the pull requests of the steps as drafts.' },
     { name: 'stack', type: 'boolean', description: 'True stacks the steps of one repository: each branch starts from the branch of the step before it.' },
     { name: 'keepAgents', type: 'boolean', description: 'True keeps the agent of a step after the step is done.' },
-    { name: 'watchCi', type: 'boolean', description: 'True: the agent of a step fixes the failed checks of its pull request. It applies only with keepAgents.' }
+    {
+        name: 'watchCi',
+        type: 'boolean',
+        description: 'True: the agent of a step fixes the failed checks of its pull request. It applies only with keepAgents.'
+    },
+    { name: 'prGroup', type: 'boolean', description: 'True puts the pull requests of the plan in a PR group. The default is true.' }
 ];
 
 export const OPS: readonly OpSpec[] = [
@@ -331,7 +344,8 @@ export const OPS: readonly OpSpec[] = [
     {
         name: 'plan.update',
         title: 'Change a plan',
-        description: 'Changes the title, the idea, or the options of a plan. Give only the values to change.',
+        description:
+            'Changes the title, the idea, or the options of a plan. Give only the values to change. In a plan that is done, only the title can change. The PR group of the plan gets the new title.',
         kind: 'write',
         params: [PLAN, { name: 'title', type: 'string', description: 'The new title.' }, ...PLAN_OPTIONS]
     },
@@ -341,6 +355,59 @@ export const OPS: readonly OpSpec[] = [
         description: 'Deletes a plan. The worktrees, the branches, and the pull requests of its steps stay.',
         kind: 'confirm',
         params: [PLAN]
+    },
+    {
+        name: 'plan.duplicate',
+        title: 'Duplicate a plan',
+        description: 'Makes a draft copy of a plan. The copy has the steps, the decisions, and the options, but no results of a run.',
+        kind: 'write',
+        params: [PLAN, { name: 'title', type: 'string', description: 'The title of the copy. Without it, the title of the plan with "(copy)".' }]
+    },
+    {
+        name: 'plan.pr.add',
+        title: 'Add a pull request to a plan',
+        description:
+            'Adds a pull request to a plan that ran. The pull request becomes a new done step at the end of the plan, and it goes into the PR group of the plan. Its repository must be in the project of the plan. To assign a pull request to a step that exists, use plan.step.pr.link.',
+        kind: 'write',
+        params: [PLAN, { ...PR_PARAM, required: true, positional: true }]
+    },
+    {
+        name: 'plan.decision.confirm',
+        title: 'Confirm a decision of a plan',
+        description: 'Confirms one decision of a draft plan, or opens it again. Get the decisions from plan.get. plan.approve confirms all decisions.',
+        kind: 'write',
+        params: [
+            PLAN,
+            {
+                name: 'decision',
+                type: 'string',
+                required: true,
+                positional: true,
+                description: 'The decision: its ID, its number (1 is the first decision), or its text.'
+            },
+            { name: 'confirmed', type: 'boolean', description: 'False opens the decision again. The default is true.' }
+        ]
+    },
+    {
+        name: 'plan.task.target',
+        title: 'Set the task manager of a plan',
+        description:
+            'Sets the task manager and the collection where a draft plan makes the new tasks of its steps. Get the IDs from task.connections with "collections".',
+        kind: 'write',
+        params: [
+            PLAN,
+            {
+                name: 'connection',
+                type: 'string',
+                description: 'The task manager connection: its ID or its name. Without it, the selected connection.'
+            },
+            {
+                name: 'collection',
+                type: 'string',
+                description: 'The collection: its ID, or its name when only one collection has it. Without it, the selected collection of the connection.'
+            },
+            { name: 'clear', type: 'boolean', description: 'True removes the task manager from the plan. Do not give the other values with it.' }
+        ]
     },
     {
         name: 'plan.approve',
@@ -399,9 +466,41 @@ export const OPS: readonly OpSpec[] = [
     {
         name: 'plan.step.move',
         title: 'Move a step of a plan',
-        description: 'Moves a step that did not start to a different position.',
+        description:
+            'Moves a step to a different position. A step that started can move only when the plan does not run and no step runs. The PR group of the plan gets the same order.',
         kind: 'write',
         params: [PLAN, STEP, { name: 'to', type: 'number', required: true, description: 'The new position. 1 is the first step.' }]
+    },
+    {
+        name: 'plan.step.task',
+        title: 'Set the task of a step',
+        description:
+            'Links a task that exists to a step that did not start, makes a new task for the step at the start of the plan, or removes the task from the step. Give one of "task", "new", or "clear". The tasks in the task manager do not change now.',
+        kind: 'write',
+        params: [
+            PLAN,
+            STEP,
+            { name: 'task', type: 'string', positional: true, description: 'The ID of a task that exists.' },
+            {
+                name: 'connection',
+                type: 'string',
+                description: 'The connection of the task: its ID or its name. Without it, the task manager of the plan, else the selected connection.'
+            },
+            {
+                name: 'new',
+                type: 'boolean',
+                description: 'True: ShipWarden makes a new task when the plan starts. The plan must be a draft with a task manager.'
+            },
+            { name: 'clear', type: 'boolean', description: 'True removes the task from the step. The task in the task manager stays.' }
+        ]
+    },
+    {
+        name: 'plan.step.pr.link',
+        title: 'Assign a pull request to a step',
+        description:
+            'Links a pull request to a step of a plan that ran. It replaces the pull request of the step. The step becomes done, and a running plan starts the next step. The PR group of the plan gets the pull request. The repository of the pull request must be in the project of the plan.',
+        kind: 'write',
+        params: [PLAN, STEP, { ...PR_PARAM, required: true, positional: true }]
     },
     {
         name: 'plan.step.continue',
@@ -426,6 +525,82 @@ export const OPS: readonly OpSpec[] = [
     },
 
     /* PR groups ------------------------------------------------------------------------------------------------------- */
+    {
+        name: 'group.list',
+        title: 'List the PR groups',
+        description: 'Lists the PR groups with their number of pull requests and their plan.',
+        kind: 'read',
+        params: []
+    },
+    {
+        name: 'group.get',
+        title: 'Get a PR group',
+        description:
+            'Returns a PR group: its name, its note, its plan, and its pull requests in the merge order. A pull request of a plan also has its step. Get the review with group.review.get.',
+        kind: 'read',
+        params: [GROUP]
+    },
+    {
+        name: 'group.create',
+        title: 'Create a PR group',
+        description:
+            'Creates a PR group from a list of pull requests in any repositories. The order of the list is the merge order. With "plan", it makes the PR group of a plan from the pull requests of its steps. If that group exists, it gets the pull requests that it does not have.',
+        kind: 'write',
+        params: [
+            { name: 'name', type: 'string', positional: true, description: 'The name of the group. It is necessary without "plan".' },
+            {
+                name: 'pullRequests',
+                type: 'strings',
+                description: 'The pull requests, in the merge order. Each one is a web address, or "owner/name#number".'
+            },
+            {
+                name: 'note',
+                type: 'string',
+                description: 'A note for the agent that reviews the group, in Markdown. For example, how the pull requests depend on each other.'
+            },
+            { name: 'plan', type: 'string', description: 'A plan with pull requests: its ID or its title. Do not give the other values with it.' }
+        ]
+    },
+    {
+        name: 'group.update',
+        title: 'Change a PR group',
+        description: 'Changes the name or the note of a PR group. Give only the values to change.',
+        kind: 'write',
+        params: [
+            GROUP,
+            { name: 'name', type: 'string', description: 'The new name.' },
+            { name: 'note', type: 'string', description: 'The new note for the agent, in Markdown.' },
+            { name: 'clearNote', type: 'boolean', description: 'True removes the note. Do not give it with "note".' }
+        ]
+    },
+    {
+        name: 'group.remove',
+        title: 'Delete a PR group',
+        description:
+            'Deletes a PR group and its saved review. The pull requests stay. When a plan made the group, new pull requests of the plan do not make a new group.',
+        kind: 'confirm',
+        params: [GROUP]
+    },
+    {
+        name: 'group.pr.add',
+        title: 'Add a pull request to a PR group',
+        description:
+            'Adds a pull request to the end of a PR group. The plan of the group does not change. To add the pull request to the plan too, use plan.pr.add or plan.step.pr.link.',
+        kind: 'write',
+        params: [GROUP, { ...PR_PARAM, required: true, positional: true }]
+    },
+    {
+        name: 'group.pr.move',
+        title: 'Move a pull request in a PR group',
+        description:
+            'Moves a pull request to a different position in the merge order of a PR group. The steps of the plan of the group get the same order. The plan must not run.',
+        kind: 'write',
+        params: [
+            GROUP,
+            { ...PR_PARAM, required: true, positional: true },
+            { name: 'to', type: 'number', required: true, description: 'The new position. 1 is the first pull request.' }
+        ]
+    },
     {
         name: 'group.review.get',
         title: 'Get the review of a PR group',
@@ -545,6 +720,54 @@ export const OPS: readonly OpSpec[] = [
             'Removes a pull request from a PR group. When a plan made the group, the step of the pull request also goes from the plan. The pull request and its branch stay. The plan must not run, and the step must not be active.',
         kind: 'confirm',
         params: [GROUP, { ...PR_PARAM, required: true, positional: true }]
+    },
+
+    /* Chats about a plan or a PR group --------------------------------------------------------------------------------- */
+    {
+        name: 'chat.send',
+        title: 'Send a message in a chat',
+        description:
+            'Sends a message to the agent in the chat of a plan or a PR group. The agent answers questions, reads the code, and does not change files. In the chat of a plan, the agent can propose a change to the plan. The plan changes only with chat.apply. Get the answer with chat.get.',
+        kind: 'write',
+        params: [
+            { name: 'message', type: 'string', required: true, positional: true, description: 'The question, or the change to the plan that you want.' },
+            ...CHAT_TARGET,
+            { name: 'wait', type: 'boolean', description: 'True waits until the agent answers, and returns the answer.' },
+            TIMEOUT
+        ]
+    },
+    {
+        name: 'chat.get',
+        title: 'Get a chat',
+        description:
+            'Returns the chat of a plan or a PR group: its messages, the proposed changes to the plan, and whether the agent is working. The chats go away when ShipWarden quits.',
+        kind: 'read',
+        params: CHAT_TARGET
+    },
+    {
+        name: 'chat.apply',
+        title: 'Apply a proposed change',
+        description:
+            'Applies a change that the agent proposed in the chat of a plan. The steps that started do not change. The change fails when the plan changed after the answer.',
+        kind: 'write',
+        params: [
+            PLAN,
+            { name: 'message', type: 'string', description: 'The ID of the message with the proposal, from chat.get. Without it, the newest proposal.' }
+        ]
+    },
+    {
+        name: 'chat.stop',
+        title: 'Stop the agent of a chat',
+        description: 'Stops the agent that is writing an answer in the chat of a plan or a PR group. The messages stay.',
+        kind: 'confirm',
+        params: CHAT_TARGET
+    },
+    {
+        name: 'chat.clear',
+        title: 'Clear a chat',
+        description: 'Removes all messages of the chat of a plan or a PR group, and stops its agent. The plan or the group stays.',
+        kind: 'confirm',
+        params: CHAT_TARGET
     },
 
     /* Automations ------------------------------------------------------------------------------------------------------ */

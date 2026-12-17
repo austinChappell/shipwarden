@@ -30,7 +30,23 @@ On the page of the group:
   branch stay. A step that is active, or a step of a plan that runs, cannot go. Pause the plan first.
   `shipwarden group pr remove <group> <pr>` and the MCP tool `group_pr_remove` do the same.
 
+From a terminal, `shipwarden group list`, `group get`, `group create`, `group update`, `group remove`, `group pr add`, and
+`group pr move` do the same as the page. `group create --plan <plan>` makes the group of a plan. The MCP tools have the
+same names, for example `group_create`.
+
 "Clear review", "Remove" on a comment, and × on a pull request show a toast with "Undo". See [Undo](#undo).
+
+## Chat about the group
+
+Select "Chat" at the top of the group to ask an agent about its pull requests. The agent reads the note, the descriptions,
+the diffs, the last review, and a local copy of each pull request. It does not change files and posts nothing.
+
+To give work to the agents, select "Use as a prompt" under an answer. The text goes into "Prompt the agents". You can
+change it before you send it. To change the plan of the group, use the chat on the page of the plan. See
+[Chat about a plan](plans.md#chat-about-a-plan).
+
+"Clear" removes the messages. The chat also goes away when ShipWarden quits. `shipwarden chat send --group <group>` and
+the MCP tool `chat_send` do the same from a terminal.
 
 ## Review the group
 
@@ -128,7 +144,8 @@ field, the editor, and the terminal keep ⌘Z for their own undo. These actions 
   back. When the group has a new review, the undo keeps the new review and does nothing.
 - "Remove" on a comment. The comment comes back at its place, with its agent comment in the review of its pull request.
 - × on a pull request. The pull request comes back at its place. In the group of a plan, its step comes back too.
-- "Clear" in the chat about a review comment. The messages come back.
+- "Clear" in a chat. The messages come back.
+- "Apply to the plan" in the chat of a plan. The old steps come back. When the plan changed again, the undo does nothing.
 - "Remove the step…" on the page of a plan. See [Plans](plans.md#remove-a-step).
 
 ### The agents

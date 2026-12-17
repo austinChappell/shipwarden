@@ -45,6 +45,11 @@ export interface StackRun {
     result?: StackRunResult;
 }
 
+/** True when a stack action of the group is running. */
+export function isStackRunning(groupId: string): boolean {
+    return runs.get(groupId)?.status === 'running';
+}
+
 /** The state of the stack action of a group. */
 export type StackRunState = { status: 'idle' } | StackRun;
 

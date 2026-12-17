@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Bot, LoaderCircle, MessagesSquare } from 'lucide-react';
 import {
     cancelChatRun,
@@ -11,6 +12,7 @@ import {
     type CommentChatContext
 } from '../github/comment-chat-store';
 import { answerMarker } from '../agent-answers';
+import type { CommentChatMessage } from '@shared/comment-chat';
 import { pluralize } from '@shared/format';
 import { timeAgo } from '../util';
 import { confirmDialog } from './ConfirmDialog';
@@ -33,6 +35,30 @@ export function ChatToggle({ context }: { context: CommentChatContext }) {
         >
             {chat.open ? 'Hide chat' : count ? `Chat (${count})` : 'Chat'}
         </Button>
+    );
+}
+
+/** One message of a chat with an agent. `children` show under the text. */
+export function ChatMessage({ message, children }: { message: CommentChatMessage; children?: ReactNode }) {
+    return (
+        <div className={`comment-chat-message ${message.role}`}>
+            <div className="comment-author">
+                {message.role === 'agent' ? (
+                    <>
+                        <Bot size={12} strokeWidth={1.6} /> {message.agent ?? 'Agent'}
+                    </>
+                ) : (
+                    'You'
+                )}
+                <span className="agent-question-time">{timeAgo(new Date(message.at).toISOString())}</span>
+            </div>
+            {message.role === 'agent' ? (
+                <Markdown className="comment-body" text={message.text} />
+            ) : (
+                <div className="comment-body comment-chat-text">{message.text}</div>
+            )}
+            {children}
+        </div>
     );
 }
 
@@ -65,32 +91,15 @@ export function CommentChat({ context, useLabel, onUse }: { context: CommentChat
     return (
         <div className="comment-chat" {...answerMarker(key)}>
             {chat.messages.map(message => (
-                <div key={message.id} className={`comment-chat-message ${message.role}`}>
-                    <div className="comment-author">
-                        {message.role === 'agent' ? (
-                            <>
-                                <Bot size={12} strokeWidth={1.6} /> {message.agent ?? 'Agent'}
-                            </>
-                        ) : (
-                            'You'
-                        )}
-                        <span className="agent-question-time">{timeAgo(new Date(message.at).toISOString())}</span>
-                    </div>
-                    {message.role === 'agent' ? (
-                        <>
-                            <Markdown className="comment-body" text={message.text} />
-                            {onUse && useLabel && (
-                                <div className="thread-actions">
-                                    <Button variant="link" onClick={() => onUse(message.text)}>
-                                        {useLabel}
-                                    </Button>
-                                </div>
-                            )}
-                        </>
-                    ) : (
-                        <div className="comment-body comment-chat-text">{message.text}</div>
+                <ChatMessage key={message.id} message={message}>
+                    {message.role === 'agent' && onUse && useLabel && (
+                        <div className="thread-actions">
+                            <Button variant="link" onClick={() => onUse(message.text)}>
+                                {useLabel}
+                            </Button>
+                        </div>
                     )}
-                </div>
+                </ChatMessage>
             ))}
             {chat.running && (
                 <div className="agent-question-wait">

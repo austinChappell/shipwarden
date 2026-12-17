@@ -117,6 +117,7 @@ import { useAgentActions } from './app/use-agent-actions';
 import { useBrowserTabs } from './app/use-browser-tabs';
 import { useNavHistory } from './app/use-nav-history';
 import { answerPlace } from './agent-answers';
+import { setItemChatOpen } from './chat/item-chat-store';
 import { showChat } from './github/comment-chat-store';
 import { useNotifications } from './app/use-notifications';
 import { useProjects } from './app/use-projects';
@@ -516,10 +517,17 @@ export function App() {
         openViewAt('plans', { page: id });
     };
 
-    /** Shows the place of a chat or a question about lines of code, after a click on its notification. */
+    /** Shows the place of a chat or a question, after a click on its notification. */
     const openAnswer = async (id: string) => {
         const place = answerPlace(id);
         if (!place) return;
+        if (place.kind === 'item') {
+            const { subject } = place;
+            setItemChatOpen(subject, true);
+            if (subject.kind === 'plan') await openPlanFromLink(subject.id);
+            else openPrGroup(subject.id);
+            return;
+        }
         // The user can hide a chat while the agent works. An ID of a question does nothing here.
         showChat(id);
         if (place.kind === 'review') {

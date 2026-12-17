@@ -20328,6 +20328,118 @@ body.resizing-rows * {
     margin-top: 8px;
 }
 
+/* The chat about a plan or a PR group, in a panel at the right of the page. */
+.item-chat-layout {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+.item-chat-layout > .plans-scroll,
+.item-chat-layout > .review-group-scroll {
+    min-width: 0;
+}
+
+.item-chat {
+    flex: none;
+    max-width: 50%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+}
+
+.item-chat-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 10px 16px;
+    border-bottom: 1px solid var(--border);
+}
+
+.item-chat-head h2 {
+    flex: 1;
+    margin: 0;
+    color: var(--text-strong);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.item-chat-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 16px;
+}
+
+.item-chat-list .comment-chat-message + .comment-chat-message {
+    margin-top: 14px;
+}
+
+.item-chat-hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.item-chat-compose {
+    flex: none;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border);
+}
+
+.item-chat-compose textarea {
+    width: 100%;
+}
+
+.item-chat-buttons {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.item-chat-proposal {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--raised);
+    font-size: 13px;
+}
+
+.item-chat-proposal h3 {
+    margin: 0 0 6px;
+    color: var(--text-strong);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.item-chat-proposal > ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.item-chat-proposal > ul > li {
+    padding: 3px 0;
+    overflow-wrap: anywhere;
+}
+
+.item-chat-proposal summary {
+    cursor: pointer;
+}
+
+.item-chat-applied {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ok);
+    font-size: 12px;
+}
+
 /* Agent comparisons: the dialog that starts them, and the compare list in the task details. */
 .compare-dialog {
     width: min(480px, calc(100vw - 32px));

@@ -60,6 +60,11 @@ describe('answerNotice', () => {
         });
     });
 
+    it('names the plan or the PR group of a chat', () => {
+        const place = { kind: 'item', subject: { kind: 'plan', id: 'p1' } } as const;
+        expect(answerNotice({ id: 'c1', agent: 'Codex', answer: 'Yes.', title: 'Login plan', place }).title).toBe('Codex answered about "Login plan"');
+    });
+
     it('tells about a run that failed', () => {
         const notice = answerNotice({ id: 'q1', error: 'The agent gave no answer.' });
         expect(notice.title).toBe('The agent did not answer');

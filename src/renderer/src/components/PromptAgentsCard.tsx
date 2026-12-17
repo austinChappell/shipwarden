@@ -18,6 +18,8 @@ export interface PromptTarget {
 }
 
 interface Props {
+    /** The ID of the element of the card. */
+    id?: string;
     targets: readonly PromptTarget[];
     description: string;
     /** The key of the prompt draft. The draft stays when the user opens another page and comes back. */
@@ -30,7 +32,7 @@ interface Props {
  * One prompt for the agents of more than one pull request. The user selects the pull requests, writes the prompt, and
  * selects "Send". The agent in the worktree of each selected pull request gets the prompt.
  */
-export function PromptAgentsCard({ targets, description, draftKey, onSend }: Props) {
+export function PromptAgentsCard({ id, targets, description, draftKey, onSend }: Props) {
     const enabled = targets.filter(target => !target.disabledReason);
     const [unselected, setUnselected] = useState<ReadonlySet<string>>(new Set());
     const [prompt, setPrompt] = useTextDraft(draftKey);
@@ -68,7 +70,7 @@ export function PromptAgentsCard({ targets, description, draftKey, onSend }: Pro
     const ok = results ? Object.keys(results).length - failed : 0;
 
     return (
-        <Card as="section" className="prompt-agents">
+        <Card as="section" className="prompt-agents" id={id}>
             <CardHeader
                 title="Prompt the agents"
                 description={description}

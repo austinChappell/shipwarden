@@ -37,9 +37,11 @@ one command.
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>` |
 | Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
-| Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan update <plan>`, `plan remove <plan>`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
-| Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step continue`, `plan step done`, `plan step skip` |
-| PR groups | `group review run <group> [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `group review get <group>`, `group review send <group> [--comments <ids>] [--prompt <text>] [--no-push]`, `group prompt <group> <prompt> [--pull-requests <numbers>] [--no-push]`, `group review comment edit <group> <comment> <body>`, `group review comment remove <group> <comment>`, `group review clear <group>`, `group pr remove <group> <pr>` |
+| Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan update <plan>`, `plan duplicate <plan>`, `plan remove <plan>`, `plan pr add <plan> <pr>`, `plan decision confirm <plan> <decision> [--no-confirmed]`, `plan task target <plan> [--connection <name>] [--collection <id>\|--clear]`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
+| Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step task <plan> <step> (<task>\|--new\|--clear)`, `plan step pr link <plan> <step> <pr>`, `plan step continue`, `plan step done`, `plan step skip` |
+| PR groups | `group list`, `group get <group>`, `group create <name> [--pull-requests <pr>] [--note <text>]`, `group create --plan <plan>`, `group update <group> [--name <text>] [--note <text>\|--clear-note]`, `group remove <group>`, `group pr add <group> <pr>`, `group pr move <group> <pr> --to <n>`, `group pr remove <group> <pr>` |
+| Reviews and prompts of a PR group | `group review run <group> [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `group review get <group>`, `group review send <group> [--comments <ids>] [--prompt <text>] [--no-push]`, `group prompt <group> <prompt> [--pull-requests <numbers>] [--no-push]`, `group review comment edit <group> <comment> <body>`, `group review comment remove <group> <comment>`, `group review clear <group>` |
+| Chats about a plan or a PR group | `chat send <message> (--plan <plan>\|--group <group>) [--wait]`, `chat get (--plan <plan>\|--group <group>)`, `chat apply <plan> [--message <id>]`, `chat stop (--plan <plan>\|--group <group>)`, `chat clear (--plan <plan>\|--group <group>)` |
 | Automations | `automation list`, `automation get <automation>`, `automation create <description>`, `automation save --automation <json>`, `automation status <automation> <on\|off\|dry-run>`, `automation station <automation> <station\|none\|auto>`, `automation remove <automation>`, `automation run <automation>` |
 | Factories | `factory list`, `factory get <factory>`, `factory create <name> --repo <repo>`, `factory update <factory>`, `factory remove <factory>`, `factory map [factory]` |
 | Blueprints | `blueprint list`, `blueprint get <blueprint>`, `blueprint apply [blueprint] [--json <json>] [--factory <factory>]`, `blueprint export [name] [--factory <factory>]` |
@@ -57,6 +59,24 @@ cat step.md | shipwarden plan step add "Login plan" --title "Add the API" --repo
 # Create a plan from a JSON file, approve it, and run it.
 shipwarden plan create --input @plan.json
 shipwarden plan approve "Login plan" && shipwarden plan run "Login plan"
+
+# Assign a pull request to step 2 of a plan. Then add one more pull request as a new step.
+shipwarden plan step pr link "Login plan" 2 https://github.com/octo/api/pull/12
+shipwarden plan pr add "Login plan" octo/app#40
+
+# Make the new tasks of a draft in the "Sprint" list. Step 1 uses a task that exists, and step 2 gets a new task.
+shipwarden plan task target "Login plan" --connection ClickUp --collection Sprint
+shipwarden plan step task "Login plan" 1 ENG-123
+shipwarden plan step task "Login plan" 2 --new
+
+# Create a PR group. The order of the pull requests is the merge order.
+shipwarden group create "Login release" --pull-requests octo/api#12 --pull-requests octo/app#40 --note "The app needs the new API."
+shipwarden group pr move "Login release" octo/app#40 --to 1
+
+# Ask about a plan. Then ask for a change, and apply the proposal of the agent.
+shipwarden chat send --plan "Login plan" --wait "Why is the API step first?"
+shipwarden chat send --plan "Login plan" --wait "Merge steps 1 and 2."
+shipwarden chat apply "Login plan"
 
 # Add a script to the ▷ menu. It shows a notification when it ends.
 shipwarden script add Test --command "npm test"
@@ -115,6 +135,14 @@ Values:
   comments. `group prompt` sends one prompt to the agents of the pull requests of the group, without comments. Give
   `--pull-requests` (a number, or a key such as `octo/api#12`) to select the pull requests. Without it, all pull
   requests of the group get the prompt.
+- A `<pr>` of a plan or a group is a web address, or `owner/name#number`. `plan step pr link` and `plan pr add` need a
+  plan that ran, and a repository in the project of the plan. The PR group of the plan gets the pull request too.
+  `group pr add` changes only the group. `group remove` and `group pr remove` ask the user at each call.
+- `plan task target` and `plan step task --new` need a draft, because ShipWarden makes the new tasks when the plan starts.
+  `plan step task <task>` works for each step that did not start.
+- A `chat` command needs `--plan` or `--group`. The agent of a chat does not change files. `chat send` does not change the
+  plan. An answer can have a proposal, and `chat apply` applies it. `chat stop` and `chat clear` ask the user at each
+  call. See [Chat about a plan](plans.md#chat-about-a-plan).
 - A `pr` command without a number uses the pull request of the branch of the worktree. `--repo` is a project folder,
   its name, or `owner/name`.
 - A `review` command finds the pull request in the same way as a `pr` command. `review run` puts the comments and the

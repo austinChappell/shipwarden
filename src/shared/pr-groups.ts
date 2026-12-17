@@ -125,7 +125,7 @@ export const MAX_GROUP_NAME = 120;
  * also the maximum count of steps in a plan.
  */
 export const MAX_GROUP_PULL_REQUESTS = 50;
-const MAX_NOTE_LENGTH = 20_000;
+export const MAX_NOTE_LENGTH = 20_000;
 const MAX_SUMMARY_LENGTH = 100_000;
 const MAX_COMMENT_LENGTH = 20_000;
 const MAX_REVIEW_COMMENTS = 2_000;
@@ -580,12 +580,10 @@ const GROUP_SCOPE =
 /**
  * Returns the parts of a group prompt about the pull requests: the group, its note, and the diff of each pull request.
  * All diffs share one limit. Each pull request gets an equal part of the rest of the limit, so a large pull request
- * does not push out the others.
+ * does not push out the others. `task` is the first sentence.
  */
-function groupContext(input: GroupPromptInput): string[] {
-    const parts = [
-        `Review these ${input.pullRequests.length} pull requests together. They belong together: "${input.name}". A change in one pull request can need a change in another one.`
-    ];
+export function groupContext(input: GroupPromptInput, task = `Review these ${input.pullRequests.length} pull requests together.`): string[] {
+    const parts = [`${task} They belong together: "${input.name}". A change in one pull request can need a change in another one.`];
     if (input.note.trim()) {
         parts.push(`A note from the reviewer about the group:\n\n${input.note.trim()}`);
     }

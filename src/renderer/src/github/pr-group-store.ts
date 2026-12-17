@@ -83,9 +83,11 @@ export function updateGroup(id: string, change: (group: PrGroup) => PrGroup): Pr
             return api.save(changed);
         });
     saving.set(id, next);
-    void next.finally(() => {
+    const done = () => {
         if (saving.get(id) === next) saving.delete(id);
-    });
+    };
+    // The caller gets the error of a change that fails.
+    next.then(done, done);
     return next;
 }
 

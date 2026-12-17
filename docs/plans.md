@@ -28,6 +28,10 @@ You can change each step before the plan runs:
 - The order (the arrows), "Skip" (the eye), and "Remove". "Remove" asks first when the step has a title or
   instructions. A toast then offers "Undo".
 
+`shipwarden plan step task <plan> <step> <task>` links a task from a terminal. `--new` makes a new task at the start of the
+plan, and `--clear` removes the task. `shipwarden plan task target <plan>` sets the collection for new tasks. The MCP
+tools are `plan_step_task` and `plan_task_target`.
+
 The settings of the plan:
 
 - The task manager and the collection for new tasks. You also pick existing tasks from this collection.
@@ -40,6 +44,34 @@ The settings of the plan:
 - "Agents watch the CI of their pull requests". This setting shows when the agents keep running and a step opens a pull
   request. It is off by default. When ShipWarden opens the pull request of a step, the agent of the step watches the CI
   checks. The agent fixes a failed check, commits, and pushes. The step shows "Watching the checks" while the agent works.
+
+## Chat about a plan
+
+Select "Chat" at the top of a plan to talk with an agent about it. The panel opens at the right of the page. You can use it
+for a draft, and for a plan that runs or ran.
+
+- Ask a question. The agent answers and changes nothing. It reads the repositories of the project, and the worktrees of
+  the steps.
+- Ask for a change, for example "Merge steps 1 and 2". The agent shows the "Proposed changes". The plan changes only when
+  you select "Apply to the plan". A toast then offers "Undo".
+
+To change the proposal, reply to the agent before you apply it. When the plan changes after the answer, the proposal
+cannot apply anymore. Ask for the change again.
+
+In a draft, a proposal can change all steps and decisions. A changed step needs a new review. In a plan that runs or is
+paused, a proposal changes only the steps after the last step that started. The steps of a done plan and of a
+coordinator run cannot change, but you can ask questions about them.
+
+When the plan has done steps with a worktree, "Use as a prompt" puts an answer into "Prompt the agents". You can change
+the text before you send it.
+
+You can leave the page while the agent works. A notification tells you when the agent answers. "Clear" removes the
+messages. The chat also goes away when ShipWarden quits.
+
+`shipwarden chat send`, `chat get`, `chat apply`, `chat stop`, and `chat clear` do the same from a terminal. The MCP tools
+are `chat_send`, `chat_get`, `chat_apply`, `chat_stop`, and `chat_clear`.
+
+"Ask the agent to revise" under the steps of a draft changes the draft at once, without a proposal.
 
 ## Execute the plan
 
@@ -137,6 +169,8 @@ plan does the same, from the other side.
 The order goes both ways too: drag a step to move its pull request in the PR group, and drag a pull request in the
 group to move its step.
 
+`shipwarden plan step move <plan> <step> --to <n>` and the MCP tool `plan_step_move` change the order from a terminal.
+
 `shipwarden plan step remove <plan> <step>` and the MCP tool `plan_step_remove` do the same. They ask at each call for a
 step that started.
 
@@ -151,6 +185,11 @@ You can add a pull request in two places:
 - The plan page: paste the link of the pull request in the "Add a pull request" card.
 - A pull request in the Review view: open the menu of the main button and select "Add to a plan…". Select the plan, then
   select "Add". The plan page opens.
+
+`shipwarden plan pr add <plan> <pr>` and the MCP tool `plan_pr_add` do the same.
+
+To assign a pull request to a step that exists, select "Link a pull request…" in the "More" menu of the step. The step
+becomes done. `shipwarden plan step pr link <plan> <step> <pr>` and the MCP tool `plan_step_pr_link` do the same.
 
 ## Prompt the agents
 

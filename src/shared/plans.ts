@@ -637,6 +637,18 @@ export interface PromptRepo {
     path: string;
 }
 
+/** The lines of a prompt about the content and the JSON form of a plan. `parseProposal` reads the answer. */
+export const PROPOSAL_RULES: readonly string[] = [
+    'Write the description of each step as instructions for a coding agent: what to change, which files, and how to test it.',
+    'Also write a "summary" of each step for the user: one or two sentences. In "touches", list the files, folders, classes or modules that the step changes.',
+    'In "decisions", list each choice that you made and that the user must agree with, for example a product rule, a limit or a default. Write each decision as one short sentence. In "detail", write why, or the other choices. Do not list choices that only one answer can satisfy.',
+    'In "highlights", give two to six key facts of the approach, each with a short label, for example { "label": "Data model", "text": "is_demo flag + a database trigger" }.',
+    'Use the exact repository names from the list.',
+    'Answer with a short summary in Markdown, and then one JSON code block with this form:',
+    '```json\n{\n  "title": "A short title for the plan",\n  "summary": "Two or three sentences about the approach",\n  "highlights": [{ "label": "A short label", "text": "A short fact" }],\n  "decisions": [{ "text": "One short sentence", "detail": "Why, or the other choices" }],\n  "steps": [\n    { "title": "A short title", "repo": "repository name", "summary": "One or two sentences for the user", "touches": ["src/file.ts"], "description": "Markdown instructions", "pullRequest": true }\n  ]\n}\n```',
+    'Set "pullRequest" to false for a step that is only an experiment, for example a proof of concept.'
+];
+
 /** Returns the prompt that asks the agent for a plan. With `current` and `feedback`, the agent revises the current plan. */
 export function explorePrompt(input: { idea: string; repos: readonly PromptRepo[]; current?: Plan; feedback?: string }): string {
     const repoLines = input.repos.map(repo => `- ${repo.name}: ${repo.path}`).join('\n');
@@ -670,25 +682,20 @@ export function explorePrompt(input: { idea: string; repos: readonly PromptRepo[
             'Read the code of the repositories that are related to the idea. Do not change files.',
             'Then propose a plan: a list of steps in the order to do them. Each step is one pull request in one repository.',
             'A step must be small enough for one agent session. A step in one repository can depend on an earlier step in the same repository or in a different repository.',
-            'Write the description of each step as instructions for a coding agent: what to change, which files, and how to test it.',
-            'Also write a "summary" of each step for the user: one or two sentences. In "touches", list the files, folders, classes or modules that the step changes.',
-            'In "decisions", list each choice that you made and that the user must agree with, for example a product rule, a limit or a default. Write each decision as one short sentence. In "detail", write why, or the other choices. Do not list choices that only one answer can satisfy.',
-            'In "highlights", give two to six key facts of the approach, each with a short label, for example { "label": "Data model", "text": "is_demo flag + a database trigger" }.',
-            'Use the exact repository names from the list.',
-            'Answer with a short summary in Markdown, and then one JSON code block with this form:',
-            '```json\n{\n  "title": "A short title for the plan",\n  "summary": "Two or three sentences about the approach",\n  "highlights": [{ "label": "A short label", "text": "A short fact" }],\n  "decisions": [{ "text": "One short sentence", "detail": "Why, or the other choices" }],\n  "steps": [\n    { "title": "A short title", "repo": "repository name", "summary": "One or two sentences for the user", "touches": ["src/file.ts"], "description": "Markdown instructions", "pullRequest": true }\n  ]\n}\n```',
-            'Set "pullRequest" to false for a step that is only an experiment, for example a proof of concept.'
+            ...PROPOSAL_RULES
         ].join('\n')
     );
     return parts.join('\n\n');
 }
 
-function quoted(value: string): string {
+/** Puts a text in a code fence that the text cannot close. */
+export function quoted(value: string): string {
     const marker = fence(value);
     return `${marker}\n${value}\n${marker}`;
 }
 
-function indent(value: string): string {
+/** Indents each line of a text, for the text under an item of a list. */
+export function indent(value: string): string {
     return value
         .split('\n')
         .map(line => `   ${line}`)
@@ -778,7 +785,8 @@ function matchRepo(name: string, repos: readonly PromptRepo[]): string | undefin
     );
 }
 
-function sameText(a: string, b: string): boolean {
+/** True when two titles or decisions are the same. Case and outer spaces do not count. */
+export function sameText(a: string, b: string): boolean {
     return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
