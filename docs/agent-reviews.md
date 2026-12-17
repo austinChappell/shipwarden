@@ -9,6 +9,9 @@ Start a review with **Run agent review** on the Overview tab of a pull request, 
 
 A review continues when you leave the page of the pull request. These places show it while it runs:
 
+- **Overview tab of the pull request**: the review card shows a list of all reviewers and check rounds. The bullet of
+  each step is gray (waiting), amber (running), green (done), or red (failed). The full list stays until the review
+  finishes. Point to a failed step to see its error.
 - **Agents**: the "PR reviews" list shows each running review with its progress and its time. Select a row to open the
   pull request or the PR group.
 - **Sidebar**: the worktree of the pull request shows an amber review icon. It also shows "Reviewing PR" when its own

@@ -302,11 +302,42 @@ export interface SwarmAskRequest {
 
 export type SwarmAsk = (request: SwarmAskRequest) => Promise<{ agent: string; answer: string }>;
 
-/** The progress of a swarm, for the status line. */
+/** The state of one agent run of a swarm. */
+export type SwarmStepState = 'waiting' | 'running' | 'done' | 'failed';
+
+/** One agent run of a swarm in the progress list. */
+export interface SwarmStep {
+    /** The key of the run, as in `SwarmAskRequest`. */
+    key: string;
+    /** The name for the user, for example "Security" or "Check round 1". */
+    name: string;
+    state: SwarmStepState;
+    /** The error of a failed run. */
+    error?: string;
+}
+
+/** The text of each step state for the user. */
+export const SWARM_STEP_TEXT: Record<SwarmStepState, string> = { waiting: 'Waiting', running: 'Running', done: 'Done', failed: 'Failed' };
+
+/** Returns all steps of a plan before the review starts: the reviewers, then the check rounds. */
+export function swarmSteps(plan: SwarmPlan): SwarmStep[] {
+    const reviewers = plan.reviewers.length
+        ? plan.reviewers.map(reviewer => ({ key: `reviewer:${reviewer.id}`, name: reviewer.name }))
+        : [{ key: 'review', name: 'General review' }];
+    const rounds = Array.from({ length: plan.rounds }, (_, index) => ({
+        key: `check:${index + 1}`,
+        name: plan.rounds > 1 ? `Check round ${index + 1}` : 'Check round'
+    }));
+    return [...reviewers, ...rounds].map(step => ({ ...step, state: 'waiting' }));
+}
+
+/** The progress of a swarm, for the status line and the progress list. */
 export interface SwarmProgress {
     stage: 'review' | 'check';
     /** The text for the user, for example "2 of 4 reviewers are done". */
     text: string;
+    /** All steps of the swarm, also the steps that did not start. */
+    steps: SwarmStep[];
 }
 
 export interface SwarmResult<R = ParsedReview> {
@@ -380,30 +411,41 @@ export async function runSwarm<R>(
 ): Promise<SwarmResult<R>> {
     const agents = new Set<string>();
     const failed: string[] = [];
+    let steps = swarmSteps(plan);
+    const setStep = (key: string, state: SwarmStepState, error?: string) => {
+        steps = steps.map(step => (step.key === key ? { ...step, state, ...(error ? { error } : {}) } : step));
+    };
     let review: R;
     if (plan.reviewers.length === 0) {
-        onProgress?.({ stage: 'review', text: 'Agent review in progress' });
+        setStep('review', 'running');
+        onProgress?.({ stage: 'review', text: 'Agent review in progress', steps });
         const result = await ask({ key: 'review', prompt: shape.reviewPrompt() });
         agents.add(result.agent);
         const data = extractJson(result.answer);
         review = data && typeof data === 'object' && !Array.isArray(data) ? shape.read(data) : shape.fallback(result.answer);
+        setStep('review', 'done');
     } else {
         const total = plan.reviewers.length;
         let done = 0;
-        const progress = () => onProgress?.({ stage: 'review', text: `${done} of ${total} reviewers are done` });
+        const progress = () => onProgress?.({ stage: 'review', text: `${done} of ${total} reviewers are done`, steps });
+        for (const reviewer of plan.reviewers) setStep(`reviewer:${reviewer.id}`, 'running');
         progress();
         const results = await Promise.all(
             plan.reviewers.map(async reviewer => {
+                const key = `reviewer:${reviewer.id}`;
                 try {
                     const result = await ask({
-                        key: `reviewer:${reviewer.id}`,
+                        key,
                         prompt: shape.reviewPrompt(reviewer),
                         ...(reviewer.agentId ? { agentId: reviewer.agentId } : {}),
                         ...(reviewer.model ? { model: reviewer.model } : {})
                     });
                     agents.add(result.agent);
-                    return { name: reviewer.name, review: shape.read(answerObject(result.answer), reviewer.name) };
+                    const item = { name: reviewer.name, review: shape.read(answerObject(result.answer), reviewer.name) };
+                    setStep(key, 'done');
+                    return item;
                 } catch (error) {
+                    setStep(key, 'failed', errorText(error));
                     failed.push(`${reviewer.name}: ${errorText(error)}`);
                     return undefined;
                 } finally {
@@ -418,10 +460,12 @@ export async function runSwarm<R>(
     }
     let rounds = 0;
     for (let round = 1; round <= plan.rounds; round += 1) {
-        onProgress?.({ stage: 'check', text: plan.rounds > 1 ? `Check round ${round} of ${plan.rounds} is running` : 'Check round is running' });
+        const key = `check:${round}`;
+        setStep(key, 'running');
+        onProgress?.({ stage: 'check', text: plan.rounds > 1 ? `Check round ${round} of ${plan.rounds} is running` : 'Check round is running', steps });
         try {
             const result = await ask({
-                key: `check:${round}`,
+                key,
                 prompt: shape.checkPrompt(review, { round, rounds: plan.rounds }),
                 ...(plan.checkerAgentId ? { agentId: plan.checkerAgentId } : {}),
                 ...(plan.checkerModel ? { model: plan.checkerModel } : {})
@@ -429,6 +473,7 @@ export async function runSwarm<R>(
             review = shape.read(answerObject(result.answer));
             agents.add(result.agent);
             rounds = round;
+            setStep(key, 'done');
         } catch (error) {
             failed.push(`Check round ${round}: ${errorText(error)}`);
             break;

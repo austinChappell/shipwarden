@@ -162,6 +162,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
   the user. Nothing goes to the code host. `wait` returns the result. Else, `review_get` returns it.
   `group_review_run` does the same for a PR group. Each reviewer is a separate agent run. `group_review_get` returns
   the result.
+- `review_get` also returns the state of each reviewer and each check round while the agent review is running.
 - `review_approve` approves a pull request when its running agent review finishes without comments. Else, it does not
   approve, and `review_get` gives the reason. `cancel` stops an approval that waits.
 - The `task_*` tools take a `task` ID and a `connection`. Without them, they use the task of this worktree.

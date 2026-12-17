@@ -933,7 +933,7 @@ export const OPS: readonly OpSpec[] = [
         name: 'review.get',
         title: 'Get the agent review',
         description:
-            'Returns the agent review of a pull request in the ShipWarden window: its state, the summary, and the pending comments. Each comment has its reviewer and tells if the user accepted it.',
+            'Returns the agent review of a pull request in the ShipWarden window: its state, the summary, and the pending comments. A running review also has the state of each reviewer and each check round. Each comment has its reviewer and tells if the user accepted it.',
         kind: 'read',
         params: [PR_NUMBER, PR_REPO, WORKTREE]
     },

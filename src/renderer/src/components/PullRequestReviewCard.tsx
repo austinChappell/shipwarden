@@ -2,6 +2,7 @@ import { useId, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Bot, Check, Eraser, LoaderCircle, MessageSquare, Users, X } from 'lucide-react';
 import type { DiffSide, PendingComment, PullRequest, PullRequestFile, ReviewEvent } from '@shared/github';
 import type { ReviewStrictness } from '@shared/review-strictness';
+import { SWARM_STEP_TEXT, type SwarmStep } from '@shared/review-swarm';
 import type { AgentReviewOptions, AutoApproveState } from '../github/review-store';
 import { decisionEvents, firstUndecided, pendingText, REVIEW_EVENT_TEXT, reviewButtons, reviewEvents, undecidedText } from '../github/review-state';
 import { Button, ButtonGroup, Card, CardBody, CardFooter, CardHeader, SplitButton } from './ui';
@@ -32,6 +33,8 @@ export interface AgentReviewControl {
     running: boolean;
     /** The progress of a running review, for example "2 of 4 reviewers are done". */
     progress?: string;
+    /** All reviewers and check rounds of a running review. */
+    steps?: SwarmStep[];
     /** The strictness of a run without a selected level. Undefined while it loads. */
     defaultStrictness?: ReviewStrictness;
     /** Starts a review. A missing value uses the default of the repository and the settings. */
@@ -69,6 +72,21 @@ function AutoApproveNote({ control }: { control: AgentReviewControl }) {
             {autoApprove.status === 'approved' && 'The agent review had no comments. ShipWarden sent your approval without the agent summary.'}
             {autoApprove.status === 'held' && `ShipWarden did not approve. ${autoApprove.reason}`}
         </div>
+    );
+}
+
+/** The steps of a running agent review: each reviewer, then each check round. The list always shows all steps. */
+function AgentReviewSteps({ steps }: { steps: SwarmStep[] }) {
+    return (
+        <ul className="agent-review-steps" aria-label="Progress of the agent review">
+            {steps.map(step => (
+                <li key={step.key} className={`agent-review-step ${step.state}`} title={step.error}>
+                    <span className="agent-review-step-dot" aria-hidden="true" />
+                    <span className="agent-review-step-name">{step.name}</span>
+                    <span className="agent-review-step-state">{SWARM_STEP_TEXT[step.state]}</span>
+                </li>
+            ))}
+        </ul>
     );
 }
 
@@ -225,6 +243,7 @@ export function PullRequestReviewCard({ pr, overview, body, onBody, pending, fil
                         {pendingPill}
                     </div>
                 )}
+                {agentReview?.running && agentReview.steps && <AgentReviewSteps steps={agentReview.steps} />}
                 <label className="field" htmlFor={summaryId}>
                     <span className="field-label">Summary (optional)</span>
                     <MentionTextarea

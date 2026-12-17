@@ -129,6 +129,7 @@ Values:
   repository, else Settings › Code review. Without `--strictness`, each reviewer uses its own default strictness, else
   the default of the repository. `review reviewers` shows the agent, the model, and the strictness of each reviewer.
   `group review run` does the same for all pull requests of a PR group.
+- `review get` shows the state of each reviewer and each check round while the agent review is running.
 - `review approve` needs a running agent review. ShipWarden approves the pull request when the review finishes without
   comments. Else, it does not approve, and `review get` gives the reason. `--cancel` stops an approval that waits.
 - A `task` command without `--task` uses the task of the worktree.

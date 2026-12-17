@@ -6,6 +6,7 @@
 import type { AgentDialog } from './agent-dialog';
 import type { DiffSide, RepoRef } from './github';
 import type { ReviewStrictness } from './review-strictness';
+import type { SwarmStep } from './review-swarm';
 import { findOp } from './ops';
 import type { PlanEdit } from './plan-edits';
 import type { Plan } from './plans';
@@ -202,6 +203,8 @@ export interface AgentReviewSnapshot {
     status: 'none' | 'running' | 'done' | 'error';
     /** The progress of a running review, for example "2 of 4 reviewers are done". */
     progress?: string;
+    /** All steps of a running review: the reviewers, then the check rounds. */
+    steps?: SwarmStep[];
     /** The names of the agents of a done review. */
     agent?: string;
     error?: string;

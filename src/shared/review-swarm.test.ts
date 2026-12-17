@@ -227,6 +227,46 @@ describe('runReviewSwarm', () => {
         expect(result).toMatchObject({ agents: ['Claude Code', 'Codex'], reviewers: 2, rounds: 2, failed: [] });
     });
 
+    it('gives all steps in each progress, from the first reviewer to the last check round', async () => {
+        const states: string[] = [];
+        const names = new Set<string>();
+        await runReviewSwarm(
+            INPUT,
+            { reviewers: [security, tests], rounds: 2 },
+            async request => {
+                if (request.key === 'reviewer:security') throw new Error('The agent stopped.');
+                return { agent: 'Claude Code', answer: answer('Fine.', []) };
+            },
+            item => {
+                names.add(item.steps.map(step => step.name).join(', '));
+                states.push(item.steps.map(step => step.state).join(' '));
+            }
+        );
+        expect([...names]).toEqual(['Security, Tests, Check round 1, Check round 2']);
+        expect(states[0]).toBe('running running waiting waiting');
+        expect(states.slice(2)).toEqual(['failed done waiting waiting', 'failed done running waiting', 'failed done done running']);
+    });
+
+    it('shows a general review as one step', async () => {
+        const steps: unknown[] = [];
+        await runReviewSwarm(
+            INPUT,
+            { reviewers: [], rounds: 1 },
+            async () => ({ agent: 'Claude Code', answer: answer('Fine.', []) }),
+            item => steps.push(item.steps)
+        );
+        expect(steps).toEqual([
+            [
+                { key: 'review', name: 'General review', state: 'running' },
+                { key: 'check:1', name: 'Check round', state: 'waiting' }
+            ],
+            [
+                { key: 'review', name: 'General review', state: 'done' },
+                { key: 'check:1', name: 'Check round', state: 'running' }
+            ]
+        ]);
+    });
+
     it('continues without a failed reviewer, and keeps the review of the round before a failed check', async () => {
         const result = await runReviewSwarm(INPUT, { reviewers: [security, tests], rounds: 2 }, async request => {
             if (request.key === 'reviewer:tests') throw new Error('The agent stopped.');
