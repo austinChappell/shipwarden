@@ -57,7 +57,7 @@ const VIEWER = { id: 30, login: 'viewer' };
 const RUNS = runsJson.workflow_runs as GtRun[];
 const diff = readFileSync(new URL('./fixtures/pull-request.diff', import.meta.url), 'utf8');
 
-function mapFixture() {
+function mapFixture(change: { pr?: GtPullRequest; reviews?: GtReview[] } = {}) {
     return mapPullRequest({
         repo: REPO,
         pr: PR,
@@ -66,7 +66,8 @@ function mapFixture() {
         reviewComments: [...comments101, ...comments102] as GtReviewComment[],
         issueComments: issueCommentsJson as GtIssueComment[],
         commits: commitsJson as GtCommit[],
-        viewer: VIEWER
+        viewer: VIEWER,
+        ...change
     });
 }
 
@@ -118,6 +119,14 @@ describe('mapPullRequest', () => {
             ['sam', 'CHANGES_REQUESTED'],
             ['sam', 'APPROVED']
         ]);
+    });
+
+    it('shows a reviewer as pending when a review request is newer than the verdict', () => {
+        const sam = { id: 31, login: 'sam' };
+        const pr = { ...PR, requested_reviewers: [sam] };
+        const request = { id: 9_000, user: sam, state: 'REQUEST_REVIEW' } as GtReview;
+        expect(mapFixture({ pr }).pullRequest.reviewRequests).toEqual([]);
+        expect(mapFixture({ pr, reviews: [...REVIEWS, request] }).pullRequest.reviewRequests).toEqual([{ kind: 'user', login: 'sam' }]);
     });
 
     it('groups the line comments into threads by file, side, and line', () => {

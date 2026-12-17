@@ -321,6 +321,8 @@ export interface GitHubUser {
     avatarUrl?: string;
     /** The full name of the user. Only the list of assignable users has it. Many users have no name. */
     name?: string;
+    /** True for a bot. Only the authors of the reviews on GitHub have it. */
+    isBot?: boolean;
 }
 
 /** A reaction to a comment. The names are the names of the GitHub API. */

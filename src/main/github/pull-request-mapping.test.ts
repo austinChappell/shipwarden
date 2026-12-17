@@ -111,6 +111,22 @@ describe('mapPullRequest', () => {
         expect(mapPullRequest(asTeam, repo, 7, undefined).viewerIsRequested).toBe(false);
     });
 
+    it('marks the bots in the authors of the reviews', () => {
+        const review = (author: { __typename: string; login: string } | null) => ({
+            id: 'r',
+            author,
+            state: 'COMMENTED',
+            body: '',
+            bodyHTML: '',
+            submittedAt: null,
+            url: 'u'
+        });
+        const data = graphQlPullRequest({
+            reviews: { nodes: [review({ __typename: 'User', login: 'ann' }), review({ __typename: 'Bot', login: 'copilot' }), review(null)] }
+        });
+        expect(mapPullRequest(data, repo, 7, undefined).reviews.map(item => item.author)).toEqual([{ login: 'ann' }, { login: 'copilot', isBot: true }, null]);
+    });
+
     it('uses the GitHub login of a commit author, else the git name', () => {
         const commit = { oid: 'o', abbreviatedOid: 'o', messageHeadline: 'm', committedDate: 'd', url: 'u' };
         const pr = mapPullRequest(
