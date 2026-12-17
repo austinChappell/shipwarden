@@ -1,6 +1,6 @@
 ---
 name: shipwarden
-description: Control ShipWarden from the terminal with the `shipwarden` command. It does what the ShipWarden window does - worktrees, agents, plans and their steps, automations, pull requests (review, approve, merge), and tasks (create, change, comment). Use it when the user says "ShipWarden", "another worktree", "start an agent", "add a step to the plan", "run the automation", "approve or merge the PR", or "update the task".
+description: Control ShipWarden from the terminal with the `shipwarden` command. It does what the ShipWarden window does - worktrees, agents, plans and their steps, PR groups, automations, pull requests (review, approve, merge), and tasks (create, change, comment). Use it when the user says "ShipWarden", "another worktree", "start an agent", "add a step to the plan", "update the plan", "assign this PR to a step", "link the ticket to a step", "create a PR group", "add the PR to the group", "run the automation", "approve or merge the PR", or "update the task".
 ---
 
 # ShipWarden CLI
@@ -20,7 +20,7 @@ the running app. ShipWarden must be open.
   after a prompt can end before the agent starts its turn.
 - `--wait` and `agent wait` need the state of the agent. Claude Code, Codex, Gemini CLI, and opencode report it. For
   an agent without a state, the wait ends at once.
-- Do not remove a worktree, stop an agent, delete a plan or an automation, or merge a pull request unless the user
+- Do not remove a worktree, stop an agent, delete a plan, a PR group, or an automation, or merge a pull request unless the user
   tells you to. ShipWarden asks the user at each of these commands.
 - An MCP agent of ShipWarden has the same actions as tools, for example `plan_step_add`. Use the tools when you have
   them, and the CLI when you do not.
@@ -48,8 +48,17 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden plan list` / `plan get <plan>` | Lists the plans, or shows one plan with its steps |
 | `shipwarden plan create <title> [--steps <json>]` | Creates a draft plan |
 | `shipwarden plan step add <plan> --title <text> [--description <text>] [--repo <repo>] [--position <n>]` | Adds a step to a plan |
-| `shipwarden plan step update <plan> <step> [--title ...]` / `step remove` / `step move --to <n>` | Changes the steps that did not start |
+| `shipwarden plan step update <plan> <step> [--title ...]` / `step remove` / `step move --to <n>` | Changes the steps that did not start. `step move` and `step remove` also work for a step that started, when the plan does not run |
+| `shipwarden plan update <plan> [--title <text>] [--idea <text>] [--no-stack] [--no-pr-group]` / `plan duplicate <plan>` / `plan decision confirm <plan> <n>` | Changes a plan, makes a draft copy, or confirms one decision |
+| `shipwarden plan step task <plan> <step> <task>` / `--new` / `--clear` | Links a task to a step that did not start. `--new` makes the task when the draft starts |
+| `shipwarden plan task target <plan> [--connection <name>] [--collection <id>]` | Sets where a draft makes its new tasks. Get the IDs from `task connections --collections` |
+| `shipwarden plan step pr link <plan> <step> <pr>` | Assigns a pull request to a step of a plan that ran. The step becomes done |
+| `shipwarden plan pr add <plan> <pr>` | Adds a pull request to a plan that ran, as a new done step |
+| `shipwarden group list` / `group get <group>` | Lists the PR groups, or shows one with its pull requests in the merge order |
+| `shipwarden group create <name> --pull-requests <pr> [--pull-requests <pr>] [--note <text>]` / `group create --plan <plan>` | Creates a PR group from pull requests, or from the steps of a plan |
+| `shipwarden group update <group> [--name <text>] [--note <text>]` / `group pr add <group> <pr>` / `group pr move <group> <pr> --to <n>` / `group pr remove <group> <pr>` / `group remove <group>` | Changes or deletes a PR group |
 | `shipwarden plan approve <plan>` / `plan run <plan>` / `plan pause` / `plan resume` | Runs a plan. A draft runs only when it is approved |
+| `shipwarden chat send <message> --plan <plan> [--wait]` / `chat get --plan <plan>` / `chat apply <plan>` | Asks an agent about a plan (or about a PR group with `--group`). The agent can propose a change to the plan. `chat apply` applies it |
 | `shipwarden group review get <group>` / `group review send <group> [--comments <id>] [--prompt <text>]` / `group prompt <group> <prompt> [--pull-requests <n>]` / `group review comment edit <group> <id> <body>` / `group review comment remove <group> <id>` / `group review clear <group>` / `group pr remove <group> <pr>` | Reads the saved review of a PR group or of the group of a plan, sends its comments or a prompt to the agents, changes or removes one comment, or clears it. `group pr remove` removes a pull request from the group, and its step from the plan of the group |
 | `shipwarden automation create "<description>"` | Creates an automation from a description in your words. It starts in dry-run |
 | `shipwarden automation list` / `get <id>` / `save --automation @file.json` / `status <id> <on\|off>` / `run <id>` | Manages the automations |
@@ -69,9 +78,27 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden task list` / `task create <title>` / `task connections` | Lists or creates tasks in a task manager |
 
 - A plan is an ID or a title. A step is an ID, a number (1 is the first step), or a title.
+- A `<group>` is an ID, a name, or the ID or the title of its plan. The `<pr>` of a plan or a group is a web address, or
+  `owner/name#number`.
 - `pr` commands without a number use the pull request of the branch of the worktree. `--repo` is a project folder,
   its name, or `owner/name`.
 - `-` as a value reads stdin. A JSON value can be `@<file>`. `--input @<file>` gives all values as one JSON object.
+
+## Plans and PR groups
+
+A plan has steps, and each step can have one pull request. A PR group is a list of pull requests in the merge order. A
+plan has its own PR group.
+
+1. Read the plan or the group first: `plan get <plan> --json` or `group get <group> --json`.
+2. Select the command:
+   - The pull request does the work of a step in the plan: `plan step pr link`.
+   - The pull request is more work for the plan: `plan pr add`.
+   - The pull requests have no plan: `group create`, then `group pr add`.
+3. Use `plan step pr link` and `plan pr add` for a plan with a PR group. They update the plan and the group.
+   `group pr add` changes only the group.
+4. A draft cannot get pull requests. Tell the user, or create a PR group. Do not run a plan only to assign pull requests.
+5. If the plan runs, the order and the steps that started cannot change. Ask the user before you pause the plan.
+6. Read the plan or the group again, and tell the user what changed.
 
 ## Examples
 
@@ -91,6 +118,14 @@ Add a step to a plan, with a long description from stdin:
 
 ```sh
 cat step.md | shipwarden plan step add "Login plan" --title "Add the API" --repo api --description -
+```
+
+Assign pull requests to the steps of a plan, and put two other pull requests in a group:
+
+```sh
+shipwarden plan step pr link "Login plan" 1 octo/api#12
+shipwarden plan step pr link "Login plan" 2 https://github.com/octo/app/pull/40
+shipwarden group create "Token cleanup" --pull-requests octo/api#15 --pull-requests octo/app#44
 ```
 
 Move the task of this worktree when the work is done:

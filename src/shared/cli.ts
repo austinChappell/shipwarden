@@ -5,10 +5,12 @@
 
 import type { AgentDialog } from './agent-dialog';
 import type { DiffSide, RepoRef } from './github';
+import type { ItemChatSnapshot, ItemChatSubject } from './item-chat';
 import type { ReviewStrictness } from './review-strictness';
 import { findOp } from './ops';
 import type { PlanEdit } from './plan-edits';
-import type { Plan } from './plans';
+import type { Plan, PromptRepo } from './plans';
+import type { GroupPullRequest, PrGroup } from './pr-groups';
 import type { RemoteTaskChoice } from './remote';
 import type { RepoScript } from './settings';
 
@@ -174,6 +176,9 @@ export type CliPageRequest =
     /** Changes a plan in the queue of plan saves of the page. */
     | { action: 'plan.edit'; planId: string; edit: PlanEdit }
     | { action: 'plan.remove'; planId: string }
+    /** Links a pull request to a step, or adds it as a new done step. `repos` are the repositories of the project of the plan. */
+    | { action: 'plan.step.pr.link'; planId: string; stepId: string; link: string; repos: string[] }
+    | { action: 'plan.pr.add'; planId: string; link: string; repos: string[] }
     | { action: 'plan.run' | 'plan.pause' | 'plan.resume'; planId: string }
     | { action: 'plan.step'; planId: string; stepId: string; command: 'continue' | 'done' | 'skip' }
     /** Sends comments of the last review of a PR group to the agents. Without `commentIds`, the comments that are not sent. */
@@ -183,6 +188,16 @@ export type CliPageRequest =
     | { action: 'group.review.clear'; groupId: string }
     /** Changes the text of a comment of the last review of a PR group. Without `body`, removes the comment. */
     | { action: 'group.review.comment'; groupId: string; commentId: string; body?: string }
+    /** Saves a new PR group. The main process made it valid. */
+    | { action: 'group.create'; group: PrGroup }
+    /** Makes the PR group of a plan, or gives its group the pull requests that it does not have. */
+    | { action: 'group.create.plan'; planId: string }
+    /** Changes the name or the note of a PR group. A missing value does not change. */
+    | { action: 'group.update'; groupId: string; name?: string; note?: string }
+    | { action: 'group.remove'; groupId: string }
+    | { action: 'group.pr.add'; groupId: string; pullRequest: GroupPullRequest }
+    /** Moves a pull request of a PR group, by `prKey`. `to` is the new 0-based position. The plan of the group gets the same order. */
+    | { action: 'group.pr.move'; groupId: string; key: string; to: number }
     /** Removes a pull request from a PR group, by `prKey`. The step of the pull request goes from the plan of the group too. */
     | { action: 'group.pr.remove'; groupId: string; key: string }
     /** Starts an agent review of a pull request. A missing value uses the settings. The main process checked the reviewers. */
@@ -194,7 +209,13 @@ export type CliPageRequest =
     /** Starts an agent review of a PR group. A missing value uses the settings. The main process checked the reviewers. */
     | { action: 'group.review.run'; groupId: string; strictness?: ReviewStrictness; reviewers?: string[]; rounds?: number }
     /** Reads the state of the review of a PR group that runs in the page. */
-    | { action: 'group.review.state'; groupId: string };
+    | { action: 'group.review.state'; groupId: string }
+    /** Sends a message to the agent in the chat of a plan or a PR group. `repos` are the repositories of the project of the plan. */
+    | { action: 'chat.send'; subject: ItemChatSubject; message: string; repos: PromptRepo[] }
+    /** Reads, clears, or stops the chat of a plan or a PR group. */
+    | { action: 'chat.get' | 'chat.clear' | 'chat.stop'; subject: ItemChatSubject }
+    /** Applies the proposal of a message in the chat of a plan. */
+    | { action: 'chat.apply'; subject: ItemChatSubject; messageId: string };
 
 /** The agent review of a pull request in the page, for `review.run` and `review.get`. */
 export interface AgentReviewSnapshot {
@@ -234,6 +255,8 @@ export interface CliPageResult {
     tasksNote?: string;
     /** The plan after a plan action. */
     plan?: Plan;
+    /** The PR group after a change of the group. */
+    group?: PrGroup;
     /** The IDs of the review comments that an agent got (`group.review.send`). */
     sent?: string[];
     /** The result for each pull request (`group.review.send`, `group.prompt`). Without `error`, the agent got the request. */
@@ -244,6 +267,8 @@ export interface CliPageResult {
     agentReview?: AgentReviewSnapshot;
     /** The state of the review of a PR group in the page (`group.review.run`, `group.review.state`). */
     groupRun?: { status: 'idle' | 'running' | 'error'; progress?: string; error?: string };
+    /** The chat of a plan or a PR group (the `chat` actions). */
+    chat?: ItemChatSnapshot;
 }
 
 /** The state of the `shipwarden` link for Settings › Agents. */

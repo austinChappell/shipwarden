@@ -1,4 +1,5 @@
 import type { DiffSide, PullRequest, PullRequestFile, RepoRef } from '@shared/github';
+import type { ItemChatSubject } from '@shared/item-chat';
 
 /** The place of a chat or a question, so a click on its notification can show it. */
 export type AnswerPlace =
@@ -7,9 +8,11 @@ export type AnswerPlace =
     /** A diff tab of a worktree. */
     | { kind: 'diff'; worktree: string; pr: PullRequest; file: PullRequestFile; line?: number }
     /** A file in the editor of a worktree. */
-    | { kind: 'file'; worktree: string; path: string; line: number };
+    | { kind: 'file'; worktree: string; path: string; line: number }
+    /** The chat of a plan or a PR group. */
+    | { kind: 'item'; subject: ItemChatSubject };
 
-/** The end of an agent run for a chat or a question about lines of code. A run that the user stops gives no news. */
+/** The end of an agent run for a chat or a question. A run that the user stops gives no news. */
 export interface AgentAnswerNews {
     /** The ID of the chat or the question. The element that shows it has this ID (see `answerMarker`). */
     id: string;
@@ -20,6 +23,8 @@ export interface AgentAnswerNews {
     /** The error of a run that failed. */
     error?: string;
     path?: string;
+    /** The title of the plan or the name of the PR group, when the chat is about one. */
+    title?: string;
     place?: AnswerPlace;
 }
 

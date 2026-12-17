@@ -5,6 +5,7 @@ import type { CliPageRequest, CliPageResult } from '@shared/cli';
 import { applyPlanEdit } from '@shared/plan-edits';
 import { normalizePlan } from '@shared/plans';
 import { pluralize } from '@shared/format';
+import { withPullRequest } from '@shared/pr-groups';
 import type { RepoScript } from '@shared/settings';
 import { taskPrompt } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
@@ -16,16 +17,23 @@ import { branchSummariesQuery } from '../github/use-branch-status';
 import { approveWhenClean, cancelApproveWhenClean } from '../github/auto-approve';
 import { agentReviewSnapshot, pullRequestQuery, reviewStore } from '../github/review-store';
 import {
+    cachedGroup,
     clearGroupReview,
+    createGroup,
     editGroupReviewComment,
     groupRunSnapshot,
     loadGroups,
     runGroupReview,
     sendGroupReviewComments,
-    sendToGroupAgents
+    sendToGroupAgents,
+    updateGroup
 } from '../github/pr-group-store';
-import { cachedPlan, createPlan, removePlan, updatePlan } from '../plans/plan-queries';
-import { removeGroupPullRequest, removePlanStep } from '../plans/plan-group';
+import { applyItemChatProposal, clearItemChat, itemChatSnapshot, sendItemChat, stopItemChat } from '../chat/item-chat-store';
+import { cachedPlan, createPlan, loadPlans, removePlan, updatePlan } from '../plans/plan-queries';
+import { deleteGroup, moveGroupPullRequest, openPlanGroup, removeGroupPullRequest, removePlanStep, syncGroupOrder } from '../plans/plan-group';
+import { addPullRequestStep, changePlanTitle, linkStepPullRequest } from '../plans/plan-actions';
+import { adoptSavedPlan, flushDraftEditor } from '../plans/draft-editors';
+import { isStackRunning } from '../plans/stack-actions';
 import { planRunner } from '../plans/plan-runner';
 import { queryClient } from '../query-client';
 import { errorText } from '../util';
@@ -147,15 +155,29 @@ export async function runCliRequest(
         case 'plan.pause':
         case 'plan.resume':
         case 'plan.step':
+        case 'plan.step.pr.link':
+        case 'plan.pr.add':
             return runPlanRequest(request);
         case 'group.review.send':
         case 'group.prompt':
         case 'group.review.clear':
         case 'group.review.comment':
+        case 'group.create':
+        case 'group.create.plan':
+        case 'group.update':
+        case 'group.remove':
+        case 'group.pr.add':
+        case 'group.pr.move':
         case 'group.pr.remove':
         case 'group.review.run':
         case 'group.review.state':
             return runGroupRequest(request);
+        case 'chat.send':
+        case 'chat.get':
+        case 'chat.apply':
+        case 'chat.clear':
+        case 'chat.stop':
+            return runChatRequest(request);
         case 'review.run':
         case 'review.get':
         case 'review.approve':
@@ -205,6 +227,32 @@ async function runGroupRequest(request: Extract<CliPageRequest, { action: `group
         });
         return { message: 'Started the review of the PR group.', groupRun: groupRunSnapshot(request.groupId) };
     }
+    if (request.action === 'group.create') return { message: 'Created the PR group.', group: await createGroup(request.group) };
+    if (request.action === 'group.create.plan') {
+        await loadPlans();
+        return { message: 'Saved the PR group of the plan.', group: await openPlanGroup(planOf(request.planId)) };
+    }
+    if (request.action === 'group.update' || request.action === 'group.pr.add') {
+        const group = await updateGroup(request.groupId, current =>
+            request.action === 'group.pr.add'
+                ? withPullRequest(current, request.pullRequest)
+                : { ...current, ...(request.name !== undefined ? { name: request.name } : {}), ...(request.note !== undefined ? { note: request.note } : {}) }
+        );
+        if (!group) throw new Error('The PR group does not exist anymore.');
+        return { message: 'Changed the PR group.', group };
+    }
+    if (request.action === 'group.remove') {
+        await loadPlans();
+        await deleteGroup(request.groupId);
+        return { message: 'Deleted the PR group.' };
+    }
+    if (request.action === 'group.pr.move') {
+        if (isStackRunning(request.groupId)) throw new Error('A stack action of the PR group is running. Wait until it finishes.');
+        // The plan of the group gets the same order, so it must be in the cache.
+        await loadPlans();
+        await moveGroupPullRequest(request.groupId, request.key, request.to);
+        return { message: 'Moved the pull request.', group: cachedGroup(request.groupId) };
+    }
     if (request.action === 'group.pr.remove') {
         await removeGroupPullRequest(request.groupId, request.key);
         return { message: `Removed ${request.key} from the PR group.` };
@@ -229,6 +277,33 @@ async function runGroupRequest(request: Extract<CliPageRequest, { action: `group
     const lines = [`${pluralize(results.length - failed.length, 'agent')} got ${pluralize(sent.length, 'comment')}.`];
     for (const item of failed) lines.push(`${item.key}: ${item.error}`);
     return { message: lines.join('\n'), sent, results };
+}
+
+/** Runs a chat action of the CLI or the MCP server with the same functions as the chat panel of a plan or a PR group. */
+async function runChatRequest(request: Extract<CliPageRequest, { action: `chat.${string}` }>): Promise<CliPageResult> {
+    const { subject } = request;
+    if (subject.kind === 'plan') await loadPlans();
+    else await loadGroups();
+    let message = '';
+    if (request.action === 'chat.send') {
+        // The agent continues after the answer. `chat.get` reads its state.
+        void sendItemChat(subject, request.message, request.repos);
+        message = 'Sent the message.';
+    }
+    if (request.action === 'chat.apply') {
+        await applyItemChatProposal(subject.id, request.messageId);
+        message = 'Changed the plan.';
+    }
+    if (request.action === 'chat.clear') {
+        clearItemChat(subject);
+        message = 'Cleared the chat.';
+    }
+    if (request.action === 'chat.stop') {
+        stopItemChat(subject);
+        message = 'Stopped the agent of the chat.';
+    }
+    const plan = subject.kind === 'plan' ? cachedPlan(subject.id) : undefined;
+    return { message, chat: itemChatSnapshot(subject), ...(plan ? { plan } : {}) };
 }
 
 async function stopAgents(sessionIds: readonly string[], actions: CliBridgeActions): Promise<CliPageResult> {
@@ -258,16 +333,38 @@ async function runPlanRequest(request: Extract<CliPageRequest, { action: `plan.$
         }
         case 'plan.edit': {
             planOf(request.planId);
+            // An open editor has its own copy of the draft. It saves its changes first, and shows the saved plan after.
+            await flushDraftEditor(request.planId);
+            const { edit } = request;
+            if (edit.kind === 'update' && edit.options.title !== undefined) {
+                const { title, ...options } = edit.options;
+                if (Object.keys(options).length > 0) {
+                    await updatePlan(request.planId, plan => applyPlanEdit(plan, { kind: 'update', options }, Date.now()));
+                }
+                // The PR group of the plan gets the new title too.
+                await changePlanTitle(request.planId, title);
+                adoptSavedPlan(request.planId);
+                return { message: 'Saved the plan.', plan: planOf(request.planId) };
+            }
             // The same function as "Remove the step…" of the plan page. The pull request of the step goes from the PR
             // group of the plan too.
             if (request.edit.kind === 'step.remove') {
                 await removePlanStep(request.planId, request.edit.stepId);
+                adoptSavedPlan(request.planId);
                 return { message: 'Saved the plan.', plan: planOf(request.planId) };
             }
             const saved = await updatePlan(request.planId, plan => applyPlanEdit(plan, request.edit, Date.now()));
             if (!saved) throw new Error('The plan does not exist anymore.');
+            if (edit.kind === 'step.move') await syncGroupOrder(saved);
+            adoptSavedPlan(request.planId);
             return { message: 'Saved the plan.', plan: saved };
         }
+        case 'plan.step.pr.link':
+            await linkStepPullRequest(request.planId, request.stepId, request.link, request.repos);
+            return { message: 'Linked the pull request to the step.', plan: planOf(request.planId) };
+        case 'plan.pr.add':
+            await addPullRequestStep(request.planId, request.link, request.repos);
+            return { message: 'Added the pull request to the plan.', plan: planOf(request.planId) };
         case 'plan.remove': {
             const plan = planOf(request.planId);
             if (plan.status === 'running' && !plan.coordinator) await planRunner.pause(plan.id);

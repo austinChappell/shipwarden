@@ -76,6 +76,7 @@ const saving = new Map<string, Promise<unknown>>();
 /**
  * Changes a plan and saves it. The cache shows the change at once. The changes of one plan run one after the other,
  * and each change reads the newest copy. Returns the saved plan, or undefined when the plan does not exist.
+ * When `change` throws an error, nothing changes and the promise rejects.
  */
 export function updatePlan(id: string, change: (plan: Plan) => Plan): Promise<Plan | undefined> {
     const previous = saving.get(id) ?? Promise.resolve();
@@ -90,9 +91,11 @@ export function updatePlan(id: string, change: (plan: Plan) => Plan): Promise<Pl
             return saved;
         });
     saving.set(id, next);
-    void next.finally(() => {
+    const done = () => {
         if (saving.get(id) === next) saving.delete(id);
-    });
+    };
+    // The caller gets the error of a change that fails.
+    next.then(done, done);
     return next;
 }
 

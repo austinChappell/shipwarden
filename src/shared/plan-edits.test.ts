@@ -100,12 +100,12 @@ describe('stepRemoveProblem and withStepAt', () => {
         expect(ids(applyPlanEdit(paused, { kind: 'step.remove', stepId: 'a' }, 5))).toEqual(['b', 'c']);
     });
 
-    it('removes a step from a done plan, but makes no other edit there', () => {
+    it('removes a step from a done plan, but does not change its content', () => {
         const done = plan({ status: 'done', steps: [step('a', { status: 'done' }), step('b', { status: 'done' })] });
         const removed = applyPlanEdit(done, { kind: 'step.remove', stepId: 'a' }, 5);
         expect(ids(removed)).toEqual(['b']);
         expect(removed.updatedAt).toBe(5);
-        expect(() => applyPlanEdit(done, { kind: 'step.move', stepId: 'b', to: 0 }, 5)).toThrow('is done');
+        expect(() => applyPlanEdit(done, { kind: 'step.add', step: { title: 'X' } }, 5)).toThrow('is done');
     });
 
     it('puts a removed step back at its old index, once', () => {
@@ -115,5 +115,25 @@ describe('stepRemoveProblem and withStepAt', () => {
         expect(ids(withStepAt(without, removed, 1))).toEqual(['a', 'b', 'c']);
         expect(ids(withStepAt(without, removed, 9))).toEqual(['a', 'c', 'b']);
         expect(withStepAt(value, removed, 0)).toBe(value);
+    });
+});
+
+describe('the changes of a plan that ran', () => {
+    const done = plan({ status: 'done', steps: [step('a', { status: 'done' }), step('b', { status: 'done' })] });
+
+    it('can change the title and the order, but not the options', () => {
+        expect(applyPlanEdit(done, { kind: 'update', options: { title: 'New' } }, 2).title).toBe('New');
+        expect(ids(applyPlanEdit(done, { kind: 'step.move', stepId: 'b', to: 0 }, 2))).toEqual(['b', 'a']);
+        expect(() => applyPlanEdit(done, { kind: 'update', options: { title: 'New', idea: 'x' } }, 2)).toThrow('The plan is done.');
+    });
+
+    it('keeps the order of the started steps while the plan runs', () => {
+        expect(() => applyPlanEdit({ ...done, status: 'running' }, { kind: 'step.move', stepId: 'b', to: 0 }, 2)).toThrow('Pause the plan first');
+    });
+
+    it('turns the PR group off and on', () => {
+        const off = applyPlanEdit(plan(), { kind: 'update', options: { prGroup: false } }, 2);
+        expect(off.noPrGroup).toBe(true);
+        expect(applyPlanEdit(off, { kind: 'update', options: { prGroup: true } }, 3)).not.toHaveProperty('noPrGroup');
     });
 });

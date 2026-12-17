@@ -140,9 +140,11 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 | Projects and worktrees | `project_list`, `worktree_create`, `worktree_remove` |
 | Scripts of a repository | `script_list`, `script_add`, `script_update` |
 | Agents | `agent_list`, `agent_start`, `agent_send`, `agent_wait`, `agent_answer`, `agent_stop` |
-| Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_remove`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
-| Steps of a plan | `plan_step_add`, `plan_step_update`, `plan_step_remove`, `plan_step_move`, `plan_step_continue`, `plan_step_done`, `plan_step_skip` |
-| PR groups | `group_review_run`, `group_review_get`, `group_review_send`, `group_prompt`, `group_review_comment_edit`, `group_review_comment_remove`, `group_review_clear`, `group_pr_remove` |
+| Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_duplicate`, `plan_remove`, `plan_pr_add`, `plan_decision_confirm`, `plan_task_target`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
+| Steps of a plan | `plan_step_add`, `plan_step_update`, `plan_step_remove`, `plan_step_move`, `plan_step_task`, `plan_step_pr_link`, `plan_step_continue`, `plan_step_done`, `plan_step_skip` |
+| PR groups | `group_list`, `group_get`, `group_create`, `group_update`, `group_remove`, `group_pr_add`, `group_pr_move`, `group_pr_remove` |
+| Reviews and prompts of a PR group | `group_review_run`, `group_review_get`, `group_review_send`, `group_prompt`, `group_review_comment_edit`, `group_review_comment_remove`, `group_review_clear` |
+| Chats about a plan or a PR group | `chat_send`, `chat_get`, `chat_apply`, `chat_stop`, `chat_clear` |
 | Automations | `automation_list`, `automation_get`, `automation_create`, `automation_save`, `automation_status`, `automation_station`, `automation_remove`, `automation_run` |
 | Factories and blueprints | `factory_list`, `factory_get`, `factory_create`, `factory_update`, `factory_remove`, `factory_map`, `blueprint_list`, `blueprint_get`, `blueprint_apply`, `blueprint_export` |
 | Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_review`, `pr_merge`, `pr_update`, `pr_reviewer_request`, `pr_reply` |
@@ -168,6 +170,13 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 - A plan edit goes into the same queue of saves as the Plans view, so it does not overwrite a change of the plan runner.
   Only the steps that did not start can change. A draft runs only when all its steps are reviewed and its decisions are
   confirmed: `plan_approve` does both.
+- `plan_step_pr_link` assigns a pull request to a step. `plan_pr_add` adds a pull request as a new done step. Both need a
+  plan that ran, and they update the PR group of the plan. The title and the merge order of a plan that ran can change
+  too. The order can change only when the plan does not run.
+- `plan_task_target` sets the collection where a draft makes its new tasks. `plan_step_task` links a `task` that exists to a
+  step, makes a `new` task at the start of the plan, or removes the task with `clear`.
+- `group_create` makes a group from `pullRequests` in the merge order, or from the steps of a `plan`. `group_pr_add`
+  changes only the group. `group_pr_move` also changes the order of the plan. `group_remove` asks the user at each call.
 - A `group` is the ID or the name of a PR group, or the ID or the title of its plan. `group_review_get` gives the saved
   review with an ID for each comment. `group_review_send` sends the comments to the agents of their pull requests.
   Without `comments`, it sends all comments that are not sent. Its `prompt` adds instructions after the comments.
@@ -177,6 +186,9 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
   group. When a plan made the group, the step of the pull request also goes from the plan. `group_review_comment_remove`,
   `group_review_clear`, and `group_pr_remove` ask the user at each call. `plan_step_remove` asks at each call for a step
   that started.
+- `chat_send` sends a message to the agent in the chat of a `plan` or a `group`. With `wait`, it returns the answer. Else,
+  `chat_get` returns it. The agent does not change files or the plan. When an answer has a proposal, `chat_apply` changes
+  the plan. `chat_stop` and `chat_clear` ask the user at each call.
 - `automation_get` returns the JSON of an automation. Change it, and give it to `automation_save`.
 - `automation_create` makes an automation from a description in natural language. See
   [Create from a description](automations.md#create-from-a-description).

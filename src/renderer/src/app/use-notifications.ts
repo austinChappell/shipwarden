@@ -31,7 +31,7 @@ interface Options {
 }
 
 /**
- * Shows macOS notifications for agents, for saved scripts that ended, for answers about lines of code, for finished CI checks and for new Dashboard items.
+ * Shows macOS notifications for agents, for saved scripts that ended, for answers to chats and questions, for finished CI checks and for new Dashboard items.
  * Returns the functions for the notifications of agents and scripts. The IPC listeners call them.
  */
 export function useNotifications(options: Options) {
@@ -67,7 +67,7 @@ export function useNotifications(options: Options) {
         notify(scriptNotice(session, worktree?.branch, exitCode));
     };
 
-    // An agent answered a chat or a question about lines of code. No notification shows while the user looks at it.
+    // An agent answered a chat or a question. No notification shows while the user looks at it.
     const agentAnswer = (news: AgentAnswerNews) => {
         if (document.hasFocus() && isAnswerOnScreen(news.id)) return;
         notify(answerNotice(news));

@@ -103,12 +103,13 @@ import { useNavigation } from '../app/navigation';
 import { agentStateStore } from '../terminal/agent-state-store';
 import { keyRoots } from '../query-client';
 import { errorText } from '../util';
+import { registerDraftEditor } from './draft-editors';
 import { cancelExplore, explorePlan } from './plan-explore';
 import { cachedPlan, createPlan, removePlan, updatePlan, useExploreState } from './plan-queries';
 import { planRunner } from './plan-runner';
 import { PlanTitle } from './PlanTitle';
 import { CoordinatorRun } from './CoordinatorRun';
-import { planPullRequests, removePlanStep, syncPlanGroup, usePlanGroup } from './plan-group';
+import { openPlanGroup, planPullRequests, removePlanStep, usePlanGroup } from './plan-group';
 import {
     addPullRequestStep,
     canPromptStep,
@@ -170,9 +171,7 @@ async function planMenu(plan: Plan, anchor: Element, props: Pick<Props, 'project
     );
     if (choice === 'group') {
         try {
-            // The user asks for the group, so the next pull requests of the plan go into it too.
-            if (plan.noPrGroup) await updatePlan(plan.id, current => ({ ...current, noPrGroup: undefined }));
-            onOpenGroup((await syncPlanGroup(plan, pullRequests)).id);
+            onOpenGroup((await openPlanGroup(plan)).id);
         } catch (error) {
             await alertDialog('ShipWarden could not make the PR group.', errorText(error));
         }
@@ -477,19 +476,23 @@ function PlanEditor({ plan, project: savedProject, projects, repoLabel, repoColo
     useEffect(() => () => void flush(), []);
 
     // An exploration replaces the steps in the file. Then the page shows them, with the first step to review open.
+    const adopt = () => {
+        const fresh = cachedPlan(plan.id);
+        if (!fresh) return;
+        dirty.current = false;
+        setDraft(fresh);
+        setEditingSteps(new Set());
+        setOpenSteps(new Set(firstToReview(fresh.steps)));
+    };
     const wasExploring = useRef(explore.running);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: `adopt` reads only refs and the plan ID.
     useEffect(() => {
-        if (wasExploring.current && !explore.running) {
-            const fresh = cachedPlan(plan.id);
-            if (fresh) {
-                dirty.current = false;
-                setDraft(fresh);
-                setEditingSteps(new Set());
-                setOpenSteps(new Set(firstToReview(fresh.steps)));
-            }
-        }
+        if (wasExploring.current && !explore.running) adopt();
         wasExploring.current = explore.running;
     }, [explore.running, plan.id]);
+    // The chat saves the draft before it reads the plan, and shows the plan again after it applies a proposal.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: `flush` and `adopt` read only refs and the plan ID.
+    useEffect(() => registerDraftEditor(plan.id, { flush, adopt }), [plan.id]);
 
     const promptRepos = useMemo<PromptRepo[]>(() => project.repos.map(path => ({ name: repoLabel(path), path })), [project.repos, repoLabel]);
     const target = draft.taskTarget;
@@ -1423,6 +1426,11 @@ function PlanSettings({
 }) {
     const target = draft.taskTarget;
     const [connectionId, setConnectionId] = useState(target?.connectionId);
+    // The CLI or an agent can set the task manager while the settings are open.
+    const targetConnection = target?.connectionId;
+    useEffect(() => {
+        if (targetConnection) setConnectionId(targetConnection);
+    }, [targetConnection]);
     const connections = useQuery(connectionsQueryOptions());
     const collections = useQuery({ ...collectionsQueryOptions(connectionId), enabled: !!connectionId, staleTime: 5 * 60_000 });
     const setTarget = (taskTarget: PlanTaskTarget | undefined) => onChange({ taskTarget });
@@ -2710,6 +2718,9 @@ function PlanAgents({ plan }: { plan: Plan }) {
     );
 }
 
+/** The ID of the "Prompt the agents" card, so that the chat can scroll to it. */
+export const PLAN_PROMPT_ID = 'plan-prompt-agents';
+
 /** One prompt for the agents of the done steps. Only a step with a worktree can get it. */
 function PlanPromptAgents({ plan, repoLabel }: { plan: Plan; repoLabel(repo: string): string }) {
     const targets: PromptTarget[] = plan.steps.flatMap((step, index) => {
@@ -2721,6 +2732,7 @@ function PlanPromptAgents({ plan, repoLabel }: { plan: Plan; repoLabel(repo: str
     if (targets.length === 0) return null;
     return (
         <PromptAgentsCard
+            id={PLAN_PROMPT_ID}
             targets={targets}
             description="The agent in the worktree of each selected step gets the prompt and the list of the pull requests of the plan."
             draftKey={`plan:${plan.id}`}

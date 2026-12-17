@@ -8,8 +8,8 @@ export const NOTIFICATION_EVENTS: { id: NotificationEvent; label: string; descri
     { id: 'agentDone', label: 'Agent finished', description: 'An agent ended its turn.' },
     {
         id: 'agentAnswer',
-        label: 'Agent answered in a diff or a file',
-        description: 'An agent answered your chat or your question about lines of code, or it failed.'
+        label: 'Agent answered a chat or a question',
+        description: 'An agent answered your chat about a plan, a PR group, or a comment, or your question about lines of code. Or it failed.'
     },
     {
         id: 'scriptDone',

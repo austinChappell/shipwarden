@@ -19,6 +19,9 @@ interface Recipients {
     removed: ReadonlySet<string>;
 }
 
+/** The ID of the card, so that the chat can scroll to it. */
+export const GROUP_PROMPT_ID = 'group-prompt-agents';
+
 const NONE: Recipients = { added: new Set(), removed: new Set() };
 
 /**
@@ -105,7 +108,7 @@ export function GroupAgentComposer({ group }: { group: PrGroup }) {
     };
 
     return (
-        <Card as="section" className="group-composer">
+        <Card as="section" className="group-composer" id={GROUP_PROMPT_ID}>
             <CardHeader
                 title="Prompt the agents"
                 description="The agent in the worktree of each pull request gets the request. A pull request without a worktree gets a new worktree. A merged or closed pull request cannot get it."

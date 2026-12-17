@@ -18,9 +18,11 @@ import {
     type GroupReviewComment,
     type PrGroup
 } from '@shared/pr-groups';
+import { ItemChatButton, ItemChatPanel } from '../chat/ItemChatPanel';
+import { usePromptDraft } from '../chat/use-prompt-draft';
 import { errorText } from '../util';
-import { cachedPlan, updatePlan, usePlans } from '../plans/plan-queries';
-import { moveGroupPullRequest, removeGroupPullRequest, stepOfPullRequest } from '../plans/plan-group';
+import { cachedPlan, usePlans } from '../plans/plan-queries';
+import { deleteGroup, moveGroupPullRequest, removeGroupPullRequest, stepOfPullRequest } from '../plans/plan-group';
 import { dismissStackRun, mergeStackBlocker, planStack, runMergeStack, runRebaseStack, useStackRun, type StackRun } from '../plans/stack-actions';
 import type { StackItemState } from '@shared/stack-actions';
 import type { Plan } from '@shared/plans';
@@ -28,11 +30,11 @@ import type { ProjectsState } from '@shared/projects';
 import type { TerminalSession } from '@shared/terminal';
 import { pullRequestQuery } from '../github/review-store';
 import { useGroupReviewSelection } from '../github/group-review-selection';
-import { cancelGroupReview, dismissGroupError, groupRunText, removeGroup, updateGroup, useGroup, useGroupRun } from '../github/pr-group-store';
+import { cancelGroupReview, dismissGroupError, groupRunText, updateGroup, useGroup, useGroupRun } from '../github/pr-group-store';
 import { alertDialog, confirmDialog } from './ConfirmDialog';
 import { offerUndo } from './undo';
 import { EmptyState } from './EmptyState';
-import { GroupAgentComposer } from './GroupAgentComposer';
+import { GROUP_PROMPT_ID, GroupAgentComposer } from './GroupAgentComposer';
 import { GroupComments, GroupReviewButton, GroupReviewSummary, inlineKey } from './GroupReviewCard';
 import { Markdown } from './Markdown';
 import { StateBadge } from './PullRequestParts';
@@ -75,6 +77,7 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
     const group = useGroup(groupId);
     const run = useGroupRun(groupId);
     const running = run.status === 'running';
+    const putIntoPrompt = usePromptDraft(`group:${groupId}`, GROUP_PROMPT_ID);
     // The rows report the state of their agents. The status line at the top counts them.
     const [agentStates, setAgentStates] = useState<Readonly<Record<string, AgentState>>>({});
     const onAgentState = useCallback(
@@ -104,6 +107,7 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
         );
     }
 
+    const subject = { kind: 'group', id: group.id } as const;
     const reviewDisabled = running || group.pullRequests.length === 0;
 
     const remove = async () => {
@@ -116,10 +120,7 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
             danger: true
         });
         if (!ok) return;
-        await removeGroup(group.id);
-        // Without this, the next pull request of the plan makes the group again.
-        const { planId } = group;
-        if (planId) await updatePlan(planId, plan => ({ ...plan, noPrGroup: true }));
+        await deleteGroup(group.id);
         onBack();
     };
 
@@ -130,47 +131,55 @@ export function ReviewGroupPage({ groupId, onBack, onOpenPullRequest, onOpenPlan
                 icon={Layers}
                 title={group.name}
                 meta={[groupSize(group), group.lastReview && `reviewed ${formatAgo(new Date(group.lastReview.at).toISOString())}`].filter(Boolean).join(' · ')}
-                actions={<IconButton size="lg" icon={<Trash2 size={16} strokeWidth={1.6} />} label="Delete the group" onClick={() => void remove()} />}
+                actions={
+                    <>
+                        <ItemChatButton subject={subject} />
+                        <IconButton size="lg" icon={<Trash2 size={16} strokeWidth={1.6} />} label="Delete the group" onClick={() => void remove()} />
+                    </>
+                }
                 primary={<GroupReviewButton group={group} disabled={reviewDisabled} size="lg" primary />}
             />
 
-            <div className="review-group-scroll">
-                <div className="flow-page review-group-flow">
-                    {running && (
-                        <div className="agent-review-status running review-group-status" role="status">
-                            <LoaderCircle size={13} className="spin" />
-                            <span>{groupRunText(run, group.pullRequests.length)}</span>
-                            <Button variant="link" onClick={() => cancelGroupReview(group.id)}>
-                                Cancel
-                            </Button>
-                        </div>
-                    )}
-                    <StackStatus groupId={group.id} />
-                    <AgentsStatus states={agentStates} />
-                    {run.status === 'error' && (
-                        <div className="agent-review-status error review-group-status" role="alert">
-                            <span className="agent-review-error">The group review failed: {run.error}</span>
-                            <IconButton size="sm" icon={<X size={14} />} label="Hide the error" onClick={() => dismissGroupError(group.id)} />
-                        </div>
-                    )}
+            <div className="item-chat-layout">
+                <div className="review-group-scroll">
+                    <div className="flow-page review-group-flow">
+                        {running && (
+                            <div className="agent-review-status running review-group-status" role="status">
+                                <LoaderCircle size={13} className="spin" />
+                                <span>{groupRunText(run, group.pullRequests.length)}</span>
+                                <Button variant="link" onClick={() => cancelGroupReview(group.id)}>
+                                    Cancel
+                                </Button>
+                            </div>
+                        )}
+                        <StackStatus groupId={group.id} />
+                        <AgentsStatus states={agentStates} />
+                        {run.status === 'error' && (
+                            <div className="agent-review-status error review-group-status" role="alert">
+                                <span className="agent-review-error">The group review failed: {run.error}</span>
+                                <IconButton size="sm" icon={<X size={14} />} label="Hide the error" onClick={() => dismissGroupError(group.id)} />
+                            </div>
+                        )}
 
-                    <div className="flow-layout">
-                        <div className="flow-main">
-                            <GroupReviewSummary group={group} />
-                            <PullRequestSection
-                                group={group}
-                                projects={projects}
-                                onOpen={onOpenPullRequest}
-                                onOpenAgent={onOpenAgent}
-                                onAgentState={onAgentState}
-                            />
-                            <GroupAgentComposer group={group} />
+                        <div className="flow-layout">
+                            <div className="flow-main">
+                                <GroupReviewSummary group={group} />
+                                <PullRequestSection
+                                    group={group}
+                                    projects={projects}
+                                    onOpen={onOpenPullRequest}
+                                    onOpenAgent={onOpenAgent}
+                                    onAgentState={onAgentState}
+                                />
+                                <GroupAgentComposer group={group} />
+                            </div>
+                            <aside className="flow-side">
+                                <GroupDetails group={group} onOpenPlan={onOpenPlan} />
+                            </aside>
                         </div>
-                        <aside className="flow-side">
-                            <GroupDetails group={group} onOpenPlan={onOpenPlan} />
-                        </aside>
                     </div>
                 </div>
+                <ItemChatPanel subject={subject} onUsePrompt={group.pullRequests.length > 0 ? putIntoPrompt : undefined} />
             </div>
         </div>
     );

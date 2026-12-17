@@ -40,10 +40,10 @@ export function scriptNotice(session: Pick<TerminalSession, 'id' | 'title' | 'wo
     };
 }
 
-/** Returns the notification for an agent that answered a chat or a question about lines of code, or that failed. */
-export function answerNotice({ id, agent, answer, error, path, place }: AgentAnswerNews): Notice {
+/** Returns the notification for an agent that answered a chat or a question, or that failed. */
+export function answerNotice({ id, agent, answer, error, path, title, place }: AgentAnswerNews): Notice {
     const file = path?.split('/').pop();
-    const about = file ? ` about ${file}` : '';
+    const about = title ? ` about "${title}"` : file ? ` about ${file}` : '';
     return {
         event: 'agentAnswer',
         title: error === undefined ? `${agent ?? 'The agent'} answered${about}` : `The agent did not answer${about}`,

@@ -132,7 +132,7 @@ async function ciOf(call: OpCall, target: RepoTarget, known: string | null | und
     return summary === 'none' ? 'none' : summary === 'failure' ? 'failed' : summary === 'pending' ? 'running' : 'passed';
 }
 
-function request<T>(call: OpCall, connectionId: string, method: string, params: unknown): Promise<T> {
+export function request<T>(call: OpCall, connectionId: string, method: string, params: unknown): Promise<T> {
     return call.service.tasks.request<T>(connectionId, method, params);
 }
 
