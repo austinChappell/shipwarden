@@ -84,6 +84,7 @@ interface SetupOptions {
     reviewSwarm?: ReviewSwarmSettings;
     /** The answers of the page to "review.get", in order. The last one repeats. */
     agentReviews?: AgentReviewSnapshot[];
+    pullRequest?: PullRequest;
     /** The answers of the page to "group.review.state", in order. The last one repeats. */
     groupRuns?: NonNullable<CliPageResult['groupRun']>[];
     /** The answers of the page to the chat requests, in order. The last one repeats. */
@@ -189,7 +190,7 @@ function setup(options: SetupOptions = {}) {
             list: async () => [],
             get: async (target, number) => {
                 prCalls.push(`get ${typeof target === 'string' ? target : `${target.owner}/${target.name}`} #${number}`);
-                return pullRequest;
+                return options.pullRequest ?? pullRequest;
             },
             checks: async () => [],
             stack: async (_target, current) => ({
@@ -1194,6 +1195,26 @@ describe('the pull request operations', () => {
         expect(prCalls).toEqual(['get o/web #12', 'merge #7 abc squash']);
         expect(approvals[0]).toMatchObject({ tool: 'pr.merge', once: true });
         expect(changes[0]).toMatchObject({ kind: 'merged', repo: { owner: 'o', name: 'web' } });
+    });
+
+    it('requests a new review from the users that reviewed, or from the given reviewers', async () => {
+        const reviewed = { ...pullRequest, author: { login: 'me' }, reviewRequests: [], reviews: [{ author: { login: 'ann' }, state: 'CHANGES_REQUESTED' }] };
+        const { run, approvals, changes } = setup({ pullRequest: reviewed as unknown as PullRequest });
+        expect((await run('pr.reviewer.request')).message).toBe('Requested a review of #7 from ann.');
+        expect(approvals[0].summary).toContain('Request a review of #7 "Add login"');
+        expect(changes).toMatchObject([{ kind: 'changed', change: { kind: 'reviewer', reviewer: { kind: 'user', login: 'ann' }, add: true } }]);
+        await run('pr.reviewer.request', { reviewers: ['bo', 'team:core'] });
+        expect(changes.slice(1)).toMatchObject([
+            { change: { reviewer: { kind: 'user', login: 'bo' } } },
+            { change: { reviewer: { kind: 'team', login: 'core' } } }
+        ]);
+        await expect(run('pr.reviewer.request', { reviewers: ['me'] })).rejects.toThrow('is the author');
+    });
+
+    it('needs the reviewers when nobody reviewed the pull request', async () => {
+        const { run, approvals } = setup({ pullRequest: { ...pullRequest, reviewRequests: [], reviews: [] } });
+        await expect(run('pr.reviewer.request')).rejects.toThrow('Give the reviewers');
+        expect(approvals).toHaveLength(0);
     });
 
     it('returns the stack of a pull request', async () => {

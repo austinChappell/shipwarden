@@ -1093,6 +1093,23 @@ export const OPS: readonly OpSpec[] = [
         ]
     },
     {
+        name: 'pr.reviewer.request',
+        title: 'Request a review',
+        description:
+            'Asks users or teams to review a pull request. Use it to request a new review after you change the code. Without reviewers, it asks each user that reviewed the pull request and that has no pending request.',
+        kind: 'write',
+        params: [
+            PR_NUMBER,
+            {
+                name: 'reviewers',
+                type: 'strings',
+                description: 'The reviewers: the login of a user, or "team:" and the slug of a team. Without it, the users that reviewed the pull request.'
+            },
+            PR_REPO,
+            WORKTREE
+        ]
+    },
+    {
         name: 'pr.reply',
         title: 'Reply to a review comment',
         description: 'Adds a reply to the review thread of a comment. Get the comment IDs from pr.get.',

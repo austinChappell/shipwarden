@@ -1623,7 +1623,8 @@ Next:
     jobs. The Pipelines view has one workflow ("Pipeline"), and "Run" starts a pipeline on the branch with the inputs
     as CI/CD variables.
   - Merge sends the head commit and the squash choice. Auto-merge is "merge when the pipeline succeeds". A change of
-    the base is `PUT target_branch`. The draft state is the "Draft:" prefix of the title.
+    the base is `PUT target_branch`. A new review request to a current reviewer is a note with the quick action
+    `/request_review`. The draft state is the "Draft:" prefix of the title.
 - Not available for GitLab yet: reactions (award emoji), "#" and "!" references in the comment box, comments on more
   than one line (they go on the last line), the review decision in the lists (the list API has no approvals), and a
   stored "viewed" state.
@@ -1670,9 +1671,9 @@ Next:
     them. A change of the base sets `destination.branch.name`. Draft is the `draft` field. Close is `decline`.
 - Review checkouts: Bitbucket has no ref for a pull request. The fetch gets all branches of `origin`, so a pull request
   from a fork cannot have a checkout.
-- Not available for Bitbucket: assignees, labels, reactions, auto-merge, opening a declined pull request again, review
-  requests on the Dashboard (Bitbucket has no list of them across repositories), the Add to PR button of the
-  screenshots (no API for images in comments), and a stored "viewed" state.
+- Not available for Bitbucket: assignees, labels, reactions, auto-merge, opening a declined pull request again, a new
+  review request to a user that reviewed already, review requests on the Dashboard (Bitbucket has no list of them across
+  repositories), the Add to PR button of the screenshots (no API for images in comments), and a stored "viewed" state.
 
 #### Gitea and Forgejo
 

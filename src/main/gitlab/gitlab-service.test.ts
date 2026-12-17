@@ -180,6 +180,15 @@ describe('GitLabService', () => {
         ]);
     });
 
+    it('asks a current reviewer for a new review with the quick action', async () => {
+        const { changes, service } = recordCalls({
+            [MR]: { ...mergeRequestJson, reviewers: [{ id: 404, username: 'sam' }] },
+            '/users?username=sam': [{ id: 404, username: 'sam' }]
+        });
+        await service.changePullRequest(REF, 42, { kind: 'reviewer', reviewer: { kind: 'user', login: 'sam' }, add: true });
+        expect(changes()).toEqual([['POST', `${MR}/notes`, { body: '/request_review @sam' }]]);
+    });
+
     it('gives the jobs of the newest pipeline of a commit as checks', async () => {
         const { calls, service } = recordCalls({ [`${API}/pipelines/99012/jobs`]: jobsJson, [`${API}/pipelines?sha=`]: [pipelinesJson[0]] });
         const checks = await service.checks(REF, '9f2c1e7a4b5d6c8e0f1a2b3c4d5e6f708192a3b4');

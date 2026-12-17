@@ -50,7 +50,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewRequests(first: 30) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug name } ... on Bot { login } ... on Mannequin { login } } }
       }
-      reviews(last: 30) { nodes { id author { login avatarUrl } state body bodyHTML submittedAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
+      reviews(last: 30) { nodes { id author { __typename login avatarUrl } state body bodyHTML submittedAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
       comments(last: 50) { nodes { id author { login avatarUrl } body bodyHTML createdAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
       reviewThreads(first: 100) {
         nodes {
@@ -127,7 +127,9 @@ export interface GraphQlPullRequest {
                       nodes: { commit: Omit<PullRequestCommit, 'author'> & { author: { name: string | null; user: { login: string } | null } | null } }[];
                   };
                   headCommit: { nodes: { commit: { statusCheckRollup: { contexts: { totalCount: number } } | null } }[] };
-                  reviews: { nodes: GraphQlItem<PullRequest['reviews'][number]>[] };
+                  reviews: {
+                      nodes: (Omit<GraphQlItem<PullRequest['reviews'][number]>, 'author'> & { author: (GitHubUser & { __typename?: string }) | null })[];
+                  };
                   comments: { nodes: GraphQlItem<PullRequest['issueComments'][number]>[] };
                   reviewThreads: {
                       nodes: (Omit<PullRequest['threads'][number], 'comments' | 'side'> & {
@@ -162,6 +164,13 @@ export function mapReviewRequests(nodes: { requestedReviewer: GraphQlReviewer }[
         if (reviewer?.login) return [{ kind: 'user', login: reviewer.login }];
         return [];
     });
+}
+
+/** Returns the author of a review, with `isBot` for a bot. The login of a bot in GraphQL has no "[bot]". */
+function reviewAuthor(author: (GitHubUser & { __typename?: string }) | null): GitHubUser | null {
+    if (!author) return null;
+    const { __typename, ...user } = author;
+    return __typename === 'Bot' ? { ...user, isBot: true } : user;
 }
 
 /** Changes the GraphQL data of a pull request to the shared type. It throws an error when the pull request does not exist. */
@@ -208,7 +217,7 @@ export function mapPullRequest(data: GraphQlPullRequest, repo: RepoRef, number: 
         commits: commits.nodes.map(({ commit: { author, ...commit } }) => ({ ...commit, author: author?.user?.login ?? author?.name ?? null })),
         commitCount: commits.totalCount,
         checkCount: headCommit.nodes[0]?.commit.statusCheckRollup?.contexts.totalCount ?? 0,
-        reviews: pr.reviews.nodes.map(sign),
+        reviews: pr.reviews.nodes.map(review => ({ ...sign(review), author: reviewAuthor(review.author) })),
         issueComments: issueComments.nodes.map(sign),
         threads: pr.reviewThreads.nodes.map(({ diffSide, comments, ...thread }) => ({
             ...thread,
