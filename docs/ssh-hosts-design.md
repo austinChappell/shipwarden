@@ -214,13 +214,18 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - A development build (`npm run dev`) builds the bundle locally and uses a node-pty addon from a local cache.
   `npm run runtime:pty` builds the addon in Docker one time and keeps it in `~/.cache/shipwarden/host-runtime/pty/`.
 - The host downloads nothing. Many build servers cannot reach GitHub, but SSH from the Mac always works.
+- When the download fails, the error names the package file and the release page. The user downloads the file in a
+  browser and gives it to the app. The app checks the version, the CPU type, and the SHA-256 of each file against the
+  `manifest.json` of the package, and copies the file into `<app data>/host-runtime/`.
+- `HostRuntimeStore` (`src/main/hosts/runtime-store.ts`) does this work.
 
 ### Where it lives on the host
 
 ```text
 ~/.shipwarden/host/
   node/<node version>/bin/node           shared by the builds with the same Node version
-  runtime/<buildId>/                     runtime.js, bin/swr, node_modules/node-pty
+  runtime/<buildId>/                     runtime.js, bin/swr, node_modules/node-pty, manifest.json
+    bin/node                             a link to ../../../node/<node version>/bin/node
   run/                                   sockets (mode 0700 folder)
     runtime-v<protocol>-<buildId>.sock
     runtime-v<protocol>-<buildId>.hook
@@ -242,14 +247,21 @@ sends no events to an app before a correct `hello`, and it closes a connection w
 ### Versions and upgrades
 
 - `REMOTE_PROTOCOL` is a number, as `PTY_HOST_PROTOCOL`. The `buildId` is the SHA-256 of `runtime.js` and `pty.node`.
-- The install is idempotent:
-  1. The app runs `cat ~/.shipwarden/host/runtime/<buildId>/manifest.json`. If the file is there and the hashes
-     match, the install is done.
-  2. If not, the app sends the package through `ssh host 'mkdir -p … && tar -xzf - -C <tmp>'`, checks the hashes on the
-     host with `sha256sum`, and renames the temporary folder to `<buildId>`. The rename makes the install atomic.
+- The folder name of a build is the short build ID (16 hex characters), as in the socket names.
+- The install is idempotent (`installRuntime` in `src/main/hosts/runtime-install.ts`):
+  1. The app reads `~/.shipwarden/host/runtime/<buildId>/manifest.json` and the `sha256sum` of each file. If the
+     manifest is the manifest of the package and the hashes match, the app sends nothing.
+  2. If not, the app sends the package through `ssh host 'sh -c "… tar -xzf - -C <tmp>"'`. It sends `bin/node` only when
+     `node/<node version>/bin/node` is missing or has a wrong hash. The host moves `bin/node` to the shared folder,
+     links it, checks each file with `sha256sum -c`, and renames the temporary folder to `<buildId>`. The rename makes
+     the install atomic.
+  3. The app makes the `token` file (mode 0600) when it is missing, and sets the time of the build folder to now.
 - An upgrade follows the PTY host rule. A new app connects to the runtime of its own build. A runtime of an older build
   keeps its running sessions, and the app shows them with `hostOutdated`. It stops when it has no running session.
 - The app removes the folders of old builds when no daemon of that build runs and the folder is older than 14 days.
+  The time of a folder is the time of its last install. A process of a build has the path of its `runtime.js` in
+  `/proc/<pid>/cmdline`, so the app looks there. The app also removes a Node version that no remaining build links to,
+  and the temporary folders of a failed install after one day.
 
 ## 5. Transport
 
@@ -590,9 +602,10 @@ in the Changes, Files, and Chat tabs.
     `ssh` process, reconnect, and check `replay`. A second test installs a new build and checks that the old daemon
     keeps its session.
   - CI: the `check` job runs on `macos-15`, and GitHub macOS runners have no Docker. So a new job `remote-host` runs on
-    `ubuntu-24.04`. It builds the linux runtime and runs `test:remote`. A matrix entry on `ubuntu-24.04-arm` tests
-    arm64.
-  - Developers run `test:remote` with Docker Desktop on the Mac.
+    `ubuntu-24.04`. It gets the linux runtime package of the `host-runtime` job and runs `test:remote`. A matrix entry
+    on `ubuntu-24.04-arm` tests arm64.
+  - Developers run `test:remote` with Docker Desktop on the Mac. The install tests need the package of the CPU type of
+    Docker: run `npm run runtime:package -- arm64` first, or set `SHIPWARDEN_RUNTIME_PACKAGES` to a folder of packages.
 - **Manual tests** before each phase ships: a real host behind a `ProxyJump`, a host that needs a one-time code, a Mac
   that sleeps for one night, and a work network with TLS inspection.
 
