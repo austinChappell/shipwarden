@@ -14,7 +14,8 @@ npm run release:dry        # build only: no tag and no release
 `scripts/release-local.sh` does the same steps as the workflow below. It builds `origin/main` in a temporary
 worktree, so your checkout does not change. Before it starts, it checks these items:
 
-- The Mac has Apple silicon, Node 24 or higher, and a signed-in GitHub CLI (`gh auth login`).
+- The Mac has Apple silicon, Node 24 or higher, a signed-in GitHub CLI (`gh auth login`), and Docker that runs. The
+  runtime packages for SSH hosts build in Docker (see [The runtime packages for SSH hosts](#the-runtime-packages-for-ssh-hosts)).
 - The keychain has the Developer ID Application certificate that `build.mac.identity` names. Without it, the script
   stops. The release does not use an ad-hoc signature.
 
@@ -39,16 +40,73 @@ gh workflow run release.yml -f bump=patch   # or minor, or major
 
 The workflow does these steps:
 
-1. It installs the dependencies, and runs the typecheck and the tests.
-2. It finds the next version: the newest `v*` tag (or `package.json`, when it is higher), with the patch, minor or major
+1. It finds the next version: the newest `v*` tag (or `package.json`, when it is higher), with the patch, minor or major
    part increased (`scripts/next-version.mjs`).
-3. It writes the release notes from the commit subjects since the last `v*` tag (`scripts/release-notes.mjs`).
-4. It builds the app: a DMG and a zip for Apple silicon (arm64).
-5. It writes `shipwarden-update.json` with the version, size and SHA-256 of the zip (`scripts/update-manifest.mjs`).
-6. It commits "Release vX.Y.Z" in the build only, tags that commit, and pushes only the tag. The workflow does not push
+2. It builds and tests the runtime packages for SSH hosts on two Linux runners (`host-runtime.yml`). See
+   [The runtime packages for SSH hosts](#the-runtime-packages-for-ssh-hosts).
+3. It installs the dependencies, and runs the typecheck and the tests.
+4. It writes the release notes from the commit subjects since the last `v*` tag (`scripts/release-notes.mjs`).
+5. It builds the app: a DMG and a zip for Apple silicon (arm64).
+6. It writes `shipwarden-update.json` (`scripts/update-manifest.mjs`). The file has the version, and the size and
+   SHA-256 of the zip. It also has the size, SHA-256 and build ID of each runtime package.
+7. It commits "Release vX.Y.Z" in the build only, tags that commit, and pushes only the tag. The workflow does not push
    to `main`, so a push to `main` during the build does not stop the release. `package.json` on `main` keeps an older
-   version; the tags have the released versions.
-7. It publishes the GitHub release with the notes, the DMG, the zip and the manifest.
+   version. The tags have the released versions.
+8. It publishes the GitHub release with the notes, the DMG, the zip, the two runtime packages, and the manifest.
+
+## The runtime packages for SSH hosts
+
+A remote worktree runs on a Linux host with the ShipWarden runtime (`docs/ssh-hosts-design.md`, section 4). Each
+release has one package for each CPU type:
+
+- `shipwarden-runtime-<version>-linux-x64.tar.gz`
+- `shipwarden-runtime-<version>-linux-arm64.tar.gz`
+
+The DMG does not contain them. The app downloads the package from the release when the user adds a host.
+
+A package has this content:
+
+```text
+shipwarden-runtime-<version>-linux-<arch>/
+  bin/node                  the official Node binary of scripts/host-runtime/versions.sh
+  bin/swr                   a sh script that starts runtime.js with bin/node
+  runtime.js                the runtime bundle (npm run build:runtime)
+  node_modules/node-pty/    lib/ and build/Release/pty.node for this CPU type
+  licenses/node.txt         the license of Node
+  manifest.json             the version, the build ID, the Node version, the protocol, and the SHA-256 of each file
+```
+
+`scripts/host-runtime/package.sh` makes the packages. CI runs it for each pull request, and the release runs it for the
+new version. It does these steps for each CPU type:
+
+1. It builds `out/host-runtime/runtime.js` with `host-runtime.vite.config.ts`. The file contains all the code except
+   node-pty.
+2. It downloads the Node of `versions.sh` and checks its SHA-256 against the pinned value.
+3. It builds `pty.node` in an `almalinux:8` container (glibc 2.28) against the headers of the same Node version. Then it
+   runs a smoke test: node-pty starts `sh -c 'echo ok'`. The addon loads on Debian 10, Ubuntu 20.04, RHEL 8, and newer
+   systems.
+4. It packs the files (`scripts/host-runtime/pack.mjs`). The build ID is the SHA-256 of `runtime.js` and `pty.node`.
+5. It tests the package in a clean `almalinux:8` container. The test checks the SHA-256 of each file, runs the node-pty
+   smoke test with `bin/node`, and starts `bin/swr daemon`.
+
+In CI, `x64` builds on `ubuntu-24.04` and `arm64` builds on `ubuntu-24.04-arm`. On a Mac, Docker builds `x64` with
+emulation, so the first build takes a few minutes.
+
+To use a new Node version, change `NODE_VERSION` and the two SHA-256 values in `scripts/host-runtime/versions.sh`. The
+values are in `https://nodejs.org/dist/v<version>/SHASUMS256.txt`.
+
+### In development
+
+`npm run dev` does not need the packages. To work on remote hosts, build the linux `pty.node` one time:
+
+```sh
+npm run runtime:pty              # both CPU types
+npm run runtime:pty -- arm64     # one CPU type
+```
+
+The script builds `pty.node` in Docker and keeps it in `~/.cache/shipwarden/host-runtime/pty/`. The next runs use the
+cache. To make a complete package, run `npm run runtime:package` (the packages go to `dist/host-runtime/`). Set
+`SHIPWARDEN_RUNTIME_CACHE` to use another cache folder.
 
 ## How the app updates
 

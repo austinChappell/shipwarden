@@ -1,4 +1,4 @@
-# Builds ShipWarden for macOS and publishes a GitHub release with release notes.
+# Builds ShipWarden for macOS and the runtime packages for SSH hosts, and publishes a GitHub release with release notes.
 # Run it from GitHub › Actions › Release, or: gh workflow run release.yml -f bump=patch
 #
 # Code signing (optional): add the secrets MAC_CERTIFICATE_P12 (the certificate and its private key, as base64)
@@ -24,7 +24,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The version job finds the new version first, so the runtime packages and the app get the same version.
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Find the new version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          # The base is the newest release tag (or package.json, when it is higher).
+          VERSION=$(node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/next-version.mjs "$BUMP")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "New version: $VERSION"
+
+  # The runtime packages for SSH hosts: shipwarden-runtime-<version>-linux-x64.tar.gz and -linux-arm64.tar.gz.
+  runtime:
+    needs: version
+    uses: ./.github/workflows/host-runtime.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   release:
+    needs: [version, runtime]
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -63,10 +96,9 @@ jobs:
       - name: Set the new version
         id: version
         env:
-          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          # The base is the newest release tag (or package.json, when it is higher).
-          VERSION=$(node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/next-version.mjs "$BUMP")
+          npm version "$VERSION" --no-git-tag-version --allow-same-version > /dev/null
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "New version: $VERSION"
 
@@ -137,11 +169,20 @@ jobs:
             spctl --assess --type execute --verbose=4 dist/mac-arm64/ShipWarden.app
           fi
 
+      - name: Get the runtime packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: host-runtime-linux-*
+          path: dist/host-runtime
+          merge-multiple: true
+
       - name: Write the update manifest
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           ZIP=$(ls dist/*-"$VERSION"-arm64-mac.zip)
-          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/update-manifest.mjs "$VERSION" "$ZIP" dist/shipwarden-update.json
+          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/update-manifest.mjs "$VERSION" "$ZIP" dist/shipwarden-update.json \
+            dist/host-runtime/shipwarden-runtime-"$VERSION"-linux-x64.tar.gz \
+            dist/host-runtime/shipwarden-runtime-"$VERSION"-linux-arm64.tar.gz
 
       # The release commit has the new version in package.json. Only its tag goes to GitHub. The workflow does not push
       # to the branch, so a push to the branch during the build cannot stop the release.
@@ -164,6 +205,8 @@ jobs:
             --notes-file release-notes.md \
             dist/*-"$VERSION"-arm64.dmg \
             dist/*-"$VERSION"-arm64-mac.zip \
+            dist/host-runtime/shipwarden-runtime-"$VERSION"-linux-x64.tar.gz \
+            dist/host-runtime/shipwarden-runtime-"$VERSION"-linux-arm64.tar.gz \
             dist/shipwarden-update.json
 
       - name: Save the Electron download

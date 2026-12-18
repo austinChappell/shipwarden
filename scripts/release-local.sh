@@ -5,6 +5,8 @@
 # The script builds origin/main in a temporary worktree. It does not change your checkout.
 # --dry-run builds the app and keeps the files, but does not push a tag or publish a release.
 #
+# The runtime packages for SSH hosts build in Docker (scripts/host-runtime/package.sh), so Docker must run.
+#
 # Signing: the Developer ID Application certificate in build.mac.identity must be in your keychain.
 # Notarization (optional): set APPLE_KEYCHAIN_PROFILE (from "xcrun notarytool store-credentials"),
 # or set APPLE_API_KEY (the path of the .p8 file), APPLE_API_KEY_ID, and APPLE_API_ISSUER. See docs/RELEASING.md.
@@ -40,6 +42,7 @@ NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 [ "$NODE_MAJOR" -ge 24 ] || fail "The release needs Node 24 or higher. This Node is $(node -v)."
 command -v gh > /dev/null || fail "The GitHub CLI (gh) is not installed."
 gh auth status > /dev/null 2>&1 || fail "The GitHub CLI is not signed in. Run: gh auth login"
+docker info > /dev/null 2>&1 || fail "Docker is not running. The runtime packages for SSH hosts build in Docker. Start Docker, and then run the script again."
 
 IDENTITY=$(node -p 'require("./package.json").build.mac.identity')
 security find-identity -v -p codesigning | grep -Fq "Developer ID Application: $IDENTITY" ||
@@ -124,14 +127,22 @@ if [ "$NOTARIZE" = true ]; then
     spctl --assess --type execute --verbose=4 dist/mac-arm64/ShipWarden.app
 fi
 
+step "Build the runtime packages for SSH hosts"
+# pty.node builds one time for each Node and node-pty version. The script keeps it in ~/.cache/shipwarden/host-runtime.
+# On Apple silicon, the linux-x64 build uses emulation, so the first build takes a few minutes.
+sh scripts/host-runtime/package.sh --version "$VERSION" --out dist/host-runtime
+RUNTIME_X64="dist/host-runtime/shipwarden-runtime-$VERSION-linux-x64.tar.gz"
+RUNTIME_ARM64="dist/host-runtime/shipwarden-runtime-$VERSION-linux-arm64.tar.gz"
+
 step "Write the update manifest"
 ZIP=$(ls dist/*-"$VERSION"-arm64-mac.zip)
-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/update-manifest.mjs "$VERSION" "$ZIP" dist/shipwarden-update.json
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/update-manifest.mjs "$VERSION" "$ZIP" dist/shipwarden-update.json \
+    "$RUNTIME_X64" "$RUNTIME_ARM64"
 
 if [ "$DRY_RUN" = true ]; then
     step "Dry run: no tag and no release"
     echo "Release notes: $BUILD_DIR/release-notes.md"
-    ls -lh dist/*-"$VERSION"-arm64.dmg "$ZIP" dist/shipwarden-update.json
+    ls -lh dist/*-"$VERSION"-arm64.dmg "$ZIP" "$RUNTIME_X64" "$RUNTIME_ARM64" dist/shipwarden-update.json
     exit 0
 fi
 
@@ -148,6 +159,8 @@ gh release create "v$VERSION" \
     --notes-file release-notes.md \
     dist/*-"$VERSION"-arm64.dmg \
     "$ZIP" \
+    "$RUNTIME_X64" \
+    "$RUNTIME_ARM64" \
     dist/shipwarden-update.json
 
 echo

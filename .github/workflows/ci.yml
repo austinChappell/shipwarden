@@ -1,5 +1,6 @@
 # Checks each pull request, each merge queue group and each push to main: format and lint, types, unit tests, the build,
-# the contract between the desktop API and the iPhone models, and the Swift code of the dictation helper.
+# the contract between the desktop API and the iPhone models, the Swift code of the dictation helper, and the runtime
+# packages for SSH hosts.
 name: CI
 
 on:
@@ -66,3 +67,7 @@ jobs:
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}-${{ github.run_id }}
+
+  # The runtime packages for SSH hosts (linux-x64 and linux-arm64). See host-runtime.yml.
+  host-runtime:
+    uses: ./.github/workflows/host-runtime.yml
