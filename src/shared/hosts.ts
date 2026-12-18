@@ -39,3 +39,55 @@ export function normalizeHostConfig(value: unknown): HostConfig | undefined {
         settings: { agentForwarding: settings.agentForwarding === true }
     };
 }
+
+/** The agents that the preflight check looks for on a host. */
+export const PREFLIGHT_AGENTS = ['claude', 'codex', 'gemini', 'opencode'] as const;
+
+export type PreflightAgent = (typeof PREFLIGHT_AGENTS)[number];
+
+/** The C library of a Linux host. */
+export interface HostLibc {
+    kind: 'glibc' | 'musl' | 'unknown';
+    /** The version, for example "2.35". It is empty when the check cannot read it. */
+    version?: string;
+}
+
+/** The facts that the preflight check reads on a host (`docs/ssh-hosts-design.md`, sections 6 and 9). */
+export interface HostFacts {
+    /** The kernel name of `uname -s`, for example "Linux". */
+    os: string;
+    /** The machine of `uname -m`, for example "x86_64". */
+    machine: string;
+    /** The architecture of the runtime package, or undefined when no package supports the machine. */
+    architecture?: HostArchitecture;
+    libc: HostLibc;
+    /** The git version, for example "2.34.1". It is empty when git is not installed. */
+    gitVersion?: string;
+    curl: boolean;
+    /** The logind setting KillUserProcesses. It is undefined when the check cannot read it. */
+    killUserProcesses?: boolean;
+    /** True when linger is on for the user. It is undefined when the host has no logind. */
+    linger?: boolean;
+    /** The SSH user on the host. */
+    user: string;
+    /** The home folder of the SSH user on the host. */
+    home: string;
+    /** The agents on the PATH of the host. */
+    agents: PreflightAgent[];
+}
+
+/** One result of the preflight check. An error stops the install. A warning does not. */
+export interface PreflightProblem {
+    level: 'error' | 'warning';
+    code: 'not-linux' | 'architecture' | 'musl' | 'old-glibc' | 'unknown-libc' | 'no-git' | 'no-curl' | 'kill-user-processes' | 'no-agents';
+    message: string;
+    /** A command that the user can run on the host to correct the problem. */
+    command?: string;
+}
+
+export interface HostPreflight {
+    facts: HostFacts;
+    problems: PreflightProblem[];
+    /** True when the check found no error. */
+    ok: boolean;
+}
