@@ -291,6 +291,8 @@ When the first agent works, try these features. Each link tells you more.
 - **The command line.** The `shipwarden` command (short name `sw`) controls ShipWarden from scripts and agents. See
   [cli.md](cli.md).
 - **Slack.** Answer your agents and start new agents from a Slack channel. See [slack.md](slack.md).
+- **Remote hosts.** Run worktrees and agents on a Linux machine over SSH. The agents continue when your Mac sleeps.
+  See [remote-hosts.md](remote-hosts.md).
 
 ShipWarden also shows a tip in the corner of the window at each start. To turn off the tips, click **Turn off tips**
 on a tip.
