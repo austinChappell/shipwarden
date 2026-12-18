@@ -96,7 +96,15 @@ interface SetupOptions {
     hostState?: HostConnectionState;
     /** The repositories of the project. The default is /r/app and /r/api, and the remote repository with "remote". */
     repos?: string[];
+    /** The agents that the check of the host "build-1" found. Undefined means no check result. */
+    hostAgents?: string[];
 }
+
+/** The agents of Settings › Agents in the tests. The agent of each repository is Claude Code. */
+const TEST_AGENTS = [
+    { id: 'claude', name: 'Claude Code', command: 'claude' },
+    { id: 'codex', name: 'Codex', command: 'codex' }
+];
 
 const REMOTE_REPO = 'sw-ssh://build-1/home/me/src/api';
 const remoteWorktrees: McpWorktree[] = [
@@ -161,7 +169,16 @@ function setup(options: SetupOptions = {}) {
         // The snapshot has no worktrees of a host that is not connected.
         worktrees: async () => (options.remote && (options.hostState ?? 'connected') === 'connected' ? [...worktrees, ...remoteWorktrees] : worktrees),
         projects: async () => [{ id: 'p1', name: 'Shop', repos: options.repos ?? ['/r/app', '/r/api', ...(options.remote ? [REMOTE_REPO] : [])] }],
-        hosts: async () => [{ id: 'build-1', name: 'Build 1', alias: 'build-1', state: options.hostState ?? 'connected' }],
+        hosts: async () => [
+            {
+                id: 'build-1',
+                name: 'Build 1',
+                alias: 'build-1',
+                state: options.hostState ?? 'connected',
+                ...(options.hostAgents ? { agents: options.hostAgents } : {})
+            }
+        ],
+        agentFor: async (_repo, agentId) => (agentId ? TEST_AGENTS.find(agent => agent.id === agentId) : TEST_AGENTS[0]) as never,
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
             approvals.push(request);
@@ -1638,12 +1655,63 @@ describe('remote repositories and worktrees', () => {
         ]);
     });
 
-    it('refuses an agent in a new remote worktree before the approval', async () => {
-        const { run, approvals } = setup({ remote: true });
-        await expect(run('worktree.create', { branch: 'new', repo: REMOTE_REPO, prompt: 'Fix it' })).rejects.toThrow(
-            'Agents in remote worktrees are not available yet'
+    it('creates a remote worktree with an agent that the check of the host found', async () => {
+        const { run, approvals, pages } = setup({ remote: true, hostAgents: ['claude'] });
+        await run('worktree.create', { branch: 'new', repo: REMOTE_REPO, prompt: 'Fix it' });
+        expect(approvals).toHaveLength(1);
+        expect(pages[0]).toMatchObject({ action: 'worktree.create', repoPath: REMOTE_REPO, prompt: 'Fix it' });
+    });
+
+    it('refuses an agent that is not on the host before the approval', async () => {
+        const { run, approvals, pages } = setup({ remote: true, hostAgents: ['claude'] });
+        await expect(run('worktree.create', { branch: 'new', repo: REMOTE_REPO, agent: 'codex' })).rejects.toThrow(
+            'The agent "codex" is not installed on the host "Build 1". The agents on the host are: claude.'
         );
+        await expect(run('agent.start', { agent: 'codex' }, remoteWorktree)).rejects.toThrow('The agent "codex" is not installed');
+        await expect(run('agent.send', { prompt: 'Hi' }, remoteWorktree)).resolves.toBeDefined();
+        const none = setup({ remote: true, hostAgents: [] });
+        await expect(none.run('agent.send', { prompt: 'Hi' }, remoteWorktree)).rejects.toThrow('The agents on the host are: none.');
+        expect(approvals).toHaveLength(1);
+        expect(pages.map(page => page.action)).toEqual(['agent.send']);
+    });
+
+    it('starts an agent in a remote worktree without a check result of the host', async () => {
+        const { run, pages } = setup({ remote: true });
+        await run('agent.start', { agent: 'codex' }, remoteWorktree);
+        expect(pages).toEqual([{ action: 'agent.start', repoPath: REMOTE_REPO, worktreePath: remoteWorktree, agentId: 'codex', prompt: undefined }]);
+    });
+
+    it('lists, waits for, answers, and stops the agents of a remote worktree', async () => {
+        const sessions: TerminalSession[] = [
+            { id: 'r1', title: 'Claude Code', cwd: remoteWorktree, worktreePath: remoteWorktree, isAgent: true, exited: false, agentState: 'waiting' },
+            { id: 's1', title: 'Claude Code', cwd: '/w', worktreePath: '/w/app/login', isAgent: true, exited: false, agentState: 'idle' }
+        ];
+        const dialog: AgentDialog = { question: 'Allow?', selected: 1, choices: [{ number: 1, label: 'Yes' }] };
+        const { run, pages } = setup({ remote: true, sessions, dialog });
+        expect((await run('agent.list', {}, remoteWorktree)).agents).toEqual([
+            { session: 'r1', title: 'Claude Code', worktree: remoteWorktree, state: 'waiting' }
+        ]);
+        await run('agent.answer', { choice: 1 }, remoteWorktree);
+        await run('agent.stop', {}, remoteWorktree);
+        expect(pages.slice(-2)).toEqual([
+            { action: 'agent.answer', sessionId: 'r1', choice: 1, label: 'Yes' },
+            { action: 'agent.stop', sessionIds: ['r1'] }
+        ]);
+        expect(await run('agent.wait', {}, remoteWorktree)).toMatchObject({ state: 'waiting', title: 'Claude Code' });
+    });
+
+    it('refuses agent operations on a host that is not connected before the approval', async () => {
+        const sessions: TerminalSession[] = [
+            { id: 'r1', title: 'Claude Code', cwd: remoteWorktree, worktreePath: remoteWorktree, isAgent: true, exited: false, agentState: 'waiting' }
+        ];
+        const dialog: AgentDialog = { question: 'Allow?', selected: 1, choices: [{ number: 1, label: 'Yes' }] };
+        const { run, approvals, pages } = setup({ remote: true, sessions, dialog, hostState: 'offline' });
+        await expect(run('agent.start', {}, remoteWorktree)).rejects.toThrow('The host "Build 1" is offline');
+        await expect(run('agent.send', { prompt: 'Hi' }, remoteWorktree)).rejects.toThrow('The host "Build 1" is offline');
+        await expect(run('agent.answer', { choice: 1 }, remoteWorktree)).rejects.toThrow('The host "Build 1" is offline');
+        await expect(run('agent.stop', { session: 'r1' })).rejects.toThrow('The host "Build 1" is offline');
         expect(approvals).toEqual([]);
+        expect(pages.filter(page => page.action !== 'agent.dialog')).toEqual([]);
     });
 
     it('refuses git operations on a remote repository or worktree before the approval', async () => {

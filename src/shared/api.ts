@@ -1035,6 +1035,11 @@ export interface ShipWardenApi {
         onAgentState(listener: (id: string, update: AgentUpdate) => void): () => void;
         /** Calls the listener when an agent starts or stops in a shell tab. The program is null when the agent stopped. */
         onAgentProgram(listener: (id: string, program: AgentProgram | null) => void): () => void;
+        /**
+         * Calls the listener when a session on an SSH host has output that the page did not get, after a reconnect.
+         * The terminal shows the replay in place of its screen.
+         */
+        onReplay(listener: (id: string, replay: TerminalReplay) => void): () => void;
     };
 }
 
@@ -1338,6 +1343,7 @@ export const IpcChannels = {
     terminalsAgentState: 'terminals:agentState',
     terminalsCommandEnd: 'terminals:commandEnd',
     terminalsAgentProgram: 'terminals:agentProgram',
+    terminalsReplayed: 'terminals:replayed',
     appFocus: 'app:focus',
     appInfo: 'app:info',
     appOpenSettings: 'app:openSettings',

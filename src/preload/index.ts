@@ -7,6 +7,7 @@ import type { AgentUpdate } from '@shared/agents';
 import type { SlackStatus } from '@shared/slack';
 import type { HostStatus } from '@shared/hosts';
 import type { AgentProgram } from '@shared/agent-programs';
+import type { TerminalReplay } from '@shared/terminal';
 import type { UpdateState } from '@shared/updates';
 import type { ProviderUsage } from '@shared/usage';
 import type { BrowserState } from '@shared/browser';
@@ -493,7 +494,8 @@ const api: ShipWardenApi = {
         onExit: listener => subscribe<[string, number]>(IpcChannels.terminalsExit, listener),
         onCommandEnd: listener => subscribe<[string, number]>(IpcChannels.terminalsCommandEnd, listener),
         onAgentState: listener => subscribe<[string, AgentUpdate]>(IpcChannels.terminalsAgentState, listener),
-        onAgentProgram: listener => subscribe<[string, AgentProgram | null]>(IpcChannels.terminalsAgentProgram, listener)
+        onAgentProgram: listener => subscribe<[string, AgentProgram | null]>(IpcChannels.terminalsAgentProgram, listener),
+        onReplay: listener => subscribe<[string, TerminalReplay]>(IpcChannels.terminalsReplayed, listener)
     }
 };
 

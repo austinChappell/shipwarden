@@ -13,7 +13,8 @@ interface Props {
 
 /**
  * The "+" button of the tab bar. Its menu starts an agent or a shell in the selected worktree, or opens a browser tab.
- * With one agent, the menu says "Agent". With several, it lists each agent by name.
+ * With one agent, the menu says "Agent". With several, it lists each agent by name. A worktree on an SSH host gets only
+ * the agents that the check of the host found, so the list can be empty.
  */
 export function NewTabMenu({ agents, defaultAgentId, onStart }: Props) {
     const [open, setOpen] = useState(false);
@@ -56,7 +57,12 @@ export function NewTabMenu({ agents, defaultAgentId, onStart }: Props) {
             />
             {open && (
                 <div className="new-tab-menu" role="menu" onKeyDown={onMenuKey}>
-                    {agents.length === 1 ? (
+                    {agents.length === 0 ? (
+                        <>
+                            <div className="new-tab-heading">No agent is installed on this host</div>
+                            <div className="new-tab-separator" />
+                        </>
+                    ) : agents.length === 1 ? (
                         <button className="new-tab-item" role="menuitem" onClick={() => start(agents[0])}>
                             <Bot size={14} strokeWidth={1.6} />
                             <span className="new-tab-label">Agent</span>

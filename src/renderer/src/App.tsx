@@ -46,7 +46,8 @@ import { PlansView } from './plans/PlansView';
 import { setGroupAgentActions } from './github/pr-group-agents';
 import { cachedPlan, createPlan, listenForPlanChanges, usePlans } from './plans/plan-queries';
 import { planRunner } from './plans/plan-runner';
-import { listenForHostChanges } from './hosts/host-queries';
+import { listenForHostChanges, useHostAgentsOf } from './hosts/host-queries';
+import { agentsOnHost } from '@shared/hosts';
 import { AddRemoteRepoDialog } from './hosts/AddRemoteRepoDialog';
 import { QueueView } from './queue/QueueView';
 import { StatsView } from './stats/StatsView';
@@ -648,6 +649,8 @@ export function App() {
     // The main process changes the coordinator runs. Each change comes here and patches the cache.
     useEffect(() => listenForPlanChanges(), []);
     useEffect(() => listenForHostChanges(), []);
+    /** The agents that the check of an SSH host found. The "+" menu of a remote worktree shows only these agents. */
+    const hostAgentsOf = useHostAgentsOf();
     planRunner.setContext({
         ready: settingsLoaded && plansLoaded,
         sessions,
@@ -1601,7 +1604,7 @@ export function App() {
                                     {workspaceWorktree && (
                                         <div className="tab-strip-actions" data-tour="agent">
                                             <NewTabMenu
-                                                agents={appSettings.agents}
+                                                agents={agentsOnHost(appSettings.agents, hostAgentsOf(workspaceWorktree.path))}
                                                 defaultAgentId={agentForRepo(appSettings, terminalView ? undefined : selectedRepo).id}
                                                 onStart={target =>
                                                     target === 'browser'

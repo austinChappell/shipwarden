@@ -412,8 +412,12 @@ replace `spawnHost`, so this is a small change.
 - `SshWorkspaceHost` (`src/main/hosts/ssh-workspace-host.ts`) does this work. `SshHosts` keeps one for each host of
   `hosts.json`, and watches the network addresses only while the app has hosts. Electron has no network event in the
   main process, so the app reads the addresses each 5 seconds.
-- After a reconnect, the host gives the replay of each session with new output to a callback. The tabs use it when the
-  page shows remote sessions (step 9 of the plan).
+- After a reconnect, the host gives the replay of each session with new output to a callback. The main process sends
+  it to the page (`terminals:replayed`), and the tab shows the replay in place of its screen. Until the replay of a
+  session is out, the host holds the live chunks of the session. Then the tab gets the replay first, and the chunks
+  after it.
+- While the host is not connected, a tab of the host shows a notice, keeps its last screen, and takes no input. The
+  host also drops the input that comes from other places, for example a prompt from an automation.
 
 ## 6. Keep the agents alive on Linux
 
@@ -475,6 +479,19 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
   on the host.
 - `curl --unix-socket` sends the events to the runtime. The runtime turns them into `agentState` events.
 - The preflight check fails when the host has no `curl`, because no agent state shows without it.
+- The app does not send the environment of the Mac to the host. The runtime gives each new session its own environment
+  (`PATH`, `HOME`, and `SHELL` of the host) and the shell integration of the host (`remoteSessionEnv` in
+  `src/main/host-runtime/daemon.ts`).
+- An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
+  `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
+- The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the
+  agents that the check does not know. Without a check result, it shows all agents. The app refuses to start an agent
+  that the check did not find, and the error gives the agents on the host.
+- `SshWorkspaceHost` gives the sessions to the app with `sw-ssh://` paths (`cwd` and `worktreePath`), as the worktrees.
+  So the tabs, `agent list`, `agent wait`, and the other operations find them with the worktree key. The runtime gets
+  the paths on the host.
+- The PIDs of a remote session are PIDs of the host. The process list, the agents in shell tabs, the stale shell
+  closer, and the checkpoints of the app use only the local sessions.
 
 ### MCP
 

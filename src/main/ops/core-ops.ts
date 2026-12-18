@@ -2,13 +2,13 @@ import { basename } from 'path';
 import { choicesText } from '@shared/agent-dialog';
 import { manualTarget } from '@shared/automations';
 import type { CliPageResult, CliResult } from '@shared/cli';
-import { HOST_CONNECTION_STATE_LABELS } from '@shared/hosts';
+import { HOST_CONNECTION_STATE_LABELS, missingAgentError } from '@shared/hosts';
 import type { TerminalSession } from '@shared/terminal';
 import { isRemoteWorkspacePath, isWorkspacePathKey, remoteHostOf, workspacePath } from '@shared/workspace-path';
 import { waitForAgent, waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import type { McpWorktree } from '../mcp/tools';
-import { findRepo, worktreeAt, type OpCall, type OpHandler } from './ops-runner';
+import { findRepo, worktreeAt, type OpCall, type OpHandler, type OpsHost } from './ops-runner';
 import { projectOf } from './plan-ops';
 import { worktreeTaskOf } from './task-ops';
 
@@ -88,14 +88,31 @@ async function folderOf(call: OpCall): Promise<string> {
 }
 
 /**
- * Checks a new worktree in a repository on an SSH host before the approval. The host must be connected. Agents in remote
- * worktrees come in a later version.
+ * Checks a new agent in a worktree on an SSH host before the approval. The host must be connected, and the last check
+ * of the host must have found the agent (`agent` or the agent of the repository). A local path passes.
  */
-async function checkRemoteCreate(call: OpCall, repo: string): Promise<void> {
-    if (call.text('agent') || call.text('prompt')) {
-        throw new CliError('badRequest', 'Agents in remote worktrees are not available yet. Create the worktree without "agent" and "prompt".');
-    }
-    await call.checkHost(repo);
+async function checkRemoteAgent(call: OpCall, path: string, repo: string): Promise<void> {
+    const host = await checkHostConnected(call, path);
+    if (!host) return;
+    const agentId = call.text('agent');
+    const definition = await call.service.agentFor(repo, agentId);
+    // The page gives the error for an unknown agent ID.
+    if (!definition) return;
+    const missing = missingAgentError(definition.command, host);
+    if (missing) throw new CliError('badRequest', missing);
+}
+
+/** Fails when the host of a path on an SSH host is missing or not connected (`OpCall.checkHost`). Returns the host. A local path passes. */
+async function checkHostConnected(call: OpCall, path: string): Promise<OpsHost | undefined> {
+    await call.checkHost(path);
+    const hostId = remoteHostOf(path);
+    if (!hostId) return undefined;
+    return (await call.service.hosts()).find(item => item.id === hostId);
+}
+
+/** Fails when a session runs on an SSH host that is not connected. Its tab does not take input then. */
+async function checkSessionHost(call: OpCall, session: TerminalSession): Promise<void> {
+    await checkHostConnected(call, session.worktreePath ?? session.cwd);
 }
 
 /** The repositories on SSH hosts that are not connected. The worktree list has no worktrees of these repositories. */
@@ -180,7 +197,10 @@ export const CORE_OPS: Record<string, OpHandler> = {
             );
         }
         if (list.some(item => item.repo === repo && item.branch === branch)) throw new CliError('badRequest', `The branch "${branch}" has a worktree already.`);
-        if (isRemoteWorkspacePath(repo)) await checkRemoteCreate(call, repo);
+        if (isRemoteWorkspacePath(repo)) {
+            if (call.text('agent') || call.text('prompt')) await checkRemoteAgent(call, repo, repo);
+            else await checkHostConnected(call, repo);
+        }
         const task = await worktreeTaskOf(call);
         await call.approve(`Create the worktree "${branch}" in ${basename(repo)}${task?.summary ?? ''}`, repo);
         const sentAt = call.now();
@@ -238,6 +258,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
     async 'agent.start'(call) {
         const target = await call.target();
         const agentId = call.text('agent');
+        await checkRemoteAgent(call, target.path, target.repo);
         await call.approve(`Start ${agentId ? `the agent "${agentId}"` : 'an agent'} in "${target.name}"`, target.path);
         const sentAt = call.now();
         const result = await call.page({ action: 'agent.start', repoPath: target.repo, worktreePath: target.path, agentId, prompt: call.text('prompt') });
@@ -259,6 +280,12 @@ export const CORE_OPS: Record<string, OpHandler> = {
         } else {
             target = await call.target();
         }
+        const running = (await call.service.sessions()).some(
+            item => item.isAgent && !item.exited && (sessionId ? item.id === sessionId : item.worktreePath === target.path)
+        );
+        // Without a running agent, the page starts the agent of the repository.
+        if (running) await checkHostConnected(call, target.path);
+        else await checkRemoteAgent(call, target.path, target.repo);
         await call.approve(`Send to the agent in "${target.name}": ${promptSummary(prompt)}`, target.path);
         const sentAt = call.now();
         const result = await call.page({ action: 'agent.send', repoPath: target.repo, worktreePath: target.path, prompt, ...(sessionId ? { sessionId } : {}) });
@@ -297,6 +324,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
             session = waiting[0];
         }
         if (call.context.sessionId === session.id) throw new CliError('badRequest', 'An agent cannot answer its own question.');
+        await checkSessionHost(call, session);
         const { dialog } = await call.page({ action: 'agent.dialog', sessionId: session.id });
         if (!dialog) throw new CliError('badRequest', `${session.title} does not show a question with choices now. Answer it in its terminal.`);
         const number = call.number('choice');
@@ -328,6 +356,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (call.context.sessionId && stop.some(session => session.id === call.context.sessionId)) {
             throw new CliError('badRequest', 'An agent cannot stop its own session.');
         }
+        for (const session of stop) await checkSessionHost(call, session);
         await call.approve(`Stop ${where}`);
         const result = await call.page({ action: 'agent.stop', sessionIds: stop.map(session => session.id) });
         return { ...result, stopped: stop.map(session => session.id) };

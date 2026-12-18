@@ -1,7 +1,8 @@
 import { posix } from 'path';
 import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import type { TerminalReplay, TerminalSession } from '@shared/terminal';
+import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
+import { LOCAL_HOST, parseWorkspacePath, workspacePath } from '@shared/workspace-path';
 import { maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
@@ -126,6 +127,9 @@ export function worktreeProxy(request: (method: string, params: unknown[]) => Pr
  * The host watches the link: a `hello` ping each 30 seconds must get an answer in 10 seconds. When the link drops,
  * the host tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. After a reconnect, it calls `list`,
  * sends the agent states that the app missed (one time for each session), and calls `replay` for each open session.
+ *
+ * The sessions of the app have `sw-ssh://<id>/<path>` paths, as the worktrees. The runtime gets the paths on the host.
+ * While the host is not connected, the terminals keep the last sessions and do not take input.
  */
 export class SshWorkspaceHost implements WorkspaceHost {
     readonly id: string;
@@ -161,6 +165,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private readonly outdatedOwners = new Map<string, OutdatedDaemon>();
     /** The build of each session of an outdated daemon. It stays when the link drops, so a failed link keeps the sessions. */
     private readonly outdatedBuilds = new Map<string, string>();
+    /**
+     * The live chunks of each open session while a reconnect waits for the replay of the session. The tab shows the
+     * replay first, and then these chunks.
+     */
+    private held: Map<string, [string, number][]> | undefined;
 
     constructor(private readonly options: SshWorkspaceHostOptions) {
         this.id = options.id;
@@ -169,6 +178,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
         // The same functions get the events of the current daemon and of the outdated daemons.
         const hostEvents: TerminalEvents = {
             data: (id, data, seq) => {
+                const held = this.held?.get(id);
+                if (held) {
+                    held.push([data, seq]);
+                    return;
+                }
                 this.seqs.set(id, seq);
                 events.data(id, data, seq);
             },
@@ -201,15 +215,21 @@ export class SshWorkspaceHost implements WorkspaceHost {
             helloParams: () => ({ token: this.token }),
             events: hostEvents
         });
+        // The sessions of the app have sw-ssh:// paths. The runtime gets and gives the paths on the host.
         const terminals: HostTerminals = {
             create: async (createOptions, env) => {
-                const session = await this.client.create(createOptions, env);
+                if (this.currentState !== 'connected') throw this.notConnected();
+                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), env));
                 this.sessions.set(session.id, session);
                 return session;
             },
             list: () => this.listSessions(),
-            replay: id => this.ownerOf(id).replay(id),
+            replay: async id => {
+                if (this.currentState !== 'connected') throw this.notConnected();
+                return this.ownerOf(id).replay(id);
+            },
             kill: async id => {
+                if (this.currentState !== 'connected') throw this.notConnected();
                 await this.ownerOf(id).kill(id);
                 this.sessions.delete(id);
                 this.seqs.delete(id);
@@ -217,13 +237,20 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 this.outdatedBuilds.delete(id);
             },
             killWorktree: async worktreePath => {
+                if (this.currentState !== 'connected') throw this.notConnected();
+                const hostPath = this.toHostPath(worktreePath);
                 await Promise.all([
-                    this.client.killWorktree(worktreePath),
-                    ...[...this.outdated].map(daemon => daemon.killWorktree(worktreePath).catch(() => undefined))
+                    this.client.killWorktree(hostPath),
+                    ...[...this.outdated].map(daemon => daemon.killWorktree(hostPath).catch(() => undefined))
                 ]);
             },
-            write: (id, data) => this.ownerOf(id).write(id, data),
-            resize: (id, cols, rows) => this.ownerOf(id).resize(id, cols, rows),
+            // The tabs of an offline host do not take input. The input does not wait for the reconnect.
+            write: (id, data) => {
+                if (this.currentState === 'connected') this.ownerOf(id).write(id, data);
+            },
+            resize: (id, cols, rows) => {
+                if (this.currentState === 'connected') this.ownerOf(id).resize(id, cols, rows);
+            },
             isConnected: () => this.currentState === 'connected'
         };
         this.terminals = options.router ? options.router.track(() => this, terminals) : terminals;
@@ -339,6 +366,34 @@ export class SshWorkspaceHost implements WorkspaceHost {
         }
     }
 
+    /** The home folder of the user on the host, from the `hello` of the last connection. */
+    get home(): string | undefined {
+        return this.hello?.home;
+    }
+
+    /** Returns the path on the host of a `sw-ssh://` path of this host. A plain path is already a path on the host. */
+    private toHostPath(path: string): string {
+        const parsed = parseWorkspacePath(path);
+        if (parsed.host !== LOCAL_HOST && parsed.host !== this.id) {
+            throw new Error(`The path "${path}" is not on the host "${this.options.name}".`);
+        }
+        return parsed.path;
+    }
+
+    private toHostOptions(options: CreateTerminalOptions): CreateTerminalOptions {
+        return {
+            ...options,
+            cwd: this.toHostPath(options.cwd),
+            ...(options.worktreePath ? { worktreePath: this.toHostPath(options.worktreePath) } : {})
+        };
+    }
+
+    /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. */
+    private toApp(session: TerminalSession): TerminalSession {
+        const uri = (path: string) => (path.startsWith('/') ? workspacePath({ host: this.id, path }) : path);
+        return { ...session, cwd: uri(session.cwd), ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}) };
+    }
+
     private setState(state: HostConnectionState): void {
         if (state === this.currentState) return;
         this.currentState = state;
@@ -400,10 +455,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
 
     /** The sessions of the current daemon and of the outdated daemons. An outdated daemon that fails gives its last known sessions. */
     private async listAll(): Promise<TerminalSession[]> {
+        // The last known sessions already have the sw-ssh:// paths.
         const lists = await Promise.all([
-            this.client.list(),
+            this.client.list().then(list => list.map(session => this.toApp(session))),
             ...[...this.outdated].map(daemon =>
-                daemon.list().catch(() => [...this.sessions.values()].filter(session => this.outdatedOwners.get(session.id) === daemon))
+                daemon.list().then(
+                    list => list.map(session => this.toApp(session)),
+                    () => [...this.sessions.values()].filter(session => this.outdatedOwners.get(session.id) === daemon)
+                )
             )
         ]);
         return lists.flat();
@@ -463,7 +522,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     this.outdatedOwners.set(session.id, daemon);
                     this.outdatedBuilds.set(session.id, socket.buildId);
                 }
-                sessions.push(...listed);
+                sessions.push(...listed.map(session => this.toApp(session)));
             } catch (error) {
                 daemon?.close();
                 // Keep the last known sessions of the daemon. The reconcile then does not report them as ended.
@@ -487,6 +546,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
 
     private async tryConnect(): Promise<void> {
         let channel: HostChannel | undefined;
+        // The output that the app got before this try. Live chunks can arrive before the replay, so the replay compares
+        // with this copy.
+        const seen = new Map(this.seqs);
+        if (this.everConnected) {
+            this.held = new Map([...this.sessions.values()].filter(session => !session.exited).map(session => [session.id, []]));
+        }
         try {
             // The open can install the runtime, which makes the token file. So the token comes after it.
             channel = await this.options.transport.open();
@@ -503,7 +568,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
             void opened.closed.then(reason => this.onClosed(opened, reason));
             const connection = this.connection;
             // The list makes the client take the connection and send `hello` with the token.
-            const sessions = await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.');
+            const sessions = (await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.')).map(session =>
+                this.toApp(session)
+            );
             // A second `hello` gives the facts of the host. It also shows that the link is still up after the list.
             this.hello = await withTimeout(
                 connection.sendRequest<RuntimeHello>(HostMethods.hello, { token }),
@@ -519,9 +586,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.lastError = undefined;
             this.setState('connected');
             this.schedulePing();
-            await this.reconcile([...sessions, ...outdated], reconnect);
+            await this.reconcile([...sessions, ...outdated], reconnect, seen);
             this.options.onSessions?.([...this.sessions.values()]);
         } catch (error) {
+            // The tabs ignore the chunks that they show already.
+            this.releaseHeld();
             if (this.stopped) return;
             this.lastError = error instanceof Error ? error.message : String(error);
             console.warn(`[hosts] ShipWarden cannot connect to "${this.options.name}": ${this.lastError}`);
@@ -607,7 +676,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
      *   missed (for example a "Waiting for approval" from the night),
      * - the replay of each open session with output that it did not get.
      */
-    private async reconcile(sessions: TerminalSession[], reconnect: boolean): Promise<void> {
+    private async reconcile(sessions: TerminalSession[], reconnect: boolean, seen: ReadonlyMap<string, number>): Promise<void> {
         const before = new Map(this.sessions);
         this.remember(sessions, true);
         if (!reconnect) return;
@@ -643,15 +712,39 @@ export class SshWorkspaceHost implements WorkspaceHost {
             }
         }
         for (const id of open) {
+            let shown = seen.get(id) ?? -1;
             try {
                 const replay = await this.ownerOf(id).replay(id);
-                if (replay.seq > (this.seqs.get(id) ?? -1)) {
+                if (replay.seq > shown) {
+                    shown = replay.seq;
                     this.seqs.set(id, replay.seq);
                     this.options.replay?.(id, replay);
                 }
             } catch (error) {
                 console.warn(`[hosts] No replay of ${id} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`);
             }
+            this.releaseHeld(id, shown);
         }
+        this.releaseHeld();
+    }
+
+    /**
+     * Sends the held live chunks of a session that are newer than `shown`, and stops to hold its chunks. Without a
+     * session, it does this for all sessions.
+     */
+    private releaseHeld(id?: string, shown = -1): void {
+        const held = this.held;
+        if (!held) return;
+        const ids = id === undefined ? [...held.keys()] : [id];
+        for (const sessionId of ids) {
+            const chunks = held.get(sessionId);
+            held.delete(sessionId);
+            for (const [data, seq] of chunks ?? []) {
+                if (seq <= shown) continue;
+                this.seqs.set(sessionId, seq);
+                this.options.events.data(sessionId, data, seq);
+            }
+        }
+        if (held.size === 0 && this.held === held) this.held = undefined;
     }
 }

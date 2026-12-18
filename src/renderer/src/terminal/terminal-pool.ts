@@ -2,6 +2,7 @@ import { FitAddon, Terminal, type ILink, type ILinkProvider } from 'ghostty-web'
 import { findKeybind } from '@shared/keybinds';
 import { BACK_TAB, CTRL_V, isClearKey, isCtrlV, isImageOnlyPaste, isShiftTab } from '@shared/shortcuts';
 import type { TerminalSession, TerminalSettings } from '@shared/terminal';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { loadGhostty, prepareFonts } from './ghostty';
 import { DeviceAttributesResponder } from './device-attributes';
 import { fileLinkProvider } from './file-link-provider';
@@ -57,6 +58,8 @@ interface Entry {
     redrawAfterReplay: boolean;
     /** Answers the Device Attributes queries in the live output. See device-attributes.ts. */
     queries: DeviceAttributesResponder;
+    /** True while the terminal shows a replay. The terminal then answers old queries, and the pool does not send them. */
+    replaying: boolean;
 }
 
 /** A terminal that the pool makes now. */
@@ -95,6 +98,8 @@ export class TerminalPool {
     });
     /** The terminal of each host element, for the visibility observer. */
     private readonly hosts = new WeakMap<Element, Terminal>();
+    /** The sessions that take no input, for example the tabs of an SSH host that is not connected. */
+    private readonly noInput = new Set<string>();
 
     constructor() {
         this.api.onData((id, data, seq) => {
@@ -110,6 +115,46 @@ export class TerminalPool {
                 this.answerQueries(entry, data);
             }
         });
+        // After a reconnect to an SSH host, a session gives the output that the page did not get. The terminal shows
+        // the replay in place of its screen. The live chunks after the replay have larger sequence numbers.
+        this.api.onReplay((id, replay) => {
+            const entry = this.entries.get(id);
+            if (!entry) {
+                return;
+            }
+            entry.pending = [];
+            this.showReplay(entry, CLEAR_ALL + replay.data);
+            entry.shownSeq = replay.seq;
+        });
+    }
+
+    /**
+     * Stops or starts the input of a session. A session without input ignores the keys, the paste, and the mouse of
+     * its terminal. The tabs of an SSH host that is not connected use this.
+     */
+    setInput(sessionId: string, enabled: boolean): void {
+        if (enabled) {
+            this.noInput.delete(sessionId);
+        } else {
+            this.noInput.add(sessionId);
+        }
+    }
+
+    /** Sends input to the session, when the session takes input. */
+    private send(sessionId: string, data: string): void {
+        if (!this.noInput.has(sessionId)) {
+            this.api.write(sessionId, data);
+        }
+    }
+
+    /** Writes a replay. The terminal can answer queries in old output, and the pool does not send these answers. */
+    private showReplay(entry: Entry, data: string): void {
+        entry.replaying = true;
+        try {
+            this.write(entry, data);
+        } finally {
+            entry.replaying = false;
+        }
     }
 
     /** The open terminals, by session ID. Automated UI checks read this map. */
@@ -360,7 +405,7 @@ export class TerminalPool {
             scrollback: 10000
         });
         // Before open(): the mouse listeners must run before the listeners of ghostty-web. See mouse-reporting.ts.
-        const mouse = addMouseReporting(terminal, host, data => this.api.write(session.id, data));
+        const mouse = addMouseReporting(terminal, host, data => this.send(session.id, data));
         const fit = new FitAddon();
         terminal.loadAddon(fit);
         terminal.open(host);
@@ -380,7 +425,8 @@ export class TerminalPool {
             bindings: [mouse],
             links: new HyperlinkFilter(),
             redrawAfterReplay: false,
-            queries: new DeviceAttributesResponder()
+            queries: new DeviceAttributesResponder(),
+            replaying: false
         };
         // Register after routeLinkClicks: that function changes only the providers that the terminal has now.
         terminal.registerLinkProvider(fileLinkProvider(terminal, () => entry.session));
@@ -398,25 +444,25 @@ export class TerminalPool {
                 event.preventDefault();
                 entry.terminal.write(CLEAR_ALL);
                 // Form feed (Ctrl+L) tells the shell or the agent to draw its prompt again.
-                this.api.write(session.id, '\x0c');
+                this.send(session.id, '\x0c');
                 return true;
             }
             // ghostty-web 0.4 sends nothing for Ctrl+V. Claude Code and Codex read an image from the clipboard on Ctrl+V.
             if (isCtrlV(event)) {
                 event.preventDefault();
-                this.api.write(session.id, CTRL_V);
+                this.send(session.id, CTRL_V);
                 return true;
             }
             const keybind = findKeybind(settings.keybinds, event);
             if (keybind) {
                 event.preventDefault();
-                this.api.write(session.id, keybind.text);
+                this.send(session.id, keybind.text);
                 return true;
             }
             // ghostty-web 0.4 sends a plain Tab for Shift+Tab. Claude Code changes its mode on the back-tab sequence.
             if (isShiftTab(event)) {
                 event.preventDefault();
-                this.api.write(session.id, BACK_TAB);
+                this.send(session.id, BACK_TAB);
                 return true;
             }
             return false;
@@ -428,27 +474,30 @@ export class TerminalPool {
             if (data && isImageOnlyPaste([...data.types], data.getData('text/plain'))) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
-                this.api.write(session.id, CTRL_V);
+                this.send(session.id, CTRL_V);
             }
         };
         host.addEventListener('paste', onPaste, { capture: true });
-        // True while the terminal shows the replay. See the replay below.
-        let replaying = false;
         entry.bindings.push(
             { dispose: () => host.removeEventListener('paste', onPaste, { capture: true }) },
             terminal.onData(data => {
-                if (replaying) {
+                if (entry.replaying) {
                     return;
                 }
                 // Input from the user goes to the bottom, as in other terminals. Output keeps the scroll position.
                 terminal.scrollToBottom();
-                this.api.write(session.id, data);
+                this.send(session.id, data);
             }),
             terminal.onResize(() => this.sendSize(entry))
         );
 
-        // Show the recent output, then the live chunks that arrived after it.
-        const replay = await this.api.replay(session.id);
+        // Show the recent output, then the live chunks that arrived after it. A session of an SSH host that is not
+        // connected has no replay now. Its terminal starts empty and gets the replay after the reconnect.
+        const remote = isRemoteWorkspacePath(session.worktreePath ?? session.cwd);
+        const replay = await this.api.replay(session.id).catch(error => {
+            if (!remote) throw error;
+            return { data: '', seq: -1 };
+        });
         // dispose() already destroyed the terminal. Do not write to it.
         if (creation.cancelled) {
             return undefined;
@@ -456,12 +505,7 @@ export class TerminalPool {
         // The replay can contain queries from old output, for example the cursor position query (ESC [6n).
         // The terminal answers each query through onData. The program that sent the query does not wait for the
         // answer now, so the shell gets the answer as typed text, for example ";1R". Do not send these answers.
-        replaying = true;
-        try {
-            this.write(entry, replay.data);
-        } finally {
-            replaying = false;
-        }
+        this.showReplay(entry, replay.data);
         entry.shownSeq = replay.seq;
         entry.redrawAfterReplay = replay.data.length > 0 && !entry.session.exited;
         for (const [data, seq] of entry.pending) {
@@ -485,7 +529,7 @@ export class TerminalPool {
     private answerQueries(entry: Entry, data: string): void {
         const replies = entry.queries.answer(data);
         if (replies.length > 0) {
-            this.api.write(entry.session.id, replies);
+            this.send(entry.session.id, replies);
         }
     }
 
