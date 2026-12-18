@@ -1,0 +1,302 @@
+import { execFileSync } from 'child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, posix } from 'path';
+import { PassThrough } from 'stream';
+import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
+import type { PtyHostServer } from '../pty-host/pty-host-server';
+import { GitWorktreeService } from '../worktrees/git-worktree-service';
+import { runBridge } from './bridge';
+import { startRuntimeDaemon } from './daemon';
+import { ensurePrivateFolder, readTokenFile } from './files';
+import { canUseSystemd, daemonEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
+import { runtimePaths, runtimeSocketFolder, runtimeSocketPath, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
+
+const TOKEN = 'a'.repeat(48);
+const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
+
+function until(test: () => boolean, timeout = 5000): Promise<void> {
+    const deadline = Date.now() + timeout;
+    return new Promise((resolve, reject) => {
+        const check = () => {
+            if (test()) resolve();
+            else if (Date.now() > deadline) reject(new Error('The condition did not become true in time.'));
+            else setTimeout(check, 20);
+        };
+        check();
+    });
+}
+
+describe('the socket folder', () => {
+    it('uses ~/.shipwarden/host/run when the path is short', () => {
+        expect(runtimeSocketFolder('/home/dev', 1000, 107)).toBe('/home/dev/.shipwarden/host/run');
+        expect(runtimeSocketPath('/home/dev', 1000, '0123456789abcdef', 107)).toBe('/home/dev/.shipwarden/host/run/runtime-v1-0123456789abcdef.sock');
+    });
+
+    it('uses a folder in /tmp when the path is longer than the limit', () => {
+        const home = `/home/${'x'.repeat(60)}`;
+        const folder = runtimeSocketFolder(home, 1000, 107);
+        expect(folder).toMatch(/^\/tmp\/sw-1000-[0-9a-f]{8}$/);
+        expect(Buffer.byteLength(posix.join(folder, 'runtime-v1-0123456789abcdef.sock'))).toBeLessThanOrEqual(107);
+        // The same home always gets the same folder, so the bridge and the daemon agree.
+        expect(runtimeSocketFolder(home, 1000, 107)).toBe(folder);
+    });
+
+    it('allows 107 bytes on Linux: the path of 108 bytes has no room for the last 0 byte', () => {
+        // A home of 53 bytes gives a path of exactly 107 bytes.
+        const home = `/home/${'y'.repeat(47)}`;
+        const path = posix.join(runtimePaths(home).run, 'runtime-v1-0123456789abcdef.sock');
+        expect(Buffer.byteLength(path)).toBe(107);
+        expect(runtimeSocketFolder(home, 1000, 107)).toBe(runtimePaths(home).run);
+        expect(runtimeSocketFolder(`${home}z`, 1000, 107)).toMatch(/^\/tmp\//);
+    });
+});
+
+describe('the worktree allow list', () => {
+    it('has each public method of GitWorktreeService, and no other method', () => {
+        const source = readFileSync(join(__dirname, '../worktrees/git-worktree-service.ts'), 'utf8');
+        const hidden = new Set([...source.matchAll(/^ {4}(?:private|protected) (?:async )?(\w+)\(/gm)].map(match => match[1]));
+        const methods = Object.getOwnPropertyNames(GitWorktreeService.prototype).filter(
+            name => name !== 'constructor' && typeof Object.getOwnPropertyDescriptor(GitWorktreeService.prototype, name)?.value === 'function'
+        );
+        const publicMethods = methods.filter(name => !hidden.has(name));
+        expect([...WORKTREE_METHODS].sort()).toEqual(publicMethods.sort());
+    });
+
+    it('gives each method the prefix of its group', () => {
+        expect(worktreeMethod('list')).toBe('worktrees/list');
+    });
+});
+
+describe('the private files', () => {
+    let folder: string;
+    afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+    it('makes a folder with mode 0700 and refuses a link', () => {
+        folder = mkdtempSync(join(tmpdir(), 'swr-'));
+        const target = join(folder, 'run');
+        ensurePrivateFolder(target);
+        expect(statSync(target).mode & 0o777).toBe(0o700);
+        symlinkSync(target, join(folder, 'link'));
+        expect(() => ensurePrivateFolder(join(folder, 'link'))).toThrow('is not a folder');
+    });
+
+    it('reads a token file only with mode 0600', () => {
+        folder = mkdtempSync(join(tmpdir(), 'swr-'));
+        const file = join(folder, 'token');
+        expect(() => readTokenFile(file)).toThrow('does not exist');
+        writeFileSync(file, `${TOKEN}\n`, { mode: 0o644 });
+        expect(() => readTokenFile(file)).toThrow('mode 0600');
+        chmodSync(file, 0o600);
+        expect(readTokenFile(file)).toBe(TOKEN);
+    });
+});
+
+describe('the start of the daemon', () => {
+    const user = 'dev';
+    const command: DaemonCommand = {
+        node: '/h/node',
+        script: '/h/runtime.js',
+        socketPath: '/h/run/runtime-v1-0123456789abcdef.sock',
+        buildId: '0123456789abcdef',
+        logPath: '/h/logs/runtime-0123456789abcdef.log',
+        env: { PATH: '/usr/bin' }
+    };
+
+    /** A fake command runner. The answers are keyed by the command name. */
+    function fakeRun(answers: Record<string, CommandResult>): { run: RunCommand; calls: string[][] } {
+        const calls: string[][] = [];
+        return {
+            calls,
+            run: async (name, args) => {
+                calls.push([name, ...args]);
+                return answers[name] ?? { code: -1, stdout: '' };
+            }
+        };
+    }
+
+    it('uses systemd when the user manager runs and linger is on', async () => {
+        const { run, calls } = fakeRun({
+            systemctl: { code: 1, stdout: 'degraded\n' },
+            loginctl: { code: 0, stdout: 'Linger=yes\n' },
+            'systemd-run': { code: 0, stdout: '' }
+        });
+        const detached: boolean[] = [];
+        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup) })).toBe('systemd');
+        expect(detached).toEqual([]);
+        expect(calls.at(-1)).toEqual(['systemd-run', ...systemdRunArgs(command)]);
+        expect(systemdRunArgs(command)).toEqual(
+            expect.arrayContaining([
+                '--user',
+                '--unit=shipwarden-runtime-0123456789abcdef',
+                '--collect',
+                '--property=KillMode=process',
+                '--setenv=PATH=/usr/bin'
+            ])
+        );
+        expect(systemdRunArgs(command).slice(-4)).toEqual(['/h/node', '/h/runtime.js', 'daemon', command.socketPath]);
+    });
+
+    it('uses setsid and nohup when linger is off', async () => {
+        const { run } = fakeRun({
+            systemctl: { code: 0, stdout: 'running' },
+            loginctl: { code: 0, stdout: 'Linger=no' },
+            sh: { code: 0, stdout: '/usr/bin/nohup' }
+        });
+        expect(await canUseSystemd(run, user)).toBe(false);
+        const detached: boolean[] = [];
+        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup) })).toBe('setsid');
+        expect(detached).toEqual([true]);
+    });
+
+    it('uses setsid when the host has no systemd, or when systemd-run fails', async () => {
+        expect(await canUseSystemd(fakeRun({}).run, user)).toBe(false);
+        const { run } = fakeRun({
+            systemctl: { code: 0, stdout: 'running' },
+            loginctl: { code: 0, stdout: 'Linger=yes' },
+            'systemd-run': { code: 1, stdout: '' }
+        });
+        const detached: boolean[] = [];
+        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup) })).toBe('setsid');
+        expect(detached).toEqual([false]);
+    });
+
+    it('gives the daemon only a few variables of the bridge', () => {
+        expect(daemonEnv({ PATH: '/bin', SSH_AUTH_SOCK: '/tmp/agent', SHIPWARDEN_WORKTREES_DIR: '/w' })).toEqual({
+            PATH: '/bin',
+            SHIPWARDEN_WORKTREES_DIR: '/w'
+        });
+    });
+});
+
+describe('the daemon and the bridge', () => {
+    let home: string;
+    let socketPath: string;
+    const servers: PtyHostServer[] = [];
+    const connections: MessageConnection[] = [];
+    const inputs: PassThrough[] = [];
+
+    afterEach(() => {
+        connections.splice(0).forEach(connection => connection.dispose());
+        inputs.splice(0).forEach(input => input.end());
+        servers.splice(0).forEach(server => server.stop());
+        rmSync(home, { recursive: true, force: true });
+        rmSync(posix.dirname(socketPath), { recursive: true, force: true });
+    });
+
+    function setup(): { starts: { count: number } } {
+        // realpath: on macOS, the temporary folder is a link, and the private folder check refuses links.
+        home = realpathSync(mkdtempSync(join(tmpdir(), 'swr-home-')));
+        const paths = runtimePaths(home);
+        mkdirSync(paths.root, { recursive: true, mode: 0o700 });
+        writeFileSync(paths.token, TOKEN, { mode: 0o600 });
+        socketPath = runtimeSocketPath(home, process.getuid?.() ?? 0, '0123456789abcdef');
+        return { starts: { count: 0 } };
+    }
+
+    /** Starts a bridge as `swr connect` does, and returns a JSON-RPC connection on its stdin and stdout. */
+    function bridge(starts: { count: number }) {
+        const input = new PassThrough();
+        const output = new PassThrough();
+        inputs.push(input);
+        const done = runBridge({
+            socketPath,
+            input,
+            output,
+            timeoutMs: 5000,
+            startDaemon: async () => {
+                starts.count++;
+                const server = await startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, idleMs: 50, onIdle: () => server?.stop() }).catch(
+                    () => undefined
+                );
+                if (server) servers.push(server);
+            }
+        });
+        const connection = createMessageConnection(new StreamMessageReader(output), new StreamMessageWriter(input));
+        connections.push(connection);
+        const data: Record<string, string> = {};
+        const states: AgentStateEvent[] = [];
+        connection.onNotification('data', ({ id, data: chunk }: DataEvent) => {
+            data[id] = (data[id] ?? '') + chunk;
+        });
+        connection.onNotification('agentState', (event: AgentStateEvent) => {
+            states.push(event);
+        });
+        connection.listen();
+        return { connection, done, data, states, input };
+    }
+
+    it('starts the daemon one time, and gives platform, home, and the hook files in hello', async () => {
+        const { starts } = setup();
+        const first = bridge(starts);
+        const hello = await first.connection.sendRequest<RuntimeHello>('hello', { token: TOKEN });
+        expect(hello.platform).toBe(`${process.platform}-${process.arch}`);
+        expect(hello.home).toBe(home);
+        expect(hello.buildId).toBe('0123456789abcdef');
+        expect(hello.shellIntegration.hookSettingsPath).toBe(join(home, '.shipwarden/host/agents/claude-hooks.json'));
+        expect(existsSync(hello.shellIntegration.hookSettingsPath)).toBe(true);
+        expect(hello.shellIntegration.zshFolder).toBe(join(home, '.shipwarden/host/agents/zsh'));
+
+        // A second bridge connects to the same daemon.
+        const second = bridge(starts);
+        expect((await second.connection.sendRequest<RuntimeHello>('hello', { token: TOKEN })).pid).toBe(hello.pid);
+        expect(starts.count).toBe(1);
+    });
+
+    it('starts one daemon when two bridges start at the same time', async () => {
+        const { starts } = setup();
+        const [a, b] = [bridge(starts), bridge(starts)];
+        await Promise.all([a.connection.sendRequest('hello', { token: TOKEN }), b.connection.sendRequest('hello', { token: TOKEN })]);
+        expect(starts.count).toBe(1);
+    });
+
+    it('refuses calls before a correct hello, and closes the bridge after a wrong token', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await expect(app.connection.sendRequest('list')).rejects.toThrow('Send "hello" with the token first.');
+        await expect(app.connection.sendRequest(worktreeMethod('list'), home)).rejects.toThrow('Send "hello" with the token first.');
+        await expect(app.connection.sendRequest('hello', { token: 'wrong' })).rejects.toThrow('The token is not correct.');
+        await app.done;
+    });
+
+    it('runs the worktree methods of the allow list, and no other method', async () => {
+        const { starts } = setup();
+        const repo = join(home, 'repo');
+        mkdirSync(repo);
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'first']);
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        const worktrees = await app.connection.sendRequest<{ path: string; branch?: string }[]>(worktreeMethod('list'), repo);
+        expect(worktrees.map(item => realpathSync(item.path))).toEqual([realpathSync(repo)]);
+        const branches = await app.connection.sendRequest<{ local: string[] }>(worktreeMethod('branches'), repo);
+        expect(branches.local).toContain('main');
+        // A protected method of the class is not in the allow list.
+        await expect(app.connection.sendRequest('worktrees/git', repo, ['status'])).rejects.toThrow();
+    });
+
+    it('runs terminals with the hook server of the daemon', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        const hook =
+            'curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+            '-d \'{"prompt":"hi"}\' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; echo hook-sent';
+        const session = await app.connection.sendRequest<{ id: string }>('create', {
+            options: { cwd: home, title: 'agent', cols: 80, rows: 24, command: hook },
+            env: SHELL_ENV
+        });
+        await until(() => (app.data[session.id] ?? '').includes('hook-sent'));
+        await until(() => app.states.some(event => event.id === session.id && event.state === 'working'));
+        expect((await app.connection.sendRequest<{ id: string }[]>('list')).map(item => item.id)).toContain(session.id);
+        await app.connection.sendRequest('kill', session.id);
+    });
+
+    it('does not start when the token file is missing', async () => {
+        setup();
+        rmSync(runtimePaths(home).token);
+        await expect(startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, onIdle: () => undefined })).rejects.toThrow('does not exist');
+    });
+});

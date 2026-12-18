@@ -1,0 +1,78 @@
+import { mkdirSync } from 'fs';
+import { dirname } from 'path';
+import { hookSettingsPaths, writeAgentHookFiles } from '../agents/hook-files';
+import type { ShellIntegration } from '../agents/shell-integration';
+import type { PtyHostHello } from '../pty-host/protocol';
+import { PtyHostServer } from '../pty-host/pty-host-server';
+import { GitWorktreeService } from '../worktrees/git-worktree-service';
+import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
+import { runtimePaths, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
+
+export interface RuntimeDaemonOptions {
+    socketPath: string;
+    buildId: string;
+    /** The home folder of the user. The runtime files are in `<home>/.shipwarden/host`. */
+    home: string;
+    uid?: number;
+    idleMs?: number;
+    startupGraceMs?: number;
+    /** Called when the daemon has nothing to do, or when an app asks it to stop. The process then exits. */
+    onIdle(reason: string): void;
+    /** The worktree service. Tests can give another one. */
+    worktrees?: GitWorktreeService;
+}
+
+/**
+ * Returns the request handlers of the worktree group. Only the methods of the allow list get a handler.
+ * JSON has no `undefined`, so the handlers change each `null` argument to `undefined`. Then the default values apply.
+ */
+export function worktreeHandlers(service: GitWorktreeService): Record<string, (...params: unknown[]) => unknown> {
+    const handlers: Record<string, (...params: unknown[]) => unknown> = {};
+    for (const name of WORKTREE_METHODS) {
+        const method = service[name] as (...params: unknown[]) => unknown;
+        handlers[worktreeMethod(name)] = (...params) =>
+            method.apply(
+                service,
+                params.map(param => (param === null ? undefined : param))
+            );
+    }
+    return handlers;
+}
+
+/**
+ * Starts the daemon of the runtime: the PTY host server, the hook server, and the worktree methods
+ * (`docs/ssh-hosts-design.md`, sections 4 and 7). Each app must send the token of the token file in `hello`.
+ * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
+ * file is missing or not safe.
+ */
+export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise<PtyHostServer> {
+    const uid = options.uid ?? currentUid();
+    const paths = runtimePaths(options.home);
+    ensurePrivateFolder(paths.root, uid);
+    ensurePrivateFolder(dirname(options.socketPath), uid);
+    // Stop now when the token file is not correct. Else no app can connect.
+    readTokenFile(paths.token, uid);
+    mkdirSync(paths.agents, { recursive: true });
+
+    const hookPaths = hookSettingsPaths(paths.agents);
+    const shellIntegration: ShellIntegration = { hookSettingsPath: hookPaths.claude, geminiHookSettingsPath: hookPaths.gemini };
+    writeAgentHookFiles(hookPaths, shellIntegration, paths.agents);
+
+    const server = new PtyHostServer({
+        socketPath: options.socketPath,
+        buildId: options.buildId,
+        idleMs: options.idleMs,
+        startupGraceMs: options.startupGraceMs,
+        onIdle: options.onIdle,
+        // Read the file at each hello, so a new install can change the token without a restart.
+        token: () => readTokenFile(paths.token, uid),
+        helloExtra: (): Omit<RuntimeHello, keyof PtyHostHello> => ({
+            platform: `${process.platform}-${process.arch}`,
+            home: options.home,
+            shellIntegration
+        }),
+        methods: worktreeHandlers(options.worktrees ?? new GitWorktreeService())
+    });
+    await server.start();
+    return server;
+}

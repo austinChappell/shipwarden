@@ -225,6 +225,7 @@ The Release workflow attaches the two packages to the GitHub release, with their
     runtime-v<protocol>-<buildId>.hook
     relay-<buildId>.sock                 MCP and CLI shims
   agents/                                hook files and shell integration of the runtime
+  token                                  the token that each app sends in `hello` (mode 0600)
   logs/runtime-<buildId>.log
 ~/.shipwarden/worktrees/                 the default worktree folder, as on the Mac
 ```
@@ -232,6 +233,9 @@ The Release workflow attaches the two packages to the GitHub release, with their
 Linux accepts a socket path of at most 108 bytes. When `~/.shipwarden/host/run` makes a path too long, the runtime uses
 `/tmp/sw-<uid>-<hash>/` with mode 0700. This is the same rule as `ptyHostSocketFolder`. The runtime does not use
 `$XDG_RUNTIME_DIR`, because systemd removes that folder when the last session of the user ends without linger.
+
+`swr daemon` and `swr connect` can run without a socket argument. They then use the socket of their own build in this
+folder. The daemon reads the `token` file at each `hello` and refuses each other call before a correct `hello`.
 
 ### Versions and upgrades
 
