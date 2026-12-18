@@ -1,14 +1,16 @@
 import { LOCAL_HOST, parseWorkspacePath } from '@shared/workspace-path';
+import { TerminalRouter } from './terminal-router';
 import type { WorkspaceHost, WorkspaceHosts } from './workspace-host';
 
 /**
  * Finds the host of a repository, a worktree, or a terminal session. A local path goes to the local host.
- * This version has no remote hosts. The `remotes` function gives them in a later version.
+ * The `remotes` function gives the SSH hosts. The router knows the host of each session.
  */
 export class WorkspaceHostRegistry implements WorkspaceHosts {
     constructor(
         readonly local: WorkspaceHost,
-        private readonly remotes: () => readonly WorkspaceHost[] = () => []
+        private readonly remotes: () => readonly WorkspaceHost[] = () => [],
+        readonly router: TerminalRouter = new TerminalRouter(local)
     ) {}
 
     resolve(pathOrUri: string): { host: WorkspaceHost; path: string } {
@@ -23,9 +25,9 @@ export class WorkspaceHostRegistry implements WorkspaceHosts {
         return { host, path };
     }
 
-    /** All sessions are local in this version. */
-    ofSession(_sessionId: string): WorkspaceHost {
-        return this.local;
+    /** A session that no remote host recorded goes to the local host. */
+    ofSession(sessionId: string): WorkspaceHost {
+        return this.router.hostOf(sessionId);
     }
 
     all(): WorkspaceHost[] {

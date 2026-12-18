@@ -22,6 +22,23 @@ export interface HostConfig {
     settings: HostSettings;
 }
 
+/**
+ * The state of the connection to a host (`docs/ssh-hosts-design.md`, section 5):
+ * - connecting: the first connection is not ready yet.
+ * - connected: the app can use the terminals and the worktrees of the host.
+ * - reconnecting: the link dropped, and the app tries again.
+ * - offline: the app cannot connect after a few tries, or the app stopped the connection. The app tries again each
+ *   30 seconds, after the Mac wakes, and when the network changes.
+ */
+export type HostConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+
+export const HOST_CONNECTION_STATE_LABELS: Record<HostConnectionState, string> = {
+    connecting: 'Connecting',
+    connected: 'Connected',
+    reconnecting: 'Reconnecting',
+    offline: 'Offline'
+};
+
 export const DEFAULT_HOST_SETTINGS: HostSettings = { agentForwarding: false };
 
 /** Returns a valid host from a value of the file, or undefined when the value is not a valid host. */

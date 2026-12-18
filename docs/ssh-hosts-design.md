@@ -369,6 +369,13 @@ replace `spawnHost`, so this is a small change.
   sequence number, so the tab drops the chunks that it already has. This is the same code as a window reload today.
 - Each remote worktree, tab, and the host row show the state: "Connecting", "Connected", "Reconnecting", or
   "Offline". The tabs of an offline host keep their last screen and do not take input.
+- A host is "Connecting" until its first connection works, and "Reconnecting" after a drop. When the 5 quick retries
+  fail, the host is "Offline", and the app tries again each 30 seconds.
+- `SshWorkspaceHost` (`src/main/hosts/ssh-workspace-host.ts`) does this work. `SshHosts` keeps one for each host of
+  `hosts.json`, and watches the network addresses only while the app has hosts. Electron has no network event in the
+  main process, so the app reads the addresses each 5 seconds.
+- After a reconnect, the host gives the replay of each session with new output to a callback. The tabs use it when the
+  page shows remote sessions (step 9 of the plan).
 
 ## 6. Keep the agents alive on Linux
 
@@ -409,7 +416,9 @@ Mac. tmux adds a dependency and a second terminal emulator in the output path.
 - MCP and CLI calls from agents fail while no app is connected (section 7).
 - The daemon stops only when no app is connected and no session runs, after the idle time of today (10 seconds).
 - Notifications: the runtime cannot send a macOS notification. When the link comes back, the app compares the old and
-  the new states and sends the notifications that it missed, once per session.
+  the new states and sends the notifications that it missed, once per session. It sends the last agent state of each
+  changed session as one agent state event, so the page shows the notification as for a live change. A session that
+  ended while the link was down gets its exit event.
 
 ## 7. Agent hooks, MCP, and the CLI on the host
 
