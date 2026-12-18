@@ -1,6 +1,7 @@
 import type { AgentModel } from './agent-models';
 import type { PairingOffer, RemoteDevicePermissions, RemoteStatus } from './remote';
 import type { SlackChannel, SlackStatus, SlackTokenInput } from './slack';
+import type { HostAddInput, HostStatus } from './hosts';
 import type { DashboardPullRequests, PipelineApprovalItem, PipelineApprovalTarget, PullRequestCommentItem } from './dashboard';
 import type { RepoPullRequests } from './review-queue';
 import type { Snooze, Snoozes } from './snooze';
@@ -776,6 +777,25 @@ export interface ShipWardenApi {
         /** Opens a file dialog for a CA certificates file. Returns the path, or undefined when the user cancels. */
         chooseCaFile(): Promise<string | undefined>;
     };
+    /** Settings › Hosts: the SSH hosts for remote worktrees (`docs/ssh-hosts-design.md`, sections 2 and 5). */
+    hosts: {
+        /** The hosts of `hosts.json` with their connection states and their last checks. */
+        list(): Promise<HostStatus[]>;
+        /** The aliases of `~/.ssh/config` and its Include files that are not in the list yet. */
+        suggestions(): Promise<string[]>;
+        /** Adds a host and starts its check. Throws an error when the alias is not valid or is in the list already. */
+        add(input: HostAddInput): Promise<HostStatus[]>;
+        /** Checks the host again. After a good check, the connection starts. */
+        check(id: string): Promise<HostStatus[]>;
+        /** Turns agent forwarding on or off for a host. */
+        setAgentForwarding(id: string, on: boolean): Promise<HostStatus[]>;
+        /** Stops the connection and removes the host from the list. The files on the host stay. */
+        remove(id: string): Promise<HostStatus[]>;
+        /** Starts `ssh -N` in a local terminal session, so the user can log in. Returns the session. */
+        connectInTerminal(id: string): Promise<TerminalSession>;
+        /** Called with the full list after each change: a check, a connection state, or a login in a terminal. */
+        onChanged(listener: (list: HostStatus[]) => void): () => void;
+    };
     remote: {
         /** The state of the phone connection: the server, the addresses and the paired phones. */
         status(): Promise<RemoteStatus>;
@@ -1241,6 +1261,14 @@ export const IpcChannels = {
     remoteSetDevicePermissions: 'remote:setDevicePermissions',
     remoteTestPush: 'remote:testPush',
     remoteChanged: 'remote:changed',
+    hostsList: 'hosts:list',
+    hostsSuggestions: 'hosts:suggestions',
+    hostsAdd: 'hosts:add',
+    hostsCheck: 'hosts:check',
+    hostsSetAgentForwarding: 'hosts:setAgentForwarding',
+    hostsRemove: 'hosts:remove',
+    hostsConnectInTerminal: 'hosts:connectInTerminal',
+    hostsChanged: 'hosts:changed',
     slackStatus: 'slack:status',
     slackSaveTokens: 'slack:saveTokens',
     slackClearTokens: 'slack:clearTokens',

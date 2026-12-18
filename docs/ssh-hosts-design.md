@@ -384,6 +384,14 @@ replace `spawnHost`, so this is a small change.
   continues with `BatchMode=yes` through it. The tab closes when the master is ready.
 - **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: root on the
   host can use the forwarded agent. Git on the host can need it for `git fetch` and `git push` over SSH.
+- **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
+  preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
+  linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in
+  terminal" runs `exec /usr/bin/ssh -o ControlMaster=yes … -N <host>` in a local terminal session under the host row.
+  The app runs `ssh -O check` each second. When the master is ready, the app checks the host again and connects. Remove
+  stops the connection and the master (`ssh -O exit`), and removes the entry from `hosts.json`. The files on the host
+  stay.
+- Hosts are a setup screen, as the connections of the task managers. So they have no CLI command and no MCP tool.
 
 ### Reconnect
 
@@ -429,6 +437,9 @@ order:
    - With logind `KillUserProcesses=yes` (the default on some distributions), the end of the last session stops this
      process. The preflight check reads the logind setting and warns: "Agents stop when you log out of the host. Run
      `loginctl enable-linger` on the host to keep them alive."
+
+When linger is off and logind does not stop the processes, the check gives a note with the same command: without
+linger, systemd does not keep the runtime.
 
 The app does not run `loginctl enable-linger` itself. The command changes the system state, and on some hosts it needs
 the password. The preflight warning tells the user the command.

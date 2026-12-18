@@ -13,7 +13,7 @@ function validHosts(value: HostsFile): HostConfig[] {
 
 /**
  * Keeps the SSH hosts in `<app data>/hosts.json`. The file has no secrets: SSH reads the keys and the passwords itself.
- * The file stays empty until Settings › Hosts adds a host in a later version.
+ * Settings › Hosts adds and removes the hosts (`HostSettings`).
  */
 export class HostStore {
     private readonly store: JsonStore<HostsFile>;
