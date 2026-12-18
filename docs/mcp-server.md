@@ -25,6 +25,8 @@ your config files, and your own MCP servers stay.
 - A server of your own with the name `shipwarden` has priority in Gemini CLI and opencode.
 - In Claude Code, the tools show as `mcp__shipwarden__<tool>`. Run `/mcp` in Claude Code or Codex to see the server.
 - An agent that you type in a shell tab (`claude`) does not get the server. Start it from the Agent button.
+- An agent in a worktree on an SSH host does not get the server yet. It gets the hooks, so its state shows. The relay
+  for agents on a host comes in phase 5. See [remote-hosts.md](remote-hosts.md).
 
 ## Tools
 
@@ -160,6 +162,9 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
   not connected, a tool that names a worktree of the host fails before the approval and gives the state of the host.
 - `agent_start`, `agent_send`, and `worktree_create` with an agent also refuse an agent that the check of the host did
   not find. The error gives the agents on the host.
+- `project_list`, `list_worktrees`, and `agent_list` give a remote repository or worktree as `sw-ssh://<host id>/<path>`.
+  Give this key as `repo` or `worktree`. A new remote worktree goes into `~/.shipwarden/worktrees/<repository>` on the
+  host, without the setup script.
 - A `plan` is an ID or a title. A `step` is an ID, a number (1 is the first step), or a title.
 - The `pr_*` tools take a `number` and a `repo` (a project folder, its name, or `owner/name`). Without them, they use the
   pull request of the branch of this worktree.
@@ -253,5 +258,7 @@ reach it again after an app restart.
   waiting worker.
 
 - Agents in shell tabs: give them a token through the shell integration.
+- Agents on an SSH host: the stdio shim `swr mcp` and the relay to the app (phase 5 of
+  [ssh-hosts-design.md](ssh-hosts-design.md)).
 - opencode in a shell tab: the `opencode` function of the shell integration does not add `--standalone`, so opencode 2
   does not load the state plugin there.

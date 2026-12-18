@@ -186,6 +186,26 @@ Values:
 - The window of ShipWarden must be open for the commands that act on agent tabs, worktrees, plans, and the automation
   engine.
 
+### Remote repositories
+
+A repository on an SSH host has the key `sw-ssh://<host id>/<path>`, for example `sw-ssh://build-1/home/me/src/api`.
+`project list`, `worktree list`, and `agent list` show this key. A `--repo` or `--worktree` value can be the key, a
+branch, or a name. See [remote-hosts.md](remote-hosts.md).
+
+- `project repo add <path> --host <host>` adds a folder on a host. `<host>` is the ID, the name, or the SSH alias of a
+  host of Settings › Hosts. A `sw-ssh://` key without `--host` also works. The folder must exist on the host.
+- `worktree create`, `worktree remove`, `agent start`, `agent send`, `agent answer`, and `agent stop` need a connected
+  host. Else they fail before the approval and give the state of the host. Wait, and try again.
+- A new remote worktree goes into `~/.shipwarden/worktrees/<repository>` on the host. ShipWarden does not run the
+  setup script or the teardown script for it.
+- `agent start`, `agent send` without a running agent, and `worktree create` with `--agent` or `--prompt` refuse an
+  agent that the last check of the host did not find. The error gives the agents on the host.
+- `agent wait` and `--wait` work as for a local worktree. When the link drops, the agent continues on the host, and the
+  wait continues after the reconnect or ends at the timeout.
+- The `pr`, `review`, and `chat` commands, and `task pr link` without a pull request, refuse a remote repository or
+  worktree with "Not available for remote worktrees yet".
+- The `shipwarden` command is not available to an agent on the host yet. Run it on the Mac.
+
 Exit codes: 0 when the command worked, 1 when it failed, 2 for a wrong command or value, 3 at the timeout, and 4 when
 ShipWarden is not running or its window is closed.
 
