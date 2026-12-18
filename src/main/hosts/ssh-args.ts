@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { lstat, mkdir, chmod } from 'fs/promises';
 import { join } from 'path';
+import { isSshAlias } from '@shared/hosts';
 
 /** The `ssh` of macOS. The app does not use another `ssh` from the PATH. */
 export const SSH_BINARY = '/usr/bin/ssh';
@@ -80,7 +81,6 @@ export interface SshTarget {
     connectTimeout?: number;
 }
 
-const SAFE_ALIAS = /^[A-Za-z0-9._@:%[\]-]+$/;
 const HOST_AND_PORT = /^((?:[^@\s:]+@)?)([^@\s:[\]]+):(\d{1,5})$/;
 
 /**
@@ -90,7 +90,7 @@ const HOST_AND_PORT = /^((?:[^@\s:]+@)?)([^@\s:[\]]+):(\d{1,5})$/;
  */
 export function sshDestination(alias: string): string {
     const value = alias.trim();
-    if (!value || value.startsWith('-') || !SAFE_ALIAS.test(value)) {
+    if (!isSshAlias(value)) {
         throw new Error(`The SSH host "${alias}" is not valid. Use an alias of ~/.ssh/config, user@host, or user@host:port.`);
     }
     const match = HOST_AND_PORT.exec(value);
@@ -143,6 +143,21 @@ export function sshMasterArgs(target: SshTarget): string[] {
         '-o',
         `ForwardAgent=${target.agentForwarding ? 'yes' : 'no'}`,
         '-N',
+        sshDestination(target.alias)
+    ];
+}
+
+/**
+ * Returns the arguments of `ssh -O <operation>` for the master of a host. "check" exits with 0 when the master runs.
+ * "exit" stops the master. Neither opens a new connection.
+ */
+export function sshControlArgs(target: SshTarget, operation: 'check' | 'exit'): string[] {
+    return [
+        ...(target.configFile ? ['-F', target.configFile] : []),
+        '-o',
+        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile)}`,
+        '-O',
+        operation,
         sshDestination(target.alias)
     ];
 }

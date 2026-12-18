@@ -64,6 +64,9 @@ import { ensureSshControlFolder, sshControlFolder } from './hosts/ssh-args';
 import { HostRuntimeStore } from './hosts/runtime-store';
 import { installRuntime } from './hosts/runtime-install';
 import { runPreflight } from './hosts/preflight';
+import { HostSettings } from './hosts/host-settings';
+import { readSshConfigHosts } from './hosts/ssh-config';
+import { runSshControl } from './hosts/ssh-command';
 import type { HostArchitecture } from '@shared/hosts';
 import type { TerminalEvents } from './terminal/terminal-manager';
 import { ProjectWorktrees } from './worktrees/project-worktrees';
@@ -326,6 +329,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const controlFolder = sshControlFolder(userData);
     /** The CPU type of each host, from the preflight check. A host of `hosts.json` can have it already. */
     const hostArchitectures = new Map<string, HostArchitecture>();
+    /** Settings › Hosts. `SshHosts` sends the connection states to it, so the page shows them. */
+    let hostSettings: HostSettings | undefined;
     const sshHosts = new SshHosts({
         controlFolder,
         events: terminalEvents(),
@@ -336,19 +341,38 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             if (!arch) {
                 const outcome = await runPreflight(target);
                 if (outcome.error) throw new Error(outcome.error.message);
-                arch = outcome.preflight?.facts.architecture;
+                const refused = outcome.preflight.problems.find(problem => problem.level === 'error');
+                if (refused) throw new Error(refused.message);
+                arch = outcome.preflight.facts.architecture;
                 if (!arch) throw new Error(`ShipWarden has no runtime for the CPU of "${host.displayName}".`);
                 hostArchitectures.set(host.id, arch);
             }
             const stored = await hostRuntimes.get(arch);
             return (await installRuntime(target, stored.package, { log: message => console.log(`[hosts] ${message}`) })).folder;
         },
-        onState: (id, state, error) => console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`)
+        onState: (id, state, error) => {
+            console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
+            hostSettings?.connectionChanged();
+        }
     });
-    void hostStore.list().then(
-        list => sshHosts.sync(list),
-        error => console.warn(`[hosts] ShipWarden cannot read hosts.json: ${error instanceof Error ? error.message : String(error)}`)
-    );
+    hostSettings = new HostSettings({
+        store: hostStore,
+        connections: sshHosts,
+        controlFolder,
+        prepareControlFolder: () => ensureSshControlFolder(controlFolder),
+        preflight: target => runPreflight(target),
+        readSuggestions: () => readSshConfigHosts(),
+        // "Connect in terminal" runs ssh in a local session, in the login shell. So ssh gets the SSH agent of the shell.
+        openTerminal: (title, command) => localHost.terminals.create({ cwd: os.homedir(), title, command, cols: 100, rows: 16 }, process.env),
+        sessionRuns: async id => (await localHost.terminals.list()).some(session => session.id === id && !session.exited),
+        control: (target, operation) => runSshControl(target, operation),
+        onArchitecture: (id, architecture) => hostArchitectures.set(id, architecture),
+        onChanged: list => window.send(IpcChannels.hostsChanged, list)
+    });
+    // Starts the connections of the checked hosts. The app opens no SSH connection without hosts in hosts.json.
+    void hostSettings
+        .start()
+        .catch(error => console.warn(`[hosts] ShipWarden cannot read hosts.json: ${error instanceof Error ? error.message : String(error)}`));
     // The link can be down after the Mac sleeps. Try at once, and do not wait for the next retry.
     // Electron gives powerMonitor only after the ready event.
     void app.whenReady().then(() => powerMonitor.on('resume', () => sshHosts.retryAll()));
@@ -983,6 +1007,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         window,
         hosts,
         hostStore,
+        hostSettings,
         sshHosts,
         ptyHost,
         projects,
