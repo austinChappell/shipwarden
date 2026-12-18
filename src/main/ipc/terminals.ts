@@ -13,7 +13,8 @@ import { TranscriptWatcher } from '../agents/transcript-watcher';
 
 type TerminalIpcDependencies = Pick<
     Services,
-    | 'terminals'
+    | 'hosts'
+    | 'ptyHost'
     | 'window'
     | 'terminalSessions'
     | 'terminalSizes'
@@ -30,7 +31,9 @@ type TerminalIpcDependencies = Pick<
 
 /** Registers the IPC handlers of the terminal sessions and the processes of the worktrees. */
 export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
-    const { terminals, terminalSizes, shellAgents, remote, processes } = deps;
+    const { hosts, terminalSizes, shellAgents, remote, processes } = deps;
+    /** The terminals of the host of a session. */
+    const terminalsOf = (id: string) => hosts.ofSession(id).terminals;
     ipcMain.handle(IpcChannels.terminalsSettings, () => loadGhosttySettings());
     ipcMain.handle(IpcChannels.terminalsList, deps.terminalSessions);
     ipcMain.handle(IpcChannels.terminalsCreate, async (_event, options: CreateTerminalOptions) => {
@@ -50,14 +53,15 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
             ...shellIntegrationEnv(process.env, deps.shellIntegration),
             ...(issued ? { [MCP_TOKEN_ENV]: issued.token } : {})
         };
-        const session = await terminals.create({ ...options, command, reportsAgentState }, env);
+        const { host, path } = hosts.resolve(options.cwd);
+        const session = await host.terminals.create({ ...options, cwd: path, command, reportsAgentState }, env);
         if (issued) void deps.mcp.bindSession(issued.id, session.id).catch(() => undefined);
         void shellAgents.poll();
         terminalSizes.set(session.id, { cols: options.cols, rows: options.rows });
         remote.agentsChanged();
         return session;
     });
-    ipcMain.handle(IpcChannels.terminalsReplay, (_event, id: string) => terminals.replay(id));
+    ipcMain.handle(IpcChannels.terminalsReplay, (_event, id: string) => terminalsOf(id).replay(id));
     ipcMain.handle(IpcChannels.terminalsScreenText, async (_event, id: string) => {
         const sessionId = String(id);
         if (!(await deps.terminalSessions()).some(session => session.id === sessionId)) return undefined;
@@ -65,7 +69,7 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
         const size = terminalSizes.get(sessionId) ?? { cols: 120, rows: 32 };
         const mirror = new ScreenMirror(size.cols, size.rows);
         try {
-            const replay = await terminals.replay(sessionId);
+            const replay = await terminalsOf(sessionId).replay(sessionId);
             await mirror.write(replay.data, replay.seq);
             return mirror.screenText();
         } finally {
@@ -109,7 +113,7 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
     });
     ipcMain.handle(IpcChannels.terminalsKill, (_event, id: string) => deps.killTerminal(String(id)));
     ipcMain.handle(IpcChannels.terminalsStopOutdated, async () => {
-        const stopped = await terminals.shutdownOutdatedHosts();
+        const stopped = await deps.ptyHost.shutdownOutdatedHosts();
         remote.agentsChanged();
         return stopped;
     });
@@ -121,11 +125,11 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
         if (image.isEmpty()) throw new Error('ShipWarden cannot read the image.');
         // Claude Code reads a PNG from the clipboard. The image goes in as a PNG for all source types.
         await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' }) })]);
-        terminals.write(String(id), CTRL_V);
+        terminalsOf(String(id)).write(String(id), CTRL_V);
     });
-    ipcMain.on(IpcChannels.terminalsWrite, (_event, id: string, data: string) => terminals.write(id, data));
+    ipcMain.on(IpcChannels.terminalsWrite, (_event, id: string, data: string) => terminalsOf(id).write(id, data));
     ipcMain.on(IpcChannels.terminalsResize, (_event, id: string, cols: number, rows: number) => {
-        terminals.resize(id, cols, rows);
+        terminalsOf(id).resize(id, cols, rows);
         if (cols > 0 && rows > 0) {
             terminalSizes.set(id, { cols, rows });
             remote.terminalResized(id, cols, rows);

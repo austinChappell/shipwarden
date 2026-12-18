@@ -5,7 +5,7 @@ import type { Services } from '../services';
 import { fetchMaxAge, logLimit, optionalString, stringsOf } from './args';
 
 /** Registers the IPC handlers of the local git changes. Each handler accepts only a worktree of a project. */
-export function registerGitIpc({ gitChanges, projectWorktrees, worktrees }: Pick<Services, 'gitChanges' | 'projectWorktrees' | 'worktrees'>): void {
+export function registerGitIpc({ gitChanges, projectWorktrees, hosts }: Pick<Services, 'gitChanges' | 'projectWorktrees' | 'hosts'>): void {
     const known = (worktree: unknown) => projectWorktrees.check(worktree);
     ipcMain.handle(IpcChannels.gitChanges, async (_event, worktree: string) => gitChanges.status(await known(worktree)));
     ipcMain.handle(IpcChannels.gitPullRequestTemplate, async (_event, worktree: string) => (await findPullRequestTemplate(await known(worktree))) ?? null);
@@ -29,7 +29,8 @@ export function registerGitIpc({ gitChanges, projectWorktrees, worktrees }: Pick
     );
     ipcMain.handle(IpcChannels.gitWorktreeFiles, async (_event, repo: string) => {
         const root = await known(repo);
-        return gitChanges.worktreeFiles(root, await worktrees.list(root));
+        const { host, path } = hosts.resolve(root);
+        return gitChanges.worktreeFiles(root, await host.worktrees.list(path));
     });
     ipcMain.handle(IpcChannels.gitBlame, async (_event, worktree: string, path: string, contents?: unknown) =>
         gitChanges.blame(await known(worktree), String(path), optionalString(contents))
