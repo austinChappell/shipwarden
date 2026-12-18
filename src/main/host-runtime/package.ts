@@ -6,6 +6,7 @@
  * This file imports only Node modules, because the pack script loads it with the type stripping of Node.
  */
 import { createHash } from 'crypto';
+import { gunzipSync, gzipSync } from 'zlib';
 
 /** The CPU types that have a runtime package. The names are the values of `process.arch`. */
 export const RUNTIME_ARCHES = ['x64', 'arm64'] as const;
@@ -14,6 +15,9 @@ export type RuntimeArch = (typeof RUNTIME_ARCHES)[number];
 
 /** The name of the manifest file in the package. */
 export const RUNTIME_MANIFEST_FILE = 'manifest.json';
+
+/** The path of the node-pty addon in the package. */
+export const RUNTIME_PTY_FILE = 'node_modules/node-pty/build/Release/pty.node';
 
 /** The contents of `manifest.json` in the package. */
 export interface RuntimeManifest {
@@ -152,4 +156,153 @@ export function createTar(entries: readonly TarEntry[], mtime = 0): Buffer {
     }
     parts.push(Buffer.alloc(BLOCK * 2));
     return Buffer.concat(parts);
+}
+
+function readField(header: Buffer, offset: number, length: number): string {
+    const field = header.subarray(offset, offset + length);
+    const end = field.indexOf(0);
+    return field.subarray(0, end === -1 ? length : end).toString('utf8');
+}
+
+function readOctal(header: Buffer, offset: number, length: number): number {
+    const text = readField(header, offset, length).trim();
+    return text ? Number.parseInt(text, 8) : 0;
+}
+
+/**
+ * Reads an uncompressed ustar archive. The function keeps files and folders. It ignores the other entry types.
+ * @throws An `Error` when the archive is not a valid ustar archive.
+ */
+export function readTar(archive: Buffer): TarEntry[] {
+    const entries: TarEntry[] = [];
+    let offset = 0;
+    while (offset + BLOCK <= archive.length) {
+        const header = archive.subarray(offset, offset + BLOCK);
+        if (header.every(byte => byte === 0)) break;
+        let sum = 0;
+        for (let index = 0; index < BLOCK; index += 1) sum += index >= 148 && index < 156 ? 32 : header[index];
+        if (sum !== readOctal(header, 148, 8)) throw new Error(`The tar archive has a bad header at byte ${offset}.`);
+        const prefix = readField(header, 345, 155);
+        const name = readField(header, 0, 100);
+        const path = (prefix ? `${prefix}/${name}` : name).replace(/\/+$/, '');
+        const size = readOctal(header, 124, 12);
+        const type = readField(header, 156, 1) || '0';
+        const mode = readOctal(header, 100, 8);
+        const start = offset + BLOCK;
+        if (start + size > archive.length) throw new Error(`The tar archive ends in the file ${path}.`);
+        if (type === '0') entries.push({ path, mode, data: Buffer.from(archive.subarray(start, start + size)) });
+        else if (type === '5') entries.push({ path, mode });
+        offset = start + Math.ceil(size / BLOCK) * BLOCK;
+    }
+    return entries;
+}
+
+/** One file of a runtime package. */
+export interface RuntimePackageFile {
+    data: Buffer;
+    mode: number;
+}
+
+/** A runtime package that `readRuntimePackage` checked. */
+export interface RuntimePackage {
+    /** The name of the top folder, for example `shipwarden-runtime-0.2.0-linux-x64`. */
+    name: string;
+    manifest: RuntimeManifest;
+    /** The files of the package except `manifest.json`. The key is the path in the package folder. */
+    files: Map<string, RuntimePackageFile>;
+    /** The text of `manifest.json`. */
+    manifestText: string;
+}
+
+/**
+ * Reads a runtime package (`.tar.gz`) and checks it: one top folder, a valid manifest, and the SHA-256 of each file.
+ * @throws An `Error` that tells what is wrong with the package.
+ */
+export function readRuntimePackage(archive: Buffer): RuntimePackage {
+    let entries: TarEntry[];
+    try {
+        entries = readTar(gunzipSync(archive));
+    } catch (error) {
+        throw new Error(`The file is not a runtime package (.tar.gz): ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const names = new Set(entries.map(entry => entry.path.split('/')[0]));
+    const [name] = names;
+    if (names.size !== 1 || !name?.startsWith('shipwarden-runtime-')) {
+        throw new Error('The file is not a runtime package. It must have one folder with the name "shipwarden-runtime-<version>-linux-<arch>".');
+    }
+    const files = new Map<string, RuntimePackageFile>();
+    for (const entry of entries) {
+        if (entry.data === undefined || entry.path === name) continue;
+        const path = entry.path.slice(name.length + 1);
+        if (!isPackagePath(path)) throw new Error(`The runtime package has a file with an unsafe path: ${entry.path}`);
+        files.set(path, { data: entry.data, mode: entry.mode });
+    }
+    const manifestFile = files.get(RUNTIME_MANIFEST_FILE);
+    files.delete(RUNTIME_MANIFEST_FILE);
+    let manifest: RuntimeManifest | undefined;
+    try {
+        manifest = manifestFile ? parseRuntimeManifest(JSON.parse(manifestFile.data.toString('utf8'))) : undefined;
+    } catch {
+        manifest = undefined;
+    }
+    if (!manifestFile || !manifest) throw new Error(`The runtime package has no valid ${RUNTIME_MANIFEST_FILE}.`);
+    for (const [path, hash] of Object.entries(manifest.files)) {
+        const file = files.get(path);
+        if (!file) throw new Error(`The runtime package has no ${path}.`);
+        if (sha256(file.data) !== hash) throw new Error(`The SHA-256 of ${path} in the runtime package is not correct.`);
+    }
+    const pty = manifest.files[RUNTIME_PTY_FILE];
+    if (!pty || manifest.buildId !== runtimeBuildId(manifest.files['runtime.js'], pty)) {
+        throw new Error(`The build ID in ${RUNTIME_MANIFEST_FILE} does not match runtime.js and pty.node.`);
+    }
+    for (const path of files.keys()) {
+        if (!(path in manifest.files)) throw new Error(`The runtime package has the file ${path}, but ${RUNTIME_MANIFEST_FILE} does not.`);
+    }
+    return { name, manifest, files, manifestText: manifestFile.data.toString('utf8') };
+}
+
+export interface PackRuntimeOptions {
+    version: string;
+    arch: RuntimeArch;
+    nodeVersion: string;
+    protocol: number;
+    /** The files of the package except `manifest.json`. The key is the path in the package folder. */
+    files: ReadonlyMap<string, RuntimePackageFile>;
+    /** The time of each entry in seconds. */
+    mtime?: number;
+}
+
+/**
+ * Makes a runtime package: the manifest with the SHA-256 of each file, and the `.tar.gz` archive with one top folder.
+ * The same files give the same archive.
+ * @throws An `Error` when the manifest is not valid.
+ */
+export function packRuntimePackage(options: PackRuntimeOptions): { archive: Buffer; manifest: RuntimeManifest } {
+    const { files } = options;
+    const hashes = Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, file]) => [path, sha256(file.data)]));
+    const manifest: RuntimeManifest = {
+        version: options.version,
+        buildId: runtimeBuildId(hashes['runtime.js'] ?? '', hashes[RUNTIME_PTY_FILE] ?? ''),
+        platform: `linux-${options.arch}`,
+        nodeVersion: options.nodeVersion,
+        protocol: options.protocol,
+        files: hashes
+    };
+    if (!parseRuntimeManifest(manifest)) throw new Error(`The manifest is not valid: ${JSON.stringify(manifest)}`);
+    const all = new Map(files);
+    all.set(RUNTIME_MANIFEST_FILE, { data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), mode: 0o644 });
+
+    // The archive has one folder with the name of the package. Each folder comes before its files.
+    const name = runtimePackageName(options.version, options.arch);
+    const folders = new Set([name]);
+    for (const path of all.keys()) {
+        const parts = path.split('/');
+        for (let index = 1; index < parts.length; index += 1) folders.add(`${name}/${parts.slice(0, index).join('/')}`);
+    }
+    const entries: TarEntry[] = [
+        ...[...folders].map(path => ({ path, mode: 0o755 })),
+        ...[...all].map(([path, file]) => ({ path: `${name}/${path}`, data: file.data, mode: file.mode }))
+    ];
+    entries.sort((a, b) => (a.path < b.path ? -1 : 1));
+    return { archive: gzipSync(createTar(entries, options.mtime ?? 0), { level: 9 }), manifest };
 }

@@ -13,8 +13,8 @@ export interface SshCommandResult {
 }
 
 export interface SshCommandOptions {
-    /** The text that the command reads on stdin. */
-    input?: string;
+    /** The text or the bytes that the command reads on stdin. */
+    input?: string | Buffer;
     /** The milliseconds before the app stops `ssh`. The default is 30 seconds. */
     timeoutMs?: number;
     /** The `ssh` binary. Only the tests change it. */

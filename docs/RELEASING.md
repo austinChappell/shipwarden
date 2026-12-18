@@ -108,6 +108,9 @@ The script builds `pty.node` in Docker and keeps it in `~/.cache/shipwarden/host
 cache. To make a complete package, run `npm run runtime:package` (the packages go to `dist/host-runtime/`). Set
 `SHIPWARDEN_RUNTIME_CACHE` to use another cache folder.
 
+`npm run test:remote` installs the package of `dist/host-runtime/` on the Docker test hosts. Make the package of the CPU
+type of Docker first, for example `npm run runtime:package -- arm64` on an Apple silicon Mac.
+
 ## How the app updates
 
 - The installed app reads the latest GitHub release when it starts, and then every 4 hours. Settings › About has

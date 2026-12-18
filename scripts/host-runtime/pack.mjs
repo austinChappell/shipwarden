@@ -7,8 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { gzipSync } from 'node:zlib';
-import { createTar, isRuntimeArch, parseRuntimeManifest, runtimeBuildId, runtimePackageName, sha256, SWR_SCRIPT } from '../../src/main/host-runtime/package.ts';
+import { isRuntimeArch, packRuntimePackage, runtimePackageName, sha256, SWR_SCRIPT } from '../../src/main/host-runtime/package.ts';
 import { REMOTE_PROTOCOL } from '../../src/main/host-runtime/protocol.ts';
 
 const root = new URL('../..', import.meta.url).pathname;
@@ -67,35 +66,9 @@ try {
     }
     files.set('node_modules/node-pty/build/Release/pty.node', { data: readFileSync(pty), mode: 0o755 });
 
-    const hashes = Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, file]) => [path, sha256(file.data)]));
-    const manifest = {
-        version,
-        buildId: runtimeBuildId(hashes['runtime.js'], hashes['node_modules/node-pty/build/Release/pty.node']),
-        platform: `linux-${arch}`,
-        nodeVersion,
-        protocol: REMOTE_PROTOCOL,
-        files: hashes
-    };
-    if (!parseRuntimeManifest(manifest)) {
-        console.error(`The manifest is not valid: ${JSON.stringify(manifest)}`);
-        process.exit(1);
-    }
-    files.set('manifest.json', { data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), mode: 0o644 });
-
-    // The archive has one folder with the name of the package. Each folder comes before its files.
-    const name = runtimePackageName(version, arch);
-    const entries = [];
-    const folders = new Set([name]);
-    for (const path of [...files.keys()].sort()) {
-        const parts = path.split('/');
-        for (let index = 1; index < parts.length; index += 1) folders.add(`${name}/${parts.slice(0, index).join('/')}`);
-    }
-    for (const folder of [...folders].sort()) entries.push({ path: folder, mode: 0o755 });
-    for (const path of [...files.keys()].sort()) entries.push({ path: `${name}/${path}`, ...files.get(path) });
-    entries.sort((a, b) => (a.path < b.path ? -1 : 1));
-
     const mtime = Number(process.env.SOURCE_DATE_EPOCH) || 0;
-    const archive = gzipSync(createTar(entries, mtime), { level: 9 });
+    const { archive, manifest } = packRuntimePackage({ version, arch, nodeVersion, protocol: REMOTE_PROTOCOL, files, mtime });
+    const name = runtimePackageName(version, arch);
     mkdirSync(out, { recursive: true });
     const target = join(out, `${name}.tar.gz`);
     writeFileSync(target, archive);
