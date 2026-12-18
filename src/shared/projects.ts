@@ -1,3 +1,5 @@
+import { isWorkspacePathKey } from './workspace-path';
+
 /**
  * A project is a named set of repositories. The sidebar shows the repositories of the active project only.
  * A repository can be in more than one project. Projects never change files on disk.
@@ -52,7 +54,9 @@ export function normalizeProjects(value: unknown, newId: () => string): Projects
                 continue;
             }
             const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : 'Untitled';
-            const repos = Array.isArray(project.repos) ? project.repos.filter((repo): repo is string => typeof repo === 'string' && repo.startsWith('/')) : [];
+            const repos = Array.isArray(project.repos)
+                ? project.repos.filter((repo): repo is string => typeof repo === 'string' && isWorkspacePathKey(repo))
+                : [];
             projects.push({ id: project.id, name, repos: [...new Set(repos)] });
         }
     }

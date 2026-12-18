@@ -14,6 +14,7 @@ import {
     setActiveProject,
     type ProjectsState
 } from '@shared/projects';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { JsonStore } from './tasks/json-store';
 
 /**
@@ -27,7 +28,12 @@ export class ProjectStore {
 
     constructor(
         private readonly file: string,
-        private readonly legacyStateFile: string
+        private readonly legacyStateFile: string,
+        /**
+         * Returns the main worktree of a repository on an SSH host, as a `sw-ssh://` URI. The host runs git. Without it, the
+         * store refuses paths on SSH hosts.
+         */
+        private readonly remoteRoot?: (uri: string) => Promise<string>
     ) {
         this.store = new JsonStore<Partial<ProjectsState>>(file, () => ({}));
     }
@@ -76,11 +82,17 @@ export class ProjectStore {
 
     /**
      * Adds the repository that contains the folder to a project. A folder that is not in a git repository goes into the
-     * project as it is. Throws an error when the path is not a folder.
+     * project as it is. A `sw-ssh://` folder is on an SSH host, and the host finds its repository. Throws an error when
+     * the path is not a folder, or when the host is not connected.
      */
     async addRepo(id: string, folder: string): Promise<ProjectsState> {
-        const root = (await mainWorktreeRoot(folder)) ?? (await plainFolder(folder));
+        const root = isRemoteWorkspacePath(folder) ? await this.remoteRepoRoot(folder) : ((await mainWorktreeRoot(folder)) ?? (await plainFolder(folder)));
         return this.save(addRepo(await this.get(), id, root));
+    }
+
+    private async remoteRepoRoot(uri: string): Promise<string> {
+        if (!this.remoteRoot) throw new Error(`ShipWarden cannot add the folder "${uri}". This path is on an SSH host.`);
+        return this.remoteRoot(uri);
     }
 
     async removeRepo(id: string, repo: string): Promise<ProjectsState> {

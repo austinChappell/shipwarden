@@ -6,6 +6,7 @@ import { MAX_GROUP_PULL_REQUESTS } from './pr-groups';
 import { fillPullRequestTemplate, taskLinkText } from './pr-template';
 import type { Project } from './projects';
 import type { TaskLink } from './tasks';
+import { isRemoteWorkspacePath } from './workspace-path';
 
 /**
  * Plans: an idea for a project, broken into steps. An agent reads all repositories of the project and proposes the
@@ -635,6 +636,14 @@ export function reviewText(review: PlanReview): string {
 export interface PromptRepo {
     name: string;
     path: string;
+}
+
+/**
+ * Keeps the repositories on this Mac. The chat agent reads the folders on this Mac, so phase 1 of remote worktrees
+ * gives it no repository on an SSH host (`docs/ssh-hosts-design.md`, section 11).
+ */
+export function localPromptRepos<T extends { path: string }>(repos: readonly T[]): T[] {
+    return repos.filter(repo => !isRemoteWorkspacePath(repo.path));
 }
 
 /** The lines of a prompt about the content and the JSON form of a plan. `parseProposal` reads the answer. */

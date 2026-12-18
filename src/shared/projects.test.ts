@@ -32,6 +32,14 @@ describe('normalizeProjects', () => {
         expect(normalizeProjects(undefined, ids())).toEqual({ projects: [{ id: 'id-1', name: 'Default', repos: [] }], activeId: 'id-1' });
     });
 
+    it('keeps the repositories on SSH hosts, and removes a sw-ssh:// URI that is not valid', () => {
+        const value = {
+            projects: [{ id: 'a', name: 'Work', repos: ['/r/api', 'sw-ssh://build-1/home/me/api', 'sw-ssh://build-1', 'sw-ssh://local/x'] }],
+            activeId: 'a'
+        };
+        expect(normalizeProjects(value, ids()).projects[0].repos).toEqual(['/r/api', 'sw-ssh://build-1/home/me/api']);
+    });
+
     it('removes bad entries, duplicate IDs and duplicate or relative repos', () => {
         const value = {
             projects: [

@@ -55,7 +55,7 @@ function stepOf(call: OpCall, plan: Plan): PlanStep {
 }
 
 /** The project of the "project" value, else the project of the current repository, else the only project. */
-async function projectOf(call: OpCall): Promise<Project> {
+export async function projectOf(call: OpCall): Promise<Project> {
     const projects = await call.service.projects();
     const wanted = call.text('project');
     if (wanted) {

@@ -46,6 +46,8 @@ import { PlansView } from './plans/PlansView';
 import { setGroupAgentActions } from './github/pr-group-agents';
 import { cachedPlan, createPlan, listenForPlanChanges, usePlans } from './plans/plan-queries';
 import { planRunner } from './plans/plan-runner';
+import { listenForHostChanges } from './hosts/host-queries';
+import { AddRemoteRepoDialog } from './hosts/AddRemoteRepoDialog';
 import { QueueView } from './queue/QueueView';
 import { StatsView } from './stats/StatsView';
 import { useStatsCi } from './stats/use-stats-ci';
@@ -215,6 +217,7 @@ export function App() {
     const [linkTaskFor, setLinkTaskFor] = useState<Worktree>();
     /** True while the clone dialog of the empty worktree area shows. */
     const [cloneOpen, setCloneOpen] = useState(false);
+    const [remoteRepoOpen, setRemoteRepoOpen] = useState(false);
     /** True while the command palette (⇧⌘P) shows. */
     const [paletteOpen, setPaletteOpen] = useState(false);
     /** A request of the command palette for the Automations view: a new automation, or an automation to edit. */
@@ -622,7 +625,8 @@ export function App() {
         linkTask: worktreeActions.linkTask,
         unlinkTask: worktreeActions.unlinkTask,
         stopAgent: tabs.closeSession,
-        saveScript: worktreeActions.saveScript
+        saveScript: worktreeActions.saveScript,
+        addRepoFolder: project.addRepoFolder
     });
     const automationsCount = useAutomationRuns().state.runs.filter(run => run.status === 'pending').length;
 
@@ -643,6 +647,7 @@ export function App() {
     useAutoPullRequestLinks(links, worktreesByRepo, project.summaries, plans);
     // The main process changes the coordinator runs. Each change comes here and patches the cache.
     useEffect(() => listenForPlanChanges(), []);
+    useEffect(() => listenForHostChanges(), []);
     planRunner.setContext({
         ready: settingsLoaded && plansLoaded,
         sessions,
@@ -1257,6 +1262,7 @@ export function App() {
                                     onOpenDashboard={() => enterView('dashboard')}
                                     onAddRepo={project.addRepo}
                                     onCloneRepo={() => setCloneOpen(true)}
+                                    onAddRemoteRepo={() => setRemoteRepoOpen(true)}
                                     onRemoveRepo={project.removeRepo}
                                     onSwitchProject={project.switchProject}
                                     onCreateProject={(name: string) => project.changeProjects(api.projects.create(name))}
@@ -1818,6 +1824,13 @@ export function App() {
                                     projectName={activeProject.name}
                                     onClose={() => setCloneOpen(false)}
                                     onClone={repo => project.pullRepo(repo, { projectId: activeProject.id })}
+                                />
+                            )}
+                            {remoteRepoOpen && activeProject && (
+                                <AddRemoteRepoDialog
+                                    projectName={activeProject.name}
+                                    onClose={() => setRemoteRepoOpen(false)}
+                                    onAdd={folder => project.addRepoFolder(activeProject.id, folder)}
                                 />
                             )}
                             {linkTaskFor && (

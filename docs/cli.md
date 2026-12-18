@@ -33,7 +33,7 @@ one command.
 
 | Group | Commands |
 |---|---|
-| App | `status`, `project list` |
+| App | `status`, `project list`, `project repo add <folder>` |
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>`, `worktree task link <task>`, `worktree task unlink` |
 | Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
@@ -91,6 +91,11 @@ shipwarden automation create "When CI fails on an eng-* branch, send the failed 
 # Start a worktree from a task. The task moves to the start status of its task manager.
 # Use --task-status <status> for another status, or --keep-task-status for no change.
 shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
+
+# Add a folder on the SSH host "build-1" (Settings › Hosts) to a project, and create a worktree on the host.
+# The repository key is sw-ssh://build-1/home/me/src/api. Git, files, and chat commands refuse a remote worktree for now.
+shipwarden project repo add /home/me/src/api --host build-1 --project Work
+shipwarden worktree create fix-login --repo sw-ssh://build-1/home/me/src/api
 
 # Review the PR group of a plan with two specialist reviewers. Each reviewer is a separate agent.
 shipwarden group review run "Login plan" --reviewers security --reviewers architecture --wait

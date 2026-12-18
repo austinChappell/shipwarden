@@ -15,7 +15,7 @@ import { stackEntryOf, stackText } from '@shared/pr-stack';
 import { aheadOf, mergeQueueText } from '@shared/merge-queue';
 import { CliError } from '../cli/cli-server';
 import { appliedChange, changeText, clip, pullRequestChanges, pullRequestSummary, threadOf, type McpWorktree } from '../mcp/tools';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { findRepo, refuseRemote, type OpCall, type OpHandler } from './ops-runner';
 
 /** The conclusions of a failed check. */
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'error']);
@@ -35,12 +35,16 @@ export async function placeOf(call: OpCall): Promise<PrPlace> {
     const wanted = call.text('repo');
     if (wanted) {
         const local = findRepo(await call.repos(), wanted);
-        if (local) return { target: local, label: basename(local) };
+        if (local) {
+            refuseRemote(local, 'Pull requests and reviews');
+            return { target: local, label: basename(local) };
+        }
         const match = /^([\w.-]+)\/([\w.-]+)$/.exec(wanted.trim());
         if (match) return { target: { owner: match[1], name: match[2] }, label: wanted.trim() };
         throw new CliError('notFound', `"${wanted}" is not a repository of a ShipWarden project, and it is not "owner/name".`);
     }
     const worktree = await call.target();
+    refuseRemote(worktree.path, 'Pull requests and reviews');
     return { target: worktree.path, label: worktree.name, worktree };
 }
 
