@@ -1,3 +1,4 @@
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Dispatch, SetStateAction } from 'react';
 import type { NoteTarget } from '@shared/code-note';
 import { agentModeLabel, agentStartCommand, claudeModeOnScreen, SHIFT_TAB, type AgentMode } from '@shared/agent-modes';
@@ -468,6 +469,8 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
         if (worktree.copyError) {
             setError(`ShipWarden did not copy the ignored files into the new worktree: ${worktree.copyError}`);
         }
+        // The variables of the setup script are paths of this Mac. A worktree on an SSH host gets no setup script yet.
+        if (isRemoteWorkspacePath(worktree.path)) return;
         const script = appSettings.repos[repoPath]?.worktrees?.setupScript;
         if (!script) return;
         const command = setupCommand(script, { rootPath: repoPath, worktreePath: worktree.path, branch: worktree.branch, repoName: repoFolderName(repoPath) });

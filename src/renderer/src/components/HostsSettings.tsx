@@ -12,6 +12,7 @@ import {
     type PreflightProblem
 } from '@shared/hosts';
 import type { TerminalSession, TerminalSettings } from '@shared/terminal';
+import { hostListKey } from '../hosts/host-queries';
 import { keyRoots } from '../query-client';
 import { errorText, optionalErrorText } from '../util';
 import { confirmDialog } from './ConfirmDialog';
@@ -22,8 +23,8 @@ import { Button, Chip, Combobox, Switch, type ChipTone, type ComboboxGroup } fro
 
 const api = window.shipwarden.hosts;
 
-/** The query keys of the hosts and of the suggestions of `~/.ssh/config`. */
-const listKey = [...keyRoots.hosts, 'list'];
+/** The query keys of the hosts and of the suggestions of `~/.ssh/config`. App writes each change of the hosts into the list. */
+const listKey = hostListKey;
 const suggestionsKey = [...keyRoots.hosts, 'suggestions'];
 
 interface Props {
@@ -238,7 +239,6 @@ export function HostsSettings({ terminal }: Props) {
     const [logins, setLogins] = useState<Record<string, TerminalSession>>({});
 
     const setList = (list: HostStatus[]) => queryClient.setQueryData(listKey, list);
-    useEffect(() => api.onChanged(list => queryClient.setQueryData(listKey, list)), [queryClient]);
 
     const addMutation = useMutation({
         mutationFn: (value: string) => api.add({ alias: value }),

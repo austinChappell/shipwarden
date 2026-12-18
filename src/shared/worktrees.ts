@@ -1,3 +1,5 @@
+import { isWorkspacePathKey } from './workspace-path';
+
 /**
  * One git worktree of a repository. A project folder without git also gives one worktree: the folder itself, with
  * `noGit` set. Such a folder has no branches, no other worktrees and no git changes.
@@ -175,7 +177,7 @@ export interface HiddenWorktree {
 export function normalizeHiddenWorktrees(value: unknown): Record<string, HiddenWorktree> | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const entries = Object.entries(value as Record<string, unknown>)
-        .filter(([path, entry]) => path.startsWith('/') && !!entry && typeof entry === 'object')
+        .filter(([path, entry]) => isWorkspacePathKey(path) && !!entry && typeof entry === 'object')
         .map(([path, entry]): [string, HiddenWorktree] => {
             const until = (entry as Record<string, unknown>).until;
             return [path, typeof until === 'number' && Number.isFinite(until) && until > 0 ? { until } : {}];

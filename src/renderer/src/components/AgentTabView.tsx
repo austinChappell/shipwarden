@@ -4,6 +4,9 @@ import { agentStateStore, withAgentStore } from '../terminal/agent-state-store';
 import { agentViewStore, canShowChat, showsChat, useAgentViewChoices } from '../terminal/agent-view-store';
 import { ChatView } from './ChatView';
 import { TerminalView } from './TerminalView';
+import { Button } from './ui';
+import { RemoteNotAvailable } from '../hosts/RemoteNotAvailable';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 
 interface Props {
     session: TerminalSession;
@@ -27,6 +30,16 @@ export function AgentTabView({ session: base, settings, terminalKey, focused, ch
     const choices = useAgentViewChoices();
     const session = update ? withAgentStore([base], new Map([[base.id, update]]), new Map())[0] : base;
     if (chatByDefault && showsChat(session, choices.get(session.id), chatByDefault, claude)) {
+        // The transcript of an agent on an SSH host is on the host. Phase 5 reads it there.
+        if (isRemoteWorkspacePath(session.worktreePath ?? session.cwd)) {
+            return (
+                <RemoteNotAvailable
+                    feature="the chat"
+                    size="view"
+                    actions={<Button onClick={() => agentViewStore.set(session.id, 'terminal')}>Show the terminal</Button>}
+                />
+            );
+        }
         return <ChatView session={session} focused={focused} />;
     }
     return (

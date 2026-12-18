@@ -164,6 +164,24 @@ export const OPS: readonly OpSpec[] = [
         params: []
     },
     {
+        name: 'project.repo.add',
+        title: 'Add a repository to a project',
+        description:
+            'Adds the repository of a folder to a project. The folder is on this Mac, or on an SSH host of Settings › Hosts. A folder without git goes into the project as it is. The host must be connected.',
+        kind: 'write',
+        params: [
+            {
+                name: 'folder',
+                type: 'string',
+                required: true,
+                positional: true,
+                description: 'The absolute path of the folder. With "host", the path on the host. A sw-ssh://<host id>/<path> URI is also permitted.'
+            },
+            { name: 'host', type: 'string', description: 'The SSH host of the folder: its ID, its name, or its alias. Without it, the folder is on this Mac.' },
+            { ...PROJECT, description: 'The project: its ID or its name. Without it, the project of the current repository, else the only project.' }
+        ]
+    },
+    {
         name: 'worktree.list',
         title: 'List the worktrees',
         description: 'Lists the worktrees of the current repository. "all" lists the worktrees of all projects.',
@@ -175,7 +193,7 @@ export const OPS: readonly OpSpec[] = [
         name: 'worktree.create',
         title: 'Create a worktree',
         description:
-            'Creates a worktree with the setup script of the repository. With a prompt or an agent, an agent starts in it. With a task, the worktree works on the task.',
+            'Creates a worktree with the setup script of the repository. With a prompt or an agent, an agent starts in it. With a task, the worktree works on the task. In a repository on an SSH host, the worktree is on the host, and the setup script, the agent, and the prompt are not available yet.',
         kind: 'write',
         approval: 'cli_worktree_create',
         params: [

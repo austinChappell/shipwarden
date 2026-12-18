@@ -288,6 +288,11 @@ export interface ShipWardenApi {
         setActive(id: string): Promise<ProjectsState>;
         /** Shows a folder dialog and adds the selected repository to the project. Returns the old state if the user cancels. */
         chooseRepo(id: string): Promise<ProjectsState>;
+        /**
+         * Adds the repository of a folder to the project without a dialog. The folder is a local path or a `sw-ssh://` URI
+         * of a folder on an SSH host. The host must be connected.
+         */
+        addRepo(id: string, folder: string): Promise<ProjectsState>;
         /** Removes a repository from the project. The repository and its worktrees stay on disk. */
         removeRepo(id: string, repo: string): Promise<ProjectsState>;
         /** Moves a project to a new position in the project list. */
@@ -1041,6 +1046,7 @@ export const IpcChannels = {
     projectsDelete: 'projects:delete',
     projectsSetActive: 'projects:setActive',
     projectsChooseRepo: 'projects:chooseRepo',
+    projectsAddRepo: 'projects:addRepo',
     projectsRemoveRepo: 'projects:removeRepo',
     projectsMove: 'projects:move',
     projectsMoveRepo: 'projects:moveRepo',

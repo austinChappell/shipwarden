@@ -145,6 +145,8 @@ export type CliPageRequest =
            */
           task?: { connectionId: string; pluginId: string; id: string; status?: string | null };
       }
+    /** Adds the repository of a folder to a project. `folder` is a local path or a `sw-ssh://` URI. */
+    | { action: 'project.repo.add'; projectId: string; folder: string }
     /** Adds a script to a repository, or changes the script with the same ID. */
     | { action: 'script.save'; repoPath: string; script: RepoScript }
     | { action: 'worktree.remove'; repoPath: string; worktreePath: string; deleteBranch: boolean }

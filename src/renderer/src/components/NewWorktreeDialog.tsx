@@ -1,3 +1,4 @@
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, FolderGit2, LoaderCircle, X } from 'lucide-react';
 import { branchFromName, localNameOfRemote, type BranchList } from '@shared/worktrees';
@@ -81,7 +82,9 @@ export function NewWorktreeDialog({ repoName, repoPath, onClose, onCreate, initi
     const [base, setBase] = useState<string | undefined>(initialBase?.ref);
     const [branches, setBranches] = useState<BranchList>();
     const [loadError, setLoadError] = useState<string>();
-    const [startAgent, setStartAgent] = useState(true);
+    // Agents in worktrees on SSH hosts come in a later version. A remote worktree starts without an agent.
+    const remote = isRemoteWorkspacePath(repoPath);
+    const [startAgent, setStartAgent] = useState(!remote);
     const [error, setError] = useState<string>();
     const [busy, setBusy] = useState(false);
     /** The ID of the creation that runs now. The dialog shows its steps. */
@@ -399,7 +402,9 @@ export function NewWorktreeDialog({ repoName, repoPath, onClose, onCreate, initi
                             )}
                         </div>
                     )}
-                    <Checkbox className="new-worktree-agent" checked={startAgent} onChange={setStartAgent} label="Start an agent in the new worktree" />
+                    {!remote && (
+                        <Checkbox className="new-worktree-agent" checked={startAgent} onChange={setStartAgent} label="Start an agent in the new worktree" />
+                    )}
                     {busy && (
                         <ol className="new-worktree-progress" aria-live="polite">
                             {(progress?.steps.length ? progress.steps : [undefined]).map((step, index, steps) => {

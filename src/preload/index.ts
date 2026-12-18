@@ -107,6 +107,7 @@ const api: ShipWardenApi = {
         delete: id => ipcRenderer.invoke(IpcChannels.projectsDelete, id),
         setActive: id => ipcRenderer.invoke(IpcChannels.projectsSetActive, id),
         chooseRepo: id => ipcRenderer.invoke(IpcChannels.projectsChooseRepo, id),
+        addRepo: (id, folder) => ipcRenderer.invoke(IpcChannels.projectsAddRepo, id, folder),
         removeRepo: (id, repo) => ipcRenderer.invoke(IpcChannels.projectsRemoveRepo, id, repo),
         move: (id, toIndex) => ipcRenderer.invoke(IpcChannels.projectsMove, id, toIndex),
         moveRepo: (id, repo, toIndex) => ipcRenderer.invoke(IpcChannels.projectsMoveRepo, id, repo, toIndex),

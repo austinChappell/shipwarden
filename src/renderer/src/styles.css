@@ -4683,6 +4683,32 @@ body.resizing * {
     font-size: 12px;
 }
 
+/* The host badge of a repository on an SSH host. The name of the host can be long, so it shrinks before the name of the repository. */
+.repo-host {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 45%;
+    gap: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.repo-host svg {
+    flex-shrink: 0;
+}
+
+/* The state of the host on a worktree row, when the host is not connected. */
+.host-state {
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.host-state.connecting,
+.host-state.reconnecting {
+    color: var(--pending);
+}
+
 .repo-header .status-dot {
     flex: none;
 }

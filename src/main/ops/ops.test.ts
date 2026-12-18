@@ -14,6 +14,7 @@ import type { PrGroup } from '@shared/pr-groups';
 import type { RepoScript } from '@shared/settings';
 import type { StatsEvent } from '@shared/stats';
 import type { Task, TaskLink, TaskStatus } from '@shared/tasks';
+import type { HostConnectionState } from '@shared/hosts';
 import type { TerminalSession } from '@shared/terminal';
 import type { ApprovalRequest } from '../mcp/approvals';
 import type { McpWorktree } from '../mcp/tools';
@@ -89,7 +90,19 @@ interface SetupOptions {
     groupRuns?: NonNullable<CliPageResult['groupRun']>[];
     /** The answers of the page to the chat requests, in order. The last one repeats. */
     chats?: ItemChatSnapshot[];
+    /** True adds the repository of the SSH host "build-1" to the project, with its worktrees. */
+    remote?: boolean;
+    /** The state of the host "build-1". The default is "connected". */
+    hostState?: HostConnectionState;
+    /** The repositories of the project. The default is /r/app and /r/api, and the remote repository with "remote". */
+    repos?: string[];
 }
+
+const REMOTE_REPO = 'sw-ssh://build-1/home/me/src/api';
+const remoteWorktrees: McpWorktree[] = [
+    { path: REMOTE_REPO, branch: 'main', name: 'main', repo: REMOTE_REPO, isMain: true, agents: [] },
+    { path: 'sw-ssh://build-1/home/me/.shipwarden/worktrees/api/fix', branch: 'fix', name: 'fix', repo: REMOTE_REPO, isMain: false, agents: [] }
+];
 
 function group(change: Partial<PrGroup> = {}): PrGroup {
     return {
@@ -145,8 +158,9 @@ function setup(options: SetupOptions = {}) {
             swarmRepos.push(repos.map(repo => `${repo.owner}/${repo.name}`));
             return options.reviewSwarm ?? DEFAULT_REVIEW_SWARM;
         },
-        worktrees: async () => worktrees,
-        projects: async () => [{ id: 'p1', name: 'Shop', repos: ['/r/app', '/r/api'] }],
+        worktrees: async () => (options.remote ? [...worktrees, ...remoteWorktrees] : worktrees),
+        projects: async () => [{ id: 'p1', name: 'Shop', repos: options.repos ?? ['/r/app', '/r/api', ...(options.remote ? [REMOTE_REPO] : [])] }],
+        hosts: async () => [{ id: 'build-1', name: 'Build 1', alias: 'build-1', state: options.hostState ?? 'connected' }],
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
             approvals.push(request);
@@ -1554,5 +1568,96 @@ describe('group.review.run', () => {
     it('gives the error of a failed review', async () => {
         const { run } = setup({ groupRuns: [{ status: 'idle' }, { status: 'error', error: 'All reviewers failed.' }] });
         await expect(run('group.review.run', { group: 'g1', wait: true })).rejects.toThrow('The review of "Login group" failed: All reviewers failed.');
+    });
+});
+
+describe('remote repositories and worktrees', () => {
+    const remoteWorktree = 'sw-ssh://build-1/home/me/.shipwarden/worktrees/api/fix';
+
+    it('adds a folder on an SSH host to a project through the page', async () => {
+        const { run, approvals, pages } = setup();
+        const result = await run('project.repo.add', { folder: '/home/me/src/web/', host: 'Build 1', project: 'Shop' });
+        expect(approvals).toMatchObject([{ summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop"' }]);
+        expect(pages).toEqual([{ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' }]);
+        expect(result).toMatchObject({ project: 'p1' });
+    });
+
+    it('adds a local folder or a sw-ssh:// URI without "host"', async () => {
+        const { run, pages } = setup();
+        await run('project.repo.add', { folder: '/r/web' });
+        await run('project.repo.add', { folder: 'sw-ssh://build-1/srv/web' });
+        expect(pages.map(page => (page as { folder: string }).folder)).toEqual(['/r/web', 'sw-ssh://build-1/srv/web']);
+    });
+
+    it('checks the folder, the host, and the project of project.repo.add before the approval', async () => {
+        const { run, approvals, pages } = setup({ remote: true });
+        await expect(run('project.repo.add', { folder: 'src/web' })).rejects.toThrow('is not an absolute path');
+        await expect(run('project.repo.add', { folder: '/srv/web', host: 'nope' })).rejects.toThrow('The hosts are: build-1 (Build 1)');
+        await expect(run('project.repo.add', { folder: 'sw-ssh://build-1/srv', host: 'build-1' })).rejects.toThrow('Do not give both');
+        await expect(run('project.repo.add', { folder: 'sw-ssh://local/srv' })).rejects.toThrow('is not a valid URI');
+        await expect(run('project.repo.add', { folder: '/home/me/src/api', host: 'build-1' })).rejects.toThrow('has the repository');
+        await expect(run('project.repo.add', { folder: '/r/web', project: 'Other' })).rejects.toThrow('No project has the ID or the name "Other"');
+        expect(approvals).toEqual([]);
+        expect(pages).toEqual([]);
+    });
+
+    it('refuses a host that is not connected before the approval', async () => {
+        const { run, approvals } = setup({ remote: true, hostState: 'reconnecting' });
+        await expect(run('project.repo.add', { folder: '/srv/web', host: 'build-1' })).rejects.toThrow('The host "Build 1" is reconnecting');
+        await expect(run('worktree.create', { branch: 'new', repo: REMOTE_REPO })).rejects.toThrow('The host "Build 1" is reconnecting');
+        await expect(run('worktree.remove', { worktree: remoteWorktree })).rejects.toThrow('The host "Build 1" is reconnecting');
+        expect(approvals).toEqual([]);
+    });
+
+    it('lists the worktrees of a remote repository', async () => {
+        const { run } = setup({ remote: true });
+        const result = await run('worktree.list', {}, remoteWorktree);
+        expect((result.worktrees as McpWorktree[]).map(item => item.path)).toEqual([REMOTE_REPO, remoteWorktree]);
+        expect(result.message).toContain(remoteWorktree);
+    });
+
+    it('creates and removes a remote worktree through the page', async () => {
+        const { run, approvals, pages } = setup({ remote: true });
+        await run('worktree.create', { branch: 'new', repo: REMOTE_REPO });
+        await run('worktree.remove', { worktree: 'fix' }, remoteWorktree);
+        expect(approvals.map(item => item.summary)).toEqual(['Create the worktree "new" in api', 'Remove the worktree "fix"']);
+        expect(pages).toEqual([
+            { action: 'worktree.create', repoPath: REMOTE_REPO, branch: 'new', baseRef: undefined, agentId: undefined, prompt: undefined },
+            { action: 'worktree.remove', repoPath: REMOTE_REPO, worktreePath: remoteWorktree, deleteBranch: false }
+        ]);
+    });
+
+    it('refuses an agent in a new remote worktree before the approval', async () => {
+        const { run, approvals } = setup({ remote: true });
+        await expect(run('worktree.create', { branch: 'new', repo: REMOTE_REPO, prompt: 'Fix it' })).rejects.toThrow(
+            'Agents in remote worktrees are not available yet'
+        );
+        expect(approvals).toEqual([]);
+    });
+
+    it('refuses git operations on a remote repository or worktree before the approval', async () => {
+        const { run, approvals, prCalls } = setup({ remote: true });
+        await expect(run('pr.get', {}, remoteWorktree)).rejects.toThrow('Pull requests and reviews: Not available for remote worktrees yet');
+        await expect(run('pr.list', { repo: REMOTE_REPO })).rejects.toThrow('"/home/me/src/api" is on the SSH host "build-1"');
+        await expect(run('pr.merge', { number: 7 }, remoteWorktree)).rejects.toThrow('Not available for remote worktrees yet');
+        await expect(run('review.run', { number: 7 }, remoteWorktree)).rejects.toThrow('Not available for remote worktrees yet');
+        await expect(run('task.pr.link', { task: 't1' }, remoteWorktree)).rejects.toThrow(
+            'The pull request of a branch: Not available for remote worktrees yet'
+        );
+        expect(approvals).toEqual([]);
+        expect(prCalls).toEqual([]);
+    });
+
+    it('refuses the chat of a plan whose repositories are all remote before the approval', async () => {
+        const { run, approvals, pages } = setup({ repos: [REMOTE_REPO] });
+        await expect(run('chat.send', { plan: 'plan1', message: 'Hi' })).rejects.toThrow('The chat: Not available for remote worktrees yet');
+        expect(approvals).toEqual([]);
+        expect(pages.filter(page => page.action === 'chat.send')).toEqual([]);
+    });
+
+    it('sends the chat of a plan with local and remote repositories', async () => {
+        const { run, pages } = setup({ remote: true });
+        await run('chat.send', { plan: 'plan1', message: 'Hi' });
+        expect(pages.filter(page => page.action === 'chat.send')).toHaveLength(1);
     });
 });

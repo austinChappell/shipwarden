@@ -77,3 +77,39 @@ export function workspacePath({ host, path }: WorkspacePath): string {
     }
     return `${SSH_PATH_SCHEME}${host}${path}`;
 }
+
+/**
+ * Returns true when the text is a valid key for a repository or a worktree: an absolute local path, or a valid
+ * `sw-ssh://` URI. The stores use it to keep their valid entries.
+ */
+export function isWorkspacePathKey(value: string): boolean {
+    if (!isRemoteWorkspacePath(value)) return value.startsWith('/');
+    try {
+        return parseWorkspacePath(value).path.startsWith('/');
+    } catch {
+        return false;
+    }
+}
+
+/** Returns the host ID of a path on an SSH host. Returns undefined for a local path or a URI that is not valid. */
+export function remoteHostOf(pathOrUri: string): string | undefined {
+    if (!isRemoteWorkspacePath(pathOrUri)) return undefined;
+    try {
+        return parseWorkspacePath(pathOrUri).host;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Returns the path on the host for a `sw-ssh://` URI, for the page to show. A local path does not change. */
+export function pathOnHost(pathOrUri: string): string {
+    if (!isRemoteWorkspacePath(pathOrUri)) return pathOrUri;
+    try {
+        return parseWorkspacePath(pathOrUri).path;
+    } catch {
+        return pathOrUri;
+    }
+}
+
+/** The text of the views that remote worktrees do not have in phase 1 (`docs/ssh-hosts-design.md`, section 11). */
+export const REMOTE_NOT_AVAILABLE = 'Not available for remote worktrees yet';

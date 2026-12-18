@@ -30,7 +30,8 @@ import {
     Settings,
     SquareTerminal,
     Zap,
-    ClipboardList
+    ClipboardList,
+    Server
 } from 'lucide-react';
 import { AGENT_STATE_LABELS, worktreeAgentState, type AgentState } from '@shared/agents';
 import type { BranchSummary } from '@shared/github';
@@ -44,7 +45,10 @@ import { isHiddenAt, nextSnoozeEnd, snoozeText, sortWorktrees, type HiddenWorktr
 import { errorText } from '../util';
 import { pluralize } from '@shared/format';
 import { Logo } from './Logo';
-import { Button, Chip, Count, IconButton, Input, SearchInput } from './ui';
+import { Button, Chip, Count, IconButton, Input, SearchInput, type ChipTone } from './ui';
+import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
+import { pathOnHost } from '@shared/workspace-path';
+import { useHostStatuses, useRemoteHostOf } from '../hosts/host-queries';
 import { confirmDialog } from './ConfirmDialog';
 import { NewWorktreeDialog, type NewWorktreeRequest } from './NewWorktreeDialog';
 import { moveMenuFocus, useMenuClose } from './use-menu';
@@ -60,6 +64,14 @@ import { useKeyText } from '../keyboard/keymap';
 
 /** The selector of the sidebar items. The Up and Down arrow keys move the focus between them. */
 const SIDEBAR_ITEM = '[data-sidebar-item]';
+
+/** The chip tones of the host states, as in Settings › Hosts. */
+const HOST_STATE_TONES: Record<HostConnectionState, ChipTone> = {
+    connecting: 'pending',
+    connected: 'neutral',
+    reconnecting: 'pending',
+    offline: 'neutral'
+};
 
 /** Opens the context menu of an element from the keyboard. The menu opens under the element. */
 function openMenuAt(element: HTMLElement): void {
@@ -170,6 +182,8 @@ interface Props {
     onAddRepo(): void;
     /** Opens the dialog that clones a GitHub repository into the active project. */
     onCloneRepo(): void;
+    /** Opens the dialog that adds a folder on an SSH host to the active project. */
+    onAddRemoteRepo(): void;
     onRemoveRepo(repo: string): void;
     onSwitchProject(id: string): void;
     onCreateProject(name: string): Promise<void>;
@@ -453,6 +467,7 @@ function RepoGroup({
     reviews
 }: RepoGroupProps) {
     const { sessions, selectedPath } = parent;
+    const remoteHostOf = useRemoteHostOf();
     const summaries = parent.summaries[repo] ?? {};
     const [creating, setCreating] = useState(false);
     const [showHidden, setShowHidden] = useState(false);
@@ -479,6 +494,9 @@ function RepoGroup({
     const color = parent.repoColor(repo);
     /** True for a folder without git. It has no worktrees, branches or commit graph. */
     const noGit = shown.some(worktree => worktree.noGit);
+    /** The SSH host of a remote repository. The commit graph and the branches need git on the host, which comes later. */
+    const host = remoteHostOf(repo);
+    const hostTitle = host ? `${pathOnHost(repo)} on ${host.title}` : undefined;
     const runningInRepo = collapsed && sessions.some(session => runsAgent(session) && shown.some(worktree => worktree.path === session.worktreePath));
     const repoPorts = collapsed ? [...new Set(shown.flatMap(worktree => (ports[worktree.path] ?? []).map(item => item.port)))].sort((a, b) => a - b) : [];
 
@@ -505,7 +523,7 @@ function RepoGroup({
             <li
                 key={worktree.path}
                 className={`worktree-row${isHidden ? ' hidden-worktree' : ''}${worktree.path === selectedPath && !parent.tasksActive && !parent.settingsActive && !parent.agentsActive && !parent.reviewActive && !parent.dashboardActive && !parent.notesActive && !parent.automationsActive && !parent.plansActive && !parent.queueActive && !parent.statsActive && !parent.terminalActive && !parent.pipelinesActive ? ' selected' : ''}`}
-                title={worktree.path}
+                title={host ? `${pathOnHost(worktree.path)} on ${host.title}` : worktree.path}
                 tabIndex={0}
                 role="button"
                 data-sidebar-item
@@ -533,6 +551,9 @@ function RepoGroup({
                         {name}
                     </div>
                     <div className="worktree-detail">
+                        {host && host.state !== 'connected' && (
+                            <span className={`host-state ${host.state}`}>{HOST_CONNECTION_STATE_LABELS[host.state]} · </span>
+                        )}
                         {showAgentState && <span className={`agent-state ${agentState}`}>{AGENT_STATE_LABELS[agentState]}</span>}
                         {/* The row has space for one state. The state of the agent wins, and the mark at the pull request stays. */}
                         {review && !showAgentState && (
@@ -589,7 +610,7 @@ function RepoGroup({
             <div
                 className={`repo-header${holdsSelection ? ' holds-selection' : ''}${dropClass}`}
                 {...dragProps}
-                title={[repo, holdsSelection && 'The selected worktree is in this repository.', reorderHint].filter(Boolean).join('\n')}
+                title={[hostTitle ?? repo, holdsSelection && 'The selected worktree is in this repository.', reorderHint].filter(Boolean).join('\n')}
                 tabIndex={0}
                 role="button"
                 data-sidebar-item
@@ -609,6 +630,12 @@ function RepoGroup({
                 {collapsed ? <ChevronRight size={13} strokeWidth={2} /> : <ChevronDown size={13} strokeWidth={2} />}
                 {color && <RepoIcon color={color} size={13} />}
                 <span className="repo-header-name">{parent.repoLabel(repo)}</span>
+                {host && (
+                    <Chip tone={HOST_STATE_TONES[host.state]} className="repo-host" title={hostTitle}>
+                        <Server size={11} strokeWidth={2} aria-hidden="true" />
+                        {host.state === 'connected' ? host.name : `${host.name} · ${HOST_CONNECTION_STATE_LABELS[host.state]}`}
+                    </Chip>
+                )}
                 {collapsed && (repoState || runningInRepo) && (
                     <span
                         className={`status-dot ${repoState ?? 'running'}`}
@@ -653,28 +680,32 @@ function RepoGroup({
                                 setCreating(true);
                             }}
                         />
-                        <IconButton
-                            size="sm"
-                            className="repo-action"
-                            active={parent.graphRepo === repo}
-                            icon={<GitGraph size={14} strokeWidth={1.6} />}
-                            label="Commit graph"
-                            onClick={event => {
-                                event.stopPropagation();
-                                parent.onOpenGraph(repo);
-                            }}
-                        />
-                        <IconButton
-                            size="sm"
-                            className="repo-action"
-                            active={parent.branchesRepo === repo}
-                            icon={<GitBranch size={14} strokeWidth={1.6} />}
-                            label="Branches"
-                            onClick={event => {
-                                event.stopPropagation();
-                                parent.onOpenBranches(repo);
-                            }}
-                        />
+                        {!host && (
+                            <>
+                                <IconButton
+                                    size="sm"
+                                    className="repo-action"
+                                    active={parent.graphRepo === repo}
+                                    icon={<GitGraph size={14} strokeWidth={1.6} />}
+                                    label="Commit graph"
+                                    onClick={event => {
+                                        event.stopPropagation();
+                                        parent.onOpenGraph(repo);
+                                    }}
+                                />
+                                <IconButton
+                                    size="sm"
+                                    className="repo-action"
+                                    active={parent.branchesRepo === repo}
+                                    icon={<GitBranch size={14} strokeWidth={1.6} />}
+                                    label="Branches"
+                                    onClick={event => {
+                                        event.stopPropagation();
+                                        parent.onOpenBranches(repo);
+                                    }}
+                                />
+                            </>
+                        )}
                     </>
                 )}
                 <IconButton
@@ -745,6 +776,8 @@ export function Sidebar(outerProps: Props) {
     // The newest agent states come from their own store, so an agent report renders the sidebar again and not the full app.
     const sessions = useAgentSessions(outerProps.sessions);
     const props: Props = { ...outerProps, sessions };
+    // The button for a folder on an SSH host shows only when Settings › Hosts has a host.
+    const hasHosts = useHostStatuses().length > 0;
     const [collapsed, setCollapsed] = useState(readCollapsed);
     const [query, setQuery] = useState('');
     const keyText = useKeyText();
@@ -892,6 +925,14 @@ export function Sidebar(outerProps: Props) {
                     label="Add a repository or a folder to this project"
                     onClick={props.onAddRepo}
                 />
+                {hasHosts && (
+                    <IconButton
+                        size="sm"
+                        icon={<Server size={14} strokeWidth={1.6} />}
+                        label="Add a folder on an SSH host to this project"
+                        onClick={props.onAddRemoteRepo}
+                    />
+                )}
             </div>
 
             {props.repos.length > 0 && (

@@ -57,6 +57,7 @@ import { createCheckpoint, pruneCheckpoints } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
+import { uriWorktrees } from './hosts/uri-worktrees';
 import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
 import { TerminalRouter } from './hosts/terminal-router';
 import { SshHosts } from './hosts/ssh-hosts';
@@ -137,7 +138,11 @@ export type Services = ReturnType<typeof createServices>;
 export function createServices({ window, mainFolder, onBrowserInput, separateDataFolder = false }: ServiceOptions) {
     const userData = app.getPath('userData');
     const localWorktrees = new GitWorktreeService();
-    const projects = new ProjectStore(join(userData, 'projects.json'), join(userData, 'state.json'));
+    // The worktree methods of the hosts come later in this function. The store calls them only after the start.
+    const projects = new ProjectStore(join(userData, 'projects.json'), join(userData, 'state.json'), async uri => {
+        const list = await hostWorktrees.list(uri);
+        return list.find(item => item.isMain)?.path ?? list[0]?.path ?? uri;
+    });
     const files = new FileService(file => shell.trashItem(file));
 
     const fileWatcher = new FileWatcher(event => window.send(IpcChannels.filesChanged, event));
@@ -385,11 +390,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     // Electron gives powerMonitor only after the ready event.
     void app.whenReady().then(() => powerMonitor.on('resume', () => sshHosts.retryAll()));
     const hosts = new WorkspaceHostRegistry(localHost, () => sshHosts.list(), terminalRouter);
+    /** The worktree methods of all hosts. A worktree of an SSH host has a `sw-ssh://` path. */
+    const hostWorktrees = uriWorktrees(hosts);
     /** The worktrees of a repository, from the host of the repository. */
-    const listWorktrees = (repo: string) => {
-        const { host, path } = hosts.resolve(repo);
-        return host.worktrees.list(path);
-    };
+    const listWorktrees = (repo: string) => hostWorktrees.list(repo);
     /** The sessions of all hosts. */
     const hostSessions = async () => (await Promise.all(hosts.all().map(host => host.terminals.list()))).flat();
     /** True when the app has a connection to the terminal process of a host. */
@@ -948,6 +952,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             },
             worktrees: async () => worktreesFromSnapshot(await remoteSnapshot.build(), '', true),
             projects: async () => (await projects.get()).projects,
+            hosts: async () =>
+                (await hostSettings.list()).map(status => ({
+                    id: status.config.id,
+                    name: status.config.displayName,
+                    alias: status.config.alias,
+                    state: status.connection
+                })),
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),
             sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
@@ -1025,6 +1036,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         automationDrafter,
         window,
         hosts,
+        hostWorktrees,
         hostStore,
         hostSettings,
         sshHosts,
