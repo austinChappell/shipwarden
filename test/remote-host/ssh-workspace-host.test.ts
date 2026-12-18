@@ -156,4 +156,32 @@ describe('SshWorkspaceHost on the plain test host', () => {
         expect((await host.terminals.replay(echo.id)).data).toContain('hello-from-docker');
         await host.terminals.kill(agent.id);
     }, 180_000);
+
+    it('starts a session as the app does, and replays the output of the drop after the reconnect', async () => {
+        if (host.state !== 'connected') await host.start();
+        // The app sends sw-ssh:// paths and no environment of the Mac. The runtime adds the environment of the host.
+        const uri = 'sw-ssh://docker/home/tester';
+        const command =
+            'echo "home=$HOME hooks=$SHIPWARDEN_HOOK_SETTINGS socket=${SHIPWARDEN_HOOK_SOCKET:+yes}"; ' +
+            'i=0; while true; do i=$((i+1)); echo "tick $i"; sleep 0.2; done';
+        const session = await host.terminals.create({ cwd: uri, worktreePath: uri, title: 'agent', cols: 80, rows: 24, isAgent: true, command }, {});
+        expect(session).toMatchObject({ cwd: uri, worktreePath: uri });
+        await until(() => (data[session.id] ?? '').includes('tick 3'));
+        expect(data[session.id]).toContain('home=/home/tester hooks=/home/tester/.shipwarden/host/agents/claude-hooks.json socket=yes');
+        expect((await host.terminals.list()).find(item => item.id === session.id)).toMatchObject({ cwd: uri, worktreePath: uri });
+
+        const ticks = () => [...(data[session.id] ?? '').matchAll(/tick (\d+)/g)].map(match => Number(match[1]));
+        const shown = Math.max(...ticks());
+        const count = channels.length;
+        channels.at(-1)?.close();
+        await until(() => host.state !== 'connected');
+        await until(() => host.state === 'connected' && channels.length === count + 1, 60_000);
+        await until(() => replays.some(([id]) => id === session.id), 60_000);
+        // The agent continued while the link was down. The replay has the ticks that the app did not get.
+        const replay = replays.find(([id]) => id === session.id)?.[1];
+        const replayed = [...(replay?.data ?? '').matchAll(/tick (\d+)/g)].map(match => Number(match[1]));
+        expect(Math.max(...replayed)).toBeGreaterThan(shown + 5);
+        expect(exits.filter(([id]) => id === session.id)).toEqual([]);
+        await host.terminals.kill(session.id);
+    }, 180_000);
 });

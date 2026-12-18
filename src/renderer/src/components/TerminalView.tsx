@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { History, MessagesSquare } from 'lucide-react';
+import { CloudOff, History, MessagesSquare } from 'lucide-react';
 import type { TerminalSession, TerminalSettings } from '@shared/terminal';
 import type { Position } from '../terminal/line-select';
 import { matchAtOrBefore } from '../terminal/terminal-find';
@@ -11,6 +11,7 @@ import { isFindKey } from './log-find';
 import { Button } from './ui';
 import { PromptPicker } from '../prompts/PromptPicker';
 import { DictationBar, DictationButton } from '../dictation/Dictation';
+import { useRemoteHostOf, type RemoteHostInfo } from '../hosts/host-queries';
 
 interface Props {
     session: TerminalSession;
@@ -52,6 +53,22 @@ function OutdatedHostNotice() {
             <Button size="sm" onClick={() => void stopOutdatedHosts().catch(reason => setError(errorText(reason)))}>
                 Stop old sessions…
             </Button>
+        </div>
+    );
+}
+
+/**
+ * The bar above a terminal on an SSH host that is not connected. The terminal keeps its last screen and takes no
+ * input. After the reconnect, it shows the output that it did not get.
+ */
+function HostOfflineNotice({ host }: { host: RemoteHostInfo }) {
+    const state = host.state === 'offline' ? 'is offline' : host.state === 'connecting' ? 'is connecting' : 'is reconnecting';
+    return (
+        <div className="host-notice" role="status">
+            <CloudOff size={14} strokeWidth={1.8} className="host-notice-icon" />
+            <span className="host-notice-text" title={host.title}>
+                {`The host "${host.name}" ${state}. This tab shows its last screen and does not take input. The session continues to run on the host.`}
+            </span>
         </div>
     );
 }
@@ -172,12 +189,22 @@ export function TerminalView({ session, settings, focused = true, onShowChat }: 
         }
     }, [focused, session.id]);
 
+    // A tab of an SSH host that is not connected keeps its last screen and takes no input.
+    const remoteHost = useRemoteHostOf()(session.worktreePath ?? session.cwd);
+    const offline = !!remoteHost && remoteHost.state !== 'connected' && !session.exited;
+    useEffect(() => {
+        terminalPool.setInput(session.id, !offline);
+        return () => terminalPool.setInput(session.id, true);
+    }, [offline, session.id]);
+
     const outdated = !!session.hostOutdated && !session.exited;
+    const notice = outdated || offline;
     return (
         <>
             {outdated && <OutdatedHostNotice />}
+            {!outdated && offline && remoteHost && <HostOfflineNotice host={remoteHost} />}
             <div
-                className={`terminal${outdated ? ' below-notice' : ''}`}
+                className={`terminal${notice ? ' below-notice' : ''}`}
                 ref={containerRef}
                 style={{ background: settings.colors.background }}
                 data-own-find=""
@@ -187,7 +214,7 @@ export function TerminalView({ session, settings, focused = true, onShowChat }: 
             {find.open && (
                 // ghostty-web removes the selection of the terminal on a click outside the terminal. Stop the clicks of the bar.
                 <div
-                    className={`floating-find${outdated ? ' below-notice' : ''}`}
+                    className={`floating-find${notice ? ' below-notice' : ''}`}
                     data-own-find=""
                     onClick={event => event.stopPropagation()}
                     onKeyDownCapture={onKeyDownCapture}

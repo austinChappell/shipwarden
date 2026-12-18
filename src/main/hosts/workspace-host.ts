@@ -39,6 +39,8 @@ export interface WorkspaceHost {
     /** `local` for this Mac. Else the ID of an entry in `hosts.json`. */
     readonly id: typeof LOCAL_HOST | (string & {});
     readonly state: HostConnectionState;
+    /** The home folder of the user on an SSH host, when the host was connected one time. The local host has none. */
+    readonly home?: string;
     readonly terminals: HostTerminals;
     readonly worktrees: HostWorktrees;
 }

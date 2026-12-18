@@ -10,6 +10,8 @@ import { onlyStrings, terminalCommand } from './args';
 import { ScreenMirror } from '../remote/screen-mirror';
 import { chatTranscriptRoots, readTranscript } from '../agents/transcript-reader';
 import { TranscriptWatcher } from '../agents/transcript-watcher';
+import { remoteSessionCommand } from '../hosts/remote-sessions';
+import { LOCAL_HOST } from '@shared/workspace-path';
 
 type TerminalIpcDependencies = Pick<
     Services,
@@ -28,6 +30,7 @@ type TerminalIpcDependencies = Pick<
     | 'transcriptIndex'
     | 'mcp'
     | 'opencodeVersions'
+    | 'hostAgents'
 >;
 
 /** Registers the IPC handlers of the terminal sessions and the processes of the worktrees. */
@@ -38,6 +41,17 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
     ipcMain.handle(IpcChannels.terminalsSettings, () => loadGhosttySettings());
     ipcMain.handle(IpcChannels.terminalsList, deps.terminalSessions);
     ipcMain.handle(IpcChannels.terminalsCreate, async (_event, options: CreateTerminalOptions) => {
+        const { host, path } = hosts.resolve(options.cwd);
+        if (host.id !== LOCAL_HOST) {
+            // A session on an SSH host gets the hook files of the host. The runtime adds the environment of the host, so
+            // the environment of this Mac does not go to the host. The MCP server comes in phase 5.
+            const facts = await deps.hostAgents(host.id);
+            const { command, reportsAgentState } = remoteSessionCommand(options, { name: facts?.name ?? host.id, home: host.home, agents: facts?.agents });
+            const session = await host.terminals.create({ ...options, command, reportsAgentState }, {});
+            terminalSizes.set(session.id, { cols: options.cols, rows: options.rows });
+            remote.agentsChanged();
+            return session;
+        }
         // An agent tab gets the MCP server, with a token for its worktree. A failure only leaves out the server.
         const issued = options.isAgent
             ? await deps.mcp.issue(options.command, options.worktreePath).catch(error => {
@@ -54,7 +68,6 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
             ...shellIntegrationEnv(process.env, deps.shellIntegration),
             ...(issued ? { [MCP_TOKEN_ENV]: issued.token } : {})
         };
-        const { host, path } = hosts.resolve(options.cwd);
         const session = await host.terminals.create({ ...options, cwd: path, command, reportsAgentState }, env);
         if (issued) void deps.mcp.bindSession(issued.id, session.id).catch(() => undefined);
         void shellAgents.poll();
