@@ -1,0 +1,474 @@
+import { execFileSync } from 'child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, posix } from 'path';
+import { PassThrough } from 'stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { HostConnectionState } from '@shared/hosts';
+import type { AgentUpdate } from '@shared/agents';
+import type { TerminalReplay } from '@shared/terminal';
+import { runBridge } from '../host-runtime/bridge';
+import { startRuntimeDaemon } from '../host-runtime/daemon';
+import { runtimePaths, runtimeSocketPath, WORKTREE_METHODS } from '../host-runtime/protocol';
+import type { PtyHostServer } from '../pty-host/pty-host-server';
+import type { TerminalEvents } from '../terminal/terminal-manager';
+import { GitWorktreeService } from '../worktrees/git-worktree-service';
+import { LocalWorkspaceHost } from './local-workspace-host';
+import { watchNetwork, networkSignature } from './network-watch';
+import { sshControlPath, type SshTarget } from './ssh-args';
+import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
+import { SshHosts } from './ssh-hosts';
+import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostTiming } from './ssh-workspace-host';
+import { TerminalRouter } from './terminal-router';
+import type { HostTerminals, HostWorktrees } from './workspace-host';
+import { WorkspaceHostRegistry } from './workspace-hosts';
+
+const TOKEN = 'b'.repeat(48);
+const BUILD = '0123456789abcdef';
+const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
+
+function until(test: () => boolean, timeout = 8000): Promise<void> {
+    const deadline = Date.now() + timeout;
+    return new Promise((resolve, reject) => {
+        const check = () => {
+            if (test()) resolve();
+            else if (Date.now() > deadline) reject(new Error('The condition did not become true in time.'));
+            else setTimeout(check, 20);
+        };
+        check();
+    });
+}
+
+function git(cwd: string, ...args: string[]): string {
+    return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+}
+
+describe('the retry schedule', () => {
+    it('waits 1, 2, 4, 8, and 16 seconds, and then each 30 seconds', () => {
+        expect([0, 1, 2, 3, 4, 5, 6, 20].map(failures => retryDelay(failures))).toEqual([1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+    });
+});
+
+describe('the worktree proxy', () => {
+    it('sends worktrees/<method> with the arguments by position, and sends null for undefined and for callbacks', async () => {
+        const calls: [string, unknown[]][] = [];
+        const proxy = worktreeProxy(async (method, params) => {
+            calls.push([method, params]);
+            return 'ok';
+        });
+        expect(Object.keys(proxy).sort()).toEqual([...WORKTREE_METHODS].sort());
+        await proxy.create({ repoPath: '/r', branch: 'b' }, undefined, () => undefined);
+        await proxy.withDates([]);
+        expect(calls).toEqual([
+            ['worktrees/create', [{ repoPath: '/r', branch: 'b' }, null, null]],
+            ['worktrees/withDates', [[]]]
+        ]);
+    });
+});
+
+describe('the results of the worktree methods', () => {
+    let folder: string;
+    afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+    it('survive JSON.parse(JSON.stringify(...)) for each method', async () => {
+        folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-json-')));
+        const origin = join(folder, 'origin.git');
+        const repo = join(folder, 'repo');
+        execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+        execFileSync('git', ['clone', '-q', origin, repo]);
+        writeFileSync(join(repo, '.gitignore'), '.env\n');
+        writeFileSync(join(repo, '.env'), 'A=1\n');
+        git(repo, 'add', '.gitignore');
+        git(repo, 'commit', '-q', '-m', 'first');
+        git(repo, 'push', '-q', 'origin', 'main');
+        git(repo, 'branch', 'old');
+        git(repo, 'branch', 'old2');
+        git(repo, 'push', '-q', 'origin', 'old2');
+        writeFileSync(join(repo, 'dirty.txt'), 'x');
+
+        const service = new GitWorktreeService();
+        const copy = { enabled: true, mode: 'matching' as const, patterns: ['.env'], exclude: [] };
+        const parent = join(folder, 'trees');
+        const worktree = join(parent, 'feature');
+        // The keys make the list complete: a new method of the service gives a type error here.
+        const calls: { [K in keyof HostWorktrees]: () => Promise<unknown> } = {
+            list: () => service.list(repo),
+            withDates: async () => service.withDates(await service.list(repo)),
+            create: () => service.create({ repoPath: repo, branch: 'feature', baseRef: 'main' }, parent),
+            branches: () => service.branches(repo),
+            branchDetails: () => service.branchDetails(repo),
+            checkoutBranch: () => service.checkoutBranch(worktree, 'old', 'local'),
+            pullBranch: () => service.pullBranch(repo, 'main'),
+            uncommittedChanges: () => service.uncommittedChanges(repo),
+            ignoredMatches: () => service.ignoredMatches(repo, copy),
+            previewCopy: () => service.previewCopy(repo, copy),
+            copyIgnored: () => service.copyIgnored(repo, worktree, copy),
+            remove: () => service.remove(repo, worktree, true),
+            deleteBranch: () => service.deleteBranch(repo, 'feature', true),
+            deleteBranches: () => service.deleteBranches(repo, ['old'], true),
+            deleteRemoteBranch: () => service.deleteRemoteBranch(repo, 'origin/old2')
+        };
+        for (const [name, call] of Object.entries(calls)) {
+            const result = await call();
+            // JSON-RPC sends no value for a method without a result. Its callers do not read it.
+            if (result === undefined) continue;
+            expect(JSON.parse(JSON.stringify(result)), name).toEqual(result);
+        }
+    });
+});
+
+/** A fake `ssh host swr connect`: a bridge to a daemon in this process, with streams in place of `ssh`. */
+class FakeLink {
+    readonly servers: PtyHostServer[] = [];
+    readonly channels: { channel: HostChannel; frozen: { value: boolean } }[] = [];
+    readonly runs: { command: string; input?: string | Buffer }[] = [];
+    home = '';
+    socketPath = '';
+    failOpens = 0;
+
+    setup(): void {
+        this.home = realpathSync(mkdtempSync(join(tmpdir(), 'sw-ssh-home-')));
+        const paths = runtimePaths(this.home);
+        mkdirSync(paths.root, { recursive: true, mode: 0o700 });
+        writeFileSync(paths.token, TOKEN, { mode: 0o600 });
+        this.socketPath = runtimeSocketPath(this.home, process.getuid?.() ?? 0, BUILD);
+    }
+
+    cleanup(): void {
+        this.channels.splice(0).forEach(item => item.channel.close());
+        this.runs.splice(0);
+        this.failOpens = 0;
+        this.servers.splice(0).forEach(server => server.stop());
+        rmSync(this.home, { recursive: true, force: true });
+        rmSync(posix.dirname(this.socketPath), { recursive: true, force: true });
+    }
+
+    transport(): HostTransport {
+        return {
+            open: async () => {
+                if (this.failOpens > 0) {
+                    this.failOpens -= 1;
+                    throw new Error('ssh: connect to host test port 22: Connection refused');
+                }
+                return this.open();
+            },
+            token: async () => TOKEN,
+            // Runs the command with the local shell, as the login shell of the host does.
+            run: async (command, options) => {
+                this.runs.push({ command, ...(options?.input !== undefined ? { input: options.input } : {}) });
+                try {
+                    const stdout = execFileSync('/bin/sh', ['-c', command], { input: options?.input ?? '', encoding: 'utf8' });
+                    return { code: 0, stdout, stderr: '' };
+                } catch (error) {
+                    return { code: (error as { status?: number }).status ?? 1, stdout: '', stderr: String((error as { stderr?: unknown }).stderr ?? '') };
+                }
+            }
+        };
+    }
+
+    /** The last channel. */
+    get channel(): HostChannel {
+        const last = this.channels.at(-1);
+        if (!last) throw new Error('No channel is open.');
+        return last.channel;
+    }
+
+    /** Stops the bytes from the daemon on the last channel, as a link that hangs. */
+    freeze(): void {
+        const last = this.channels.at(-1);
+        if (last) last.frozen.value = true;
+    }
+
+    private open(): HostChannel {
+        const input = new PassThrough();
+        const fromBridge = new PassThrough();
+        const output = new PassThrough();
+        const frozen = { value: false };
+        fromBridge.on('data', chunk => {
+            if (!frozen.value) output.write(chunk);
+        });
+        let close: (reason: string) => void = () => undefined;
+        const closed = new Promise<string>(resolve => {
+            close = resolve;
+        });
+        void runBridge({
+            socketPath: this.socketPath,
+            input,
+            output: fromBridge,
+            timeoutMs: 5000,
+            startDaemon: async () => {
+                const server = await startRuntimeDaemon({
+                    socketPath: this.socketPath,
+                    buildId: BUILD,
+                    home: this.home,
+                    idleMs: 60_000,
+                    onIdle: () => undefined
+                });
+                this.servers.push(server);
+            }
+        }).finally(() => close('The bridge ended.'));
+        const channel: HostChannel = {
+            input,
+            output,
+            closed,
+            close: () => {
+                // As a killed `ssh`: both streams end.
+                input.end();
+                output.end();
+                close('ssh was killed.');
+            }
+        };
+        this.channels.push({ channel, frozen });
+        return channel;
+    }
+}
+
+interface Recorded {
+    data: Record<string, string>;
+    exits: [string, number][];
+    states: [string, AgentUpdate][];
+    replays: [string, TerminalReplay][];
+    hostStates: HostConnectionState[];
+}
+
+function recorder(): { events: TerminalEvents; recorded: Recorded } {
+    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [] };
+    return {
+        recorded,
+        events: {
+            data: (id, data) => {
+                recorded.data[id] = (recorded.data[id] ?? '') + data;
+            },
+            exit: (id, code) => recorded.exits.push([id, code]),
+            agentState: (id, update) => recorded.states.push([id, update])
+        }
+    };
+}
+
+const FAST: Partial<HostTiming> = { retryDelaysMs: [200, 200, 200], steadyRetryMs: 60_000, pingIntervalMs: 60_000, pingTimeoutMs: 200, attachTimeoutMs: 3000 };
+
+function fakeLocal(): LocalWorkspaceHost {
+    const terminals = { list: async () => [], isConnected: () => true } as unknown as HostTerminals;
+    return new LocalWorkspaceHost({ terminals, worktrees: {} as HostWorktrees });
+}
+
+describe('SshWorkspaceHost', () => {
+    const link = new FakeLink();
+    const hosts: SshWorkspaceHost[] = [];
+
+    afterEach(() => {
+        hosts.splice(0).forEach(host => host.dispose());
+        link.cleanup();
+    });
+
+    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter) {
+        link.setup();
+        const { events, recorded } = recorder();
+        const host = new SshWorkspaceHost({
+            id: 'h1',
+            name: 'devbox',
+            transport: link.transport(),
+            events,
+            timing,
+            ...(router ? { router } : {}),
+            replay: (id, replay) => recorded.replays.push([id, replay]),
+            onState: state => recorded.hostStates.push(state)
+        });
+        hosts.push(host);
+        return { host, recorded };
+    }
+
+    it('connects, runs a terminal, and runs the worktree methods on the host', async () => {
+        const router = new TerminalRouter(fakeLocal());
+        const { host, recorded } = makeHost(FAST, router);
+        await host.start();
+        expect(host.state).toBe('connected');
+        expect(recorded.hostStates).toEqual(['connecting', 'connected']);
+        expect(host.hello?.home).toBe(link.home);
+
+        const session = await host.terminals.create({ cwd: link.home, title: 'echo', cols: 80, rows: 24, command: 'echo hello-remote' }, SHELL_ENV);
+        await until(() => (recorded.data[session.id] ?? '').includes('hello-remote'));
+        expect(router.hostOf(session.id)).toBe(host);
+        expect(router.hostOf('other')).not.toBe(host);
+
+        const repo = join(link.home, 'repo');
+        mkdirSync(repo);
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        git(repo, 'commit', '-q', '--allow-empty', '-m', 'first');
+        const worktrees = await host.worktrees.list(repo);
+        expect(worktrees.map(item => realpathSync(item.path))).toEqual([repo]);
+        expect((await host.worktrees.withDates(worktrees)).length).toBe(1);
+    });
+
+    it('reconnects after the ssh process ends, and sends the missed agent state and the replay one time', async () => {
+        const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [800, 200] });
+        await host.start();
+        const hook =
+            'sleep 0.3; curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+            '-d \'{"prompt":"hi"}\' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; echo after-drop; exec sleep 30';
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: hook }, SHELL_ENV);
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        // An offline host gives its last known sessions, and refuses the worktree methods.
+        expect((await host.terminals.list()).map(item => item.id)).toEqual([session.id]);
+        await expect(host.worktrees.list(link.home)).rejects.toThrow('The host "devbox" is reconnecting.');
+
+        await until(() => host.state === 'connected');
+        expect(link.channels.length).toBe(2);
+        expect(recorded.hostStates).toEqual(['connecting', 'connected', 'reconnecting', 'connected']);
+        await until(() => recorded.replays.length > 0);
+        const states = recorded.states.filter(([id]) => id === session.id);
+        expect(states.map(([, update]) => update.state)).toEqual(['working']);
+        expect(recorded.replays.map(([id]) => id)).toEqual([session.id]);
+        expect(recorded.replays[0][1].data).toContain('after-drop');
+        expect(recorded.exits).toEqual([]);
+
+        // The session continues: input goes to the same shell.
+        expect((await host.terminals.list()).find(item => item.id === session.id)?.exited).toBe(false);
+    });
+
+    it('closes the link when a ping gets no answer, and connects again', async () => {
+        const { host, recorded } = makeHost({ ...FAST, pingIntervalMs: 100 });
+        await host.start();
+        link.freeze();
+        await until(() => recorded.hostStates.includes('reconnecting'));
+        await until(() => host.state === 'connected' && link.channels.length === 2);
+        expect(host.lastError).toBeUndefined();
+    });
+
+    it('is offline after the first retries fail, and tries at once on retryNow', async () => {
+        const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [10, 10] });
+        link.failOpens = 3;
+        await host.start();
+        await until(() => host.state === 'offline');
+        expect(recorded.hostStates).toEqual(['connecting', 'offline']);
+        expect(host.lastError).toContain('Connection refused');
+        // The next retry is in 60 seconds. A wake of the Mac does not wait for it.
+        host.retryNow();
+        await until(() => host.state === 'connected');
+    });
+
+    it('sends a file on a second ssh command', async () => {
+        const { host } = makeHost();
+        const file = join(link.home, "a b's", 'file.txt');
+        await host.upload(file, 'data');
+        // No channel opens for the upload.
+        expect(link.channels).toEqual([]);
+        expect(link.runs.map(run => run.input)).toEqual(['data']);
+        expect(readFileSync(file, 'utf8')).toBe('data');
+        expect(readdirSync(posix.dirname(file))).toEqual(['file.txt']);
+        await expect(host.upload('relative', 'x')).rejects.toThrow('is not absolute');
+    });
+});
+
+describe('the ssh transport', () => {
+    let folder: string;
+    afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+    it('uses the same ControlMaster for the channel and for the bulk commands', async () => {
+        folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-fake-ssh-')));
+        const fake = join(folder, 'ssh');
+        writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$@" > "$OUT/args.$$"\ncat > /dev/null\n');
+        chmodSync(fake, 0o755);
+        const target: SshTarget = { alias: 'devbox', agentForwarding: false, controlFolder: folder };
+        const transport = sshTransport(target, {
+            runtimeFolder: async () => '/home/me/.shipwarden/host/runtime/abc',
+            binary: fake,
+            env: { ...process.env, OUT: folder }
+        });
+        const channel = await transport.open();
+        channel.input.end();
+        expect(await channel.closed).toContain('exit code 0');
+        await transport.run('sh -c true', { input: Buffer.from('bulk') });
+        const runs = readdirSync(folder)
+            .filter(name => name.startsWith('args.'))
+            .map(name => readFileSync(join(folder, name), 'utf8').split('\n'));
+        expect(runs.length).toBe(2);
+        const controlPath = `ControlPath=${sshControlPath(folder, 'devbox')}`;
+        for (const args of runs) expect(args).toContain(controlPath);
+        expect(runs.some(args => args.includes('/home/me/.shipwarden/host/runtime/abc/bin/swr connect'))).toBe(true);
+        expect(runs.some(args => args.includes('sh -c true'))).toBe(true);
+    });
+});
+
+describe('TerminalRouter', () => {
+    it('sends an unknown session to the local host, and forgets the sessions of a host', () => {
+        const local = fakeLocal();
+        const remote = { id: 'h1' } as SshWorkspaceHost;
+        const router = new TerminalRouter(local);
+        const registry = new WorkspaceHostRegistry(local, () => [remote], router);
+        router.record('s1', remote);
+        expect(registry.ofSession('s1')).toBe(remote);
+        expect(registry.ofSession('s2')).toBe(local);
+        router.forgetHost('h1');
+        expect(registry.ofSession('s1')).toBe(local);
+    });
+});
+
+describe('SshHosts', () => {
+    it('starts a host for each config, watches the network only with hosts, and retries all hosts on a change', () => {
+        let onChange: () => void = () => undefined;
+        const stop = vi.fn();
+        const watch = vi.fn((callback: () => void) => {
+            onChange = callback;
+            return stop;
+        });
+        const opens: string[] = [];
+        const hosts = new SshHosts({
+            controlFolder: '/tmp/none',
+            events: recorder().events,
+            router: new TerminalRouter(fakeLocal()),
+            install: async () => '/none',
+            watch,
+            timing: { retryDelaysMs: [60_000], steadyRetryMs: 60_000 },
+            transport: (_target, config) => ({
+                open: async () => {
+                    opens.push(config.id);
+                    throw new Error('no ssh in this test');
+                },
+                token: async () => TOKEN,
+                run: async () => ({ code: 0, stdout: '', stderr: '' })
+            })
+        });
+        const config = { id: 'h1', alias: 'devbox', displayName: 'devbox', settings: { agentForwarding: false } };
+        hosts.sync([config]);
+        expect(hosts.list().map(host => host.id)).toEqual(['h1']);
+        expect(watch).toHaveBeenCalledTimes(1);
+        const first = hosts.get('h1');
+        hosts.sync([{ ...config, displayName: 'Dev box' }]);
+        expect(hosts.get('h1')).toBe(first);
+        hosts.sync([{ ...config, settings: { agentForwarding: true } }]);
+        expect(hosts.get('h1')).not.toBe(first);
+        return until(() => opens.length >= 2).then(async () => {
+            await until(() => hosts.get('h1')?.state === 'connecting' && opens.length === 2);
+            onChange();
+            await until(() => opens.length === 3);
+            hosts.sync([]);
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(hosts.list()).toEqual([]);
+            hosts.dispose();
+        });
+    });
+});
+
+describe('the network watch', () => {
+    it('ignores the loopback addresses', () => {
+        expect(
+            networkSignature({
+                lo0: [{ address: '127.0.0.1', internal: true } as never],
+                en0: [{ address: '192.168.1.5', internal: false } as never]
+            })
+        ).toBe('en0 192.168.1.5');
+    });
+
+    it('calls the function when the addresses change', async () => {
+        let value = 'a';
+        const changes = vi.fn();
+        const stop = watchNetwork(changes, 10, () => value);
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(changes).not.toHaveBeenCalled();
+        value = 'b';
+        await until(() => changes.mock.calls.length === 1);
+        stop();
+    });
+});
