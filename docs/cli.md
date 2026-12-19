@@ -99,6 +99,10 @@ shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
 shipwarden project repo add /home/me/src/api --host build-1 --project Work
 shipwarden worktree create fix-login --repo sw-ssh://build-1/home/me/src/api
 
+# Start an agent in the remote worktree and wait for its turn. The agent runs on the host. The agent commands work as
+# for a local worktree, but the host must be connected, and the check of the host must have found the agent.
+shipwarden agent send "Fix the login test" --worktree fix-login --wait
+
 # Review the PR group of a plan with two specialist reviewers. Each reviewer is a separate agent.
 shipwarden group review run "Login plan" --reviewers security --reviewers architecture --wait
 

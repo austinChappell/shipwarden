@@ -68,6 +68,7 @@ import { runPreflight } from './hosts/preflight';
 import { HostSettings } from './hosts/host-settings';
 import { readSshConfigHosts } from './hosts/ssh-config';
 import { runSshControl } from './hosts/ssh-command';
+import { isRemoteSession } from './hosts/remote-sessions';
 import type { HostArchitecture } from '@shared/hosts';
 import type { TerminalEvents } from './terminal/terminal-manager';
 import { ProjectWorktrees } from './worktrees/project-worktrees';
@@ -254,7 +255,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * so it never delays the agent.
      */
     const checkpoints = new CheckpointRecorder({
-        session: async id => (await terminalSessions()).find(session => session.id === id),
+        // The checkpoints of a worktree on an SSH host come with git in phase 2.
+        session: async id => (await terminalSessions()).find(session => session.id === id && !isRemoteSession(session)),
         create: createCheckpoint,
         onSaved: cwd => window.send(IpcChannels.checkpointsChanged, cwd)
     });
@@ -358,6 +360,16 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         onState: (id, state, error) => {
             console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
             hostSettings?.connectionChanged();
+        },
+        // After an app restart or a window reload, the page knows the remote sessions only from this event.
+        onSessions: (_hostId, sessions) => {
+            window.send(IpcChannels.terminalsHostSessions, sessions);
+            remote.agentsChanged();
+        },
+        // After a reconnect, the tab shows the output that it did not get.
+        replay: (_hostId, sessionId, replay) => {
+            window.send(IpcChannels.terminalsReplayed, sessionId, replay);
+            remote.agentsChanged();
         }
     });
     hostSettings = new HostSettings({
@@ -390,6 +402,17 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const hostSessions = async () => (await Promise.all(hosts.all().map(host => host.terminals.list()))).flat();
     /** True when the app has a connection to the terminal process of a host. */
     const terminalsConnected = () => hosts.all().some(host => host.terminals.isConnected());
+    /**
+     * The sessions of this Mac. The PIDs of a session on an SSH host are PIDs of the host, so the process table of this
+     * Mac does not have them.
+     */
+    const localSessions = async () => (await hostSessions()).filter(session => !isRemoteSession(session));
+    /** The name of an SSH host and the agents that its last preflight check found. */
+    const hostAgents = async (hostId: string): Promise<{ name: string; agents?: readonly string[] } | undefined> => {
+        const status = (await hostSettings?.list())?.find(item => item.config.id === hostId);
+        if (!status) return undefined;
+        return { name: status.config.displayName, ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {}) };
+    };
 
     /** Finds new releases on GitHub and installs them. Only the packaged app installs. */
     const updates = new UpdateService({
@@ -405,11 +428,11 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const gitChanges = new GitChangesService(file => shell.trashItem(file));
 
     /** The processes and ports of the worktrees. */
-    const processes = new ProcessService({ sessions: () => hostSessions(), hostPids: () => ptyHost.hostPids() });
+    const processes = new ProcessService({ sessions: () => localSessions(), hostPids: () => ptyHost.hostPids() });
 
     /** Finds the agents that the user starts in a shell tab, for example with `claude` or `codex`. */
     const shellAgents = new ShellAgents({
-        sessions: () => (terminalsConnected() ? hostSessions() : Promise.resolve([])),
+        sessions: () => (terminalsConnected() ? localSessions() : Promise.resolve([])),
         hostPids: () => ptyHost.hostPids(),
         processTable: () => processes.table(),
         onState: (id, update) => {
@@ -698,7 +721,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     async function killTerminal(id: string): Promise<void> {
         const session = (await hostSessions().catch(() => [])).find(item => item.id === id);
-        const pids = session?.pid && !session.exited ? await processes.descendantsOf(session.pid).catch(() => []) : [];
+        const pids = session?.pid && !session.exited && !isRemoteSession(session) ? await processes.descendantsOf(session.pid).catch(() => []) : [];
         await hosts.ofSession(id).terminals.kill(id);
         shellAgents.forget(id);
         remote.agentsChanged();
@@ -708,7 +731,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     /** Closes the shell tabs with no input and no output for 7 days (Settings › Worktrees). */
     const staleShells = new StaleShellCloser({
         enabled: async () => (await settings.get()).worktrees.closeStaleShells,
-        sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
+        // A shell on an SSH host has its processes on the host. This Mac cannot see if they run.
+        sessions: async () => (terminalsConnected() ? (await terminalSessions()).filter(session => !isRemoteSession(session)) : []),
         processTable: () => processes.table(),
         close: killTerminal
     });
@@ -938,8 +962,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                     id: status.config.id,
                     name: status.config.displayName,
                     alias: status.config.alias,
-                    state: status.connection
+                    state: status.connection,
+                    ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {})
                 })),
+            agentFor: async (repo, agentId) => {
+                const current = await settings.get();
+                return agentId ? current.agents.find(agent => agent.id === agentId) : agentForRepo(current, repo);
+            },
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),
             sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
@@ -1017,6 +1046,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         automationDrafter,
         window,
         hosts,
+        hostAgents,
         hostWorktrees,
         hostStore,
         hostSettings,

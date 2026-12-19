@@ -66,6 +66,22 @@ export function useRemoteHostOf(): (path: string) => RemoteHostInfo | undefined 
 }
 
 /**
+ * Returns a function that gives the agents that the last check of the host of a path found. It gives undefined for a
+ * local path, and for a host without a check result. See `agentsOnHost`.
+ */
+export function useHostAgentsOf(): (path: string) => readonly string[] | undefined {
+    const hosts = useHostStatuses();
+    return useMemo(() => {
+        const byId = new Map(hosts.map(status => [status.config.id, status]));
+        return (path: string) => {
+            const id = remoteHostOf(path);
+            const check = id ? byId.get(id)?.check : undefined;
+            return check?.state === 'done' ? check.preflight.facts.agents : undefined;
+        };
+    }, [hosts]);
+}
+
+/**
  * Calls `onConnected` with the repositories of a host each time the host becomes connected. The worktrees of a remote
  * repository cannot load while its host is offline, so they load again then.
  */

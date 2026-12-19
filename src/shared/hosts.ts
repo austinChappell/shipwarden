@@ -1,3 +1,4 @@
+import { agentProgramOf } from './agent-programs';
 import { isHostId } from './workspace-path';
 
 /** The CPU architectures of the Linux hosts that the runtime supports. */
@@ -185,4 +186,24 @@ export function hostCheckLabel(check: HostCheck): string {
     if (check.state === 'checking') return 'Checking';
     if (check.state === 'failed') return 'Cannot connect';
     return check.preflight.ok ? 'Ready' : 'Not supported';
+}
+
+/**
+ * Returns the error text when the agent of a command is not on the host, or undefined when it can start.
+ * A command of an unknown program can start: the check knows only claude, codex, gemini, and opencode.
+ * Without a check result, the agent can start too.
+ */
+export function missingAgentError(command: string | undefined, host: { name: string; agents?: readonly string[] }): string | undefined {
+    const program = command ? agentProgramOf(command) : undefined;
+    if (!program || !host.agents || host.agents.includes(program)) return undefined;
+    const found = host.agents.length ? host.agents.join(', ') : 'none';
+    return `The agent "${program}" is not installed on the host "${host.name}". The agents on the host are: ${found}. Install the agent on the host, or select one of these agents.`;
+}
+
+/**
+ * Returns the agents that can start on a host: the agents with a program that the last preflight check found, and the
+ * agents with a program that the check does not know. Without a check result (`found` is undefined), all agents.
+ */
+export function agentsOnHost<T extends { command: string }>(agents: readonly T[], found: readonly string[] | undefined): T[] {
+    return agents.filter(agent => !missingAgentError(agent.command, { name: '', agents: found }));
 }

@@ -30,6 +30,12 @@ export interface PtyHostServerOptions {
     helloTimeoutMs?: number;
     /** Returns more fields for the `hello` answer. */
     helloExtra?(): Record<string, unknown>;
+    /**
+     * Returns the environment of a new session from the environment that the app sent. Without this option, the
+     * session gets the environment of the app. The runtime on an SSH host adds its own environment: the app does not
+     * know the shell, the PATH, and the home folder of the host.
+     */
+    sessionEnv?(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
     /** More requests, for example `worktrees/list`. Each handler gets the params of the request as arguments. */
     methods?: Readonly<Record<string, (...params: unknown[]) => unknown>>;
 }
@@ -197,7 +203,9 @@ export class PtyHostServer {
         });
         connection.onRequest(
             HostMethods.create,
-            guard(({ options, env }: PtyHostCreateParams) => this.terminals.create(options as CreateTerminalOptions, env))
+            guard(({ options, env }: PtyHostCreateParams) =>
+                this.terminals.create(options as CreateTerminalOptions, this.options.sessionEnv ? this.options.sessionEnv(env ?? {}) : env)
+            )
         );
         connection.onRequest(
             HostMethods.list,
