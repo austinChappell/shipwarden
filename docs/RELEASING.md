@@ -97,7 +97,12 @@ values are in `https://nodejs.org/dist/v<version>/SHASUMS256.txt`.
 
 ### In development
 
-`npm run dev` does not need the packages. To work on remote hosts, build the linux `pty.node` one time:
+`npm run dev` needs the packages only for remote hosts. A development build does not download a package. It installs
+the package of `dist/host-runtime/` on a host, so the host gets the runtime code of the checkout. To make the package of
+one CPU type, run `npm run runtime:package -- arm64` (or `x64`). After a change to the runtime, run the script again and
+check the host again.
+
+The package script builds the linux `pty.node` when the cache does not have it. To build only `pty.node` one time:
 
 ```sh
 npm run runtime:pty              # both CPU types

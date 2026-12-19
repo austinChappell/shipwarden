@@ -211,8 +211,12 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - When the user adds the first host of an architecture, the app downloads the package of its own version from the
   GitHub release. The download uses the CA certificates of Settings › Network (`TrustedCertificates`), because a work
   VPN can inspect TLS. The app checks the SHA-256 and keeps the package in `<app data>/host-runtime/`.
-- A development build (`npm run dev`) builds the bundle locally and uses a node-pty addon from a local cache.
-  `npm run runtime:pty` builds the addon in Docker one time and keeps it in `~/.cache/shipwarden/host-runtime/pty/`.
+- A development build (`npm run dev`, `app.isPackaged` is false) does not download. It uses the package in
+  `dist/host-runtime/` of the checkout, so the host gets the runtime code of the checkout. A release does not change
+  the version in `package.json`, so a download would get an older runtime. Run `npm run runtime:package -- <x64|arm64>`
+  to make the package. The script needs Docker, and it keeps the node-pty addon in a local cache
+  (`~/.cache/shipwarden/host-runtime/`). After a new package, check the host again. The app uses the new file.
+  `HostRuntimeStore` gets the folder as `localFolder`.
 - The host downloads nothing. Many build servers cannot reach GitHub, but SSH from the Mac always works.
 - When the download fails, the error names the package file, the release page, and the folder
   `<app data>/host-runtime/`. The user downloads the file in a browser, puts it into that folder, and then checks the

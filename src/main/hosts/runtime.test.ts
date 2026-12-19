@@ -189,6 +189,37 @@ describe('HostRuntimeStore', () => {
         await expect(runtimes.get('arm64')).rejects.toThrow('ShipWarden cannot connect to GitHub');
     });
 
+    it('uses the local package of a development build, and does not download', async () => {
+        const local = join(folder, 'dist');
+        mkdirSync(local, { recursive: true });
+        const runtimes = new HostRuntimeStore({
+            folder: join(folder, 'host-runtime'),
+            localFolder: local,
+            version: '1.2.3',
+            ready: Promise.resolve(),
+            token: async () => undefined,
+            fetch: (async () => {
+                throw new Error('A development build must not download.');
+            }) as typeof fetch
+        });
+        await expect(runtimes.get('x64')).rejects.toThrow('Run "npm run runtime:package -- x64"');
+
+        const path = join(local, 'shipwarden-runtime-1.2.3-linux-x64.tar.gz');
+        const first = makePackage();
+        writeFileSync(path, first.archive);
+        const used = await runtimes.get('x64');
+        expect(used.path).toBe(path);
+        expect(used.package.manifest.buildId).toBe(first.manifest.buildId);
+        expect(await runtimes.get('x64')).toBe(used);
+        expect(existsSync(runtimes.packagePath('x64'))).toBe(false);
+
+        // A new package of the checkout replaces the kept package.
+        const next = makePackage({ runtime: 'changed' });
+        writeFileSync(path, next.archive);
+        utimesSync(path, new Date(), new Date(Date.now() + 60_000));
+        expect((await runtimes.get('x64')).package.manifest.buildId).toBe(next.manifest.buildId);
+    });
+
     it('installs a package from a file, and refuses another version or CPU type', async () => {
         const runtimes = store((async () => new Response('', { status: 500 })) as typeof fetch);
         const file = join(folder, 'package.tar.gz');
