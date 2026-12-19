@@ -63,7 +63,11 @@ export interface StoredRuntimePackage {
  * download fails, the user can put the package file into the folder. The next check of the host uses it.
  */
 export class HostRuntimeStore {
-    private readonly loading = new Map<RuntimeArch, Promise<StoredRuntimePackage>>();
+    /**
+     * The package of each CPU type, after the checks. A resolved promise stays for the life of the app, because the
+     * package does not change during one app version. A rejected promise goes out, so the next call tries again.
+     */
+    private readonly packages = new Map<RuntimeArch, Promise<StoredRuntimePackage>>();
 
     constructor(private readonly options: HostRuntimeStoreOptions) {}
 
@@ -78,14 +82,20 @@ export class HostRuntimeStore {
     }
 
     /**
-     * Returns the package of a CPU type. It uses the file in the store, or it downloads the package first.
+     * Returns the package of a CPU type. The first call reads the file in the store, or it downloads the package. The
+     * next calls return the same package, and do not read or check the file again. The check is synchronous work on
+     * the main process, and a host can connect again many times.
      * @throws A `RuntimeDownloadError` when the download fails, or an `Error` when the package is not correct.
      */
     get(arch: RuntimeArch): Promise<StoredRuntimePackage> {
-        let loading = this.loading.get(arch);
+        let loading = this.packages.get(arch);
         if (!loading) {
-            loading = this.load(arch).finally(() => this.loading.delete(arch));
-            this.loading.set(arch, loading);
+            const promise = this.load(arch);
+            loading = promise;
+            this.packages.set(arch, promise);
+            promise.catch(() => {
+                if (this.packages.get(arch) === promise) this.packages.delete(arch);
+            });
         }
         return loading;
     }
@@ -125,7 +135,9 @@ export class HostRuntimeStore {
         this.check(pkg, packageArch);
         const path = this.packagePath(packageArch);
         await this.write(path, data);
-        return { path, arch: packageArch, package: pkg };
+        const stored: StoredRuntimePackage = { path, arch: packageArch, package: pkg };
+        this.packages.set(packageArch, Promise.resolve(stored));
+        return stored;
     }
 
     private async load(arch: RuntimeArch): Promise<StoredRuntimePackage> {

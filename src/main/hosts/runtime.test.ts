@@ -149,6 +149,28 @@ describe('HostRuntimeStore', () => {
         expect(github.urls.length).toBe(requests);
     });
 
+    it('keeps the checked package, and does not read the file again', async () => {
+        const { archive, manifest } = makePackage();
+        const runtimes = store(fakeGitHub(archive, manifest.buildId).fetch);
+        const first = await runtimes.get('x64');
+        // A second read of the file would fail now, so the next call must use the kept package.
+        writeFileSync(first.path, 'not a package');
+        expect(await runtimes.get('x64')).toBe(first);
+    });
+
+    it('tries the download again after a failure', async () => {
+        const { archive, manifest } = makePackage();
+        const github = fakeGitHub(archive, manifest.buildId);
+        let fail = true;
+        const runtimes = store((async (url, init) => {
+            if (fail) throw new TypeError('fetch failed');
+            return github.fetch(url, init);
+        }) as typeof fetch);
+        await expect(runtimes.get('x64')).rejects.toThrow('ShipWarden cannot connect to GitHub');
+        fail = false;
+        expect((await runtimes.get('x64')).package.manifest.buildId).toBe(manifest.buildId);
+    });
+
     it('refuses a download with a wrong SHA-256 and tells the user where to put the file', async () => {
         const { archive, manifest } = makePackage();
         const runtimes = store(fakeGitHub(archive, manifest.buildId, 'e'.repeat(64)).fetch);
