@@ -1,0 +1,61 @@
+# Builds and tests the runtime packages for SSH hosts: shipwarden-runtime-<version>-linux-<arch>.tar.gz
+# (docs/ssh-hosts-design.md, section 4). CI and the Release workflow call this workflow.
+#
+# Each CPU type builds on its own GitHub hosted runner, so no emulation is necessary. scripts/host-runtime/package.sh
+# builds pty.node in an AlmaLinux 8 container (glibc 2.28) against the Node of scripts/host-runtime/versions.sh. Then it
+# tests the package in a clean AlmaLinux 8 container. The packages are an artifact of the run.
+name: Host runtime
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version in the package names. Empty means the version in package.json.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package (linux-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # The packages need only the build tools and node-pty. Without the scripts, npm does not download Electron.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build and test the package
+        env:
+          VERSION: ${{ inputs.version }}
+          SHIPWARDEN_RUNTIME_CACHE: ${{ runner.temp }}/host-runtime
+        run: |
+          if [ -n "$VERSION" ]; then
+            sh scripts/host-runtime/package.sh --version "$VERSION" --out dist/host-runtime ${{ matrix.arch }}
+          else
+            sh scripts/host-runtime/package.sh --out dist/host-runtime ${{ matrix.arch }}
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-runtime-linux-${{ matrix.arch }}
+          path: dist/host-runtime/shipwarden-runtime-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
