@@ -23,7 +23,7 @@ const TERMINAL_PATHS: PathArgs<HostTerminals> = {
 };
 
 /** The path arguments of the worktree methods. Branch names, refs, and settings are not paths. */
-const WORKTREE_PATHS: PathArgs<HostWorktrees> = {
+export const WORKTREE_PATHS: PathArgs<HostWorktrees> = {
     list: repoPath => [repoPath],
     withDates: worktrees => worktrees.map(worktree => worktree.path),
     create: (options, parentFolder) => [options.repoPath, parentFolder],
