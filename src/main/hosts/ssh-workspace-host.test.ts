@@ -17,7 +17,7 @@ import { LocalWorkspaceHost } from './local-workspace-host';
 import { watchNetwork, networkSignature } from './network-watch';
 import { sshControlPath, type SshTarget } from './ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
-import { SshHosts } from './ssh-hosts';
+import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
 import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostTiming } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
 import type { HostTerminals, HostWorktrees } from './workspace-host';
@@ -451,15 +451,17 @@ describe('SshHosts', () => {
             return stop;
         });
         const opens: string[] = [];
+        const install = vi.fn(async () => '/none');
         const hosts = new SshHosts({
             controlFolder: '/tmp/none',
             events: recorder().events,
             router: new TerminalRouter(fakeLocal()),
-            install: async () => '/none',
+            install,
             watch,
             timing: { retryDelaysMs: [60_000], steadyRetryMs: 60_000 },
-            transport: (_target, config) => ({
+            transport: (_target, config, runtimeFolder) => ({
                 open: async () => {
+                    await runtimeFolder();
                     opens.push(config.id);
                     throw new Error('no ssh in this test');
                 },
@@ -480,11 +482,92 @@ describe('SshHosts', () => {
             await until(() => hosts.get('h1')?.state === 'connecting' && opens.length === 2);
             onChange();
             await until(() => opens.length === 3);
+            // One install for each host object. The retry of the second host uses the kept folder.
+            expect(install).toHaveBeenCalledTimes(2);
             hosts.sync([]);
             expect(stop).toHaveBeenCalledTimes(1);
             expect(hosts.list()).toEqual([]);
             hosts.dispose();
         });
+    });
+});
+
+describe('the runtime folder of a host', () => {
+    it('installs one time, and again only after a runtime error', async () => {
+        const install = vi.fn(async () => '/home/me/.shipwarden/host/runtime/abc');
+        const runtime = keepRuntimeFolder(install);
+        await runtime.folder();
+        await runtime.folder();
+        expect(install).toHaveBeenCalledTimes(1);
+
+        let close: (reason: string) => void = () => undefined;
+        const channel = { closed: new Promise<string>(resolve => (close = resolve)) } as unknown as HostChannel;
+        let tokenError: Error | undefined;
+        const transport = forgetOnRuntimeError(
+            {
+                open: async () => {
+                    await runtime.folder();
+                    return channel;
+                },
+                token: async () => {
+                    if (tokenError) throw tokenError;
+                    return TOKEN;
+                },
+                run: async () => ({ code: 0, stdout: '', stderr: '' })
+            },
+            runtime.forget
+        );
+
+        // A dropped link does not install again.
+        await transport.open();
+        close('The connection to "devbox" closed (exit code 255).');
+        await Promise.resolve();
+        await transport.open();
+        expect(install).toHaveBeenCalledTimes(1);
+    });
+
+    it('forgets the folder when swr is missing, the token is missing, or an install fails', async () => {
+        const install = vi.fn(async () => '/folder');
+        const runtime = keepRuntimeFolder(install);
+        const missing = (reason: string) => {
+            const channel = { closed: Promise.resolve(reason) } as unknown as HostChannel;
+            return forgetOnRuntimeError(
+                { open: async () => channel, token: async () => TOKEN, run: async () => ({ code: 0, stdout: '', stderr: '' }) },
+                runtime.forget
+            );
+        };
+        await runtime.folder();
+        await missing('The connection to "devbox" closed (exit code 127).').open();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await runtime.folder();
+        expect(install).toHaveBeenCalledTimes(2);
+
+        const tokenless = forgetOnRuntimeError(
+            {
+                open: async () => ({ closed: new Promise<string>(() => undefined) }) as unknown as HostChannel,
+                token: async () => {
+                    throw new Error('ShipWarden cannot read the runtime token on "devbox". Install the runtime again.');
+                },
+                run: async () => ({ code: 0, stdout: '', stderr: '' })
+            },
+            runtime.forget
+        );
+        await expect(tokenless.token()).rejects.toThrow('Install the runtime again.');
+        await runtime.folder();
+        expect(install).toHaveBeenCalledTimes(3);
+
+        install.mockRejectedValueOnce(new Error('no network'));
+        runtime.forget();
+        await expect(runtime.folder()).rejects.toThrow('no network');
+        await expect(runtime.folder()).resolves.toBe('/folder');
+        expect(install).toHaveBeenCalledTimes(5);
+    });
+
+    it('knows the errors that a new install fixes', () => {
+        expect(needsInstall('The token file /root/.shipwarden/host/token does not exist. Install the runtime again.')).toBe(true);
+        expect(needsInstall('The connection to "devbox" closed (exit code 127).')).toBe(true);
+        expect(needsInstall('The connection to "devbox" closed (exit code 1).')).toBe(false);
+        expect(needsInstall('The host did not answer in 10 seconds.')).toBe(false);
     });
 });
 
