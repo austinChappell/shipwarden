@@ -1,0 +1,186 @@
+# Remote hosts (SSH)
+
+A repository can live on a Linux machine that you reach with SSH, for example a large build server. ShipWarden makes
+the worktrees on that machine and runs the agents and the shells there. The tabs, the agent states, and the
+notifications work as for a local worktree. The agents continue to run when your Mac sleeps or when ShipWarden quits.
+
+This is phase 1 of remote worktrees. It has terminals and agents only. See [Limits of phase 1](#limits-of-phase-1).
+The design is in [ssh-hosts-design.md](ssh-hosts-design.md).
+
+## What the host needs
+
+- Linux on x86_64 or aarch64, with glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8, or newer). Alpine (musl) and
+  CentOS 7 do not work.
+- `git`.
+- `curl`, so that ShipWarden can show the agent states.
+- The agents that you want to run, for example `claude`, `codex`, `gemini`, or `opencode`.
+- An SSH login that works from a terminal on your Mac, for example `ssh build-1`.
+
+The host needs no root, no Node, no compiler, and no open port. ShipWarden installs a small runtime in
+`~/.shipwarden/host` on the host. The runtime runs as your SSH user.
+
+## Add a host
+
+1. Open **Settings › Hosts**.
+2. In **Host**, select a host from your `~/.ssh/config`, or type an alias, `user@host`, or `user@host:port`.
+3. Select **Add host**. ShipWarden runs the preflight check on the host.
+4. When the check is good, the host shows **Ready**. ShipWarden installs the runtime and connects. The host then shows
+   **Connected**.
+
+ShipWarden uses the system `ssh` with your `~/.ssh/config`, your SSH agent, and your known hosts. So a `ProxyJump`, a
+`Match` block, a hardware key, 1Password, or Secretive work as in your own terminal. ShipWarden never writes to
+`~/.ssh/config`.
+
+### Connect in terminal
+
+ShipWarden never types into `ssh`. When the host needs something from you, the check shows the reason and the button
+**Connect in terminal**. This occurs in these cases:
+
+- The host key is not in your known hosts, or it changed.
+- The host asks for a password, a passphrase, or a one-time code.
+
+**Connect in terminal** opens a terminal under the host row. Accept the host key, or type the password or the code
+there. When the login is done, ShipWarden checks the host again and connects through the same SSH connection. The
+connection stays for 10 minutes after the last use, so a host with a one-time code asks for the code only one time in
+that period.
+
+### The first runtime download
+
+ShipWarden downloads the runtime from the GitHub release of its own version, one time for each CPU type. The download
+is about 30 MB. It uses the certificates of **Settings › Network**, so it works on a work network that inspects TLS.
+The host downloads nothing: the Mac sends the runtime through SSH.
+
+When the download fails, the error names the package file and the release page, for example
+`shipwarden-runtime-1.4.0-linux-x64.tar.gz`. Download that file in a browser, and copy it into
+`~/Library/Application Support/ShipWarden/host-runtime/` with the same name. Then select **Check again**. ShipWarden
+checks the version, the CPU type, and the SHA-256 of each file before it uses the package.
+
+## The preflight check
+
+The check runs when you add a host and when you select **Check again**. The host row shows the system, the glibc
+version, the git version, and the agents that the check found.
+
+| Result | What it means | What to do |
+|---|---|---|
+| **Ready** | The host can run worktrees. | Nothing. Notes and warnings can show under the row. |
+| **Not supported** | The host is not Linux, has an unsupported CPU, has musl, or has a glibc older than 2.28. Or git is missing. | Use another host, or install git and select **Check again**. |
+| **Cannot connect** | `ssh` failed. The row shows the reason. | Use **Connect in terminal**, or fix the SSH setup. Then select **Check again**. |
+
+The check can also give these warnings and notes. The host stays **Ready** with them:
+
+- **curl is not installed.** The agents run, but their tabs show no state. Install `curl` on the host.
+- **No agent on the host.** Install an agent on the host.
+- **Agents stop when you log out of the host.** See [Linger](#linger).
+- **Linger is off.** See [Linger](#linger).
+
+## Linger
+
+On a host with systemd, the runtime runs as a systemd user service. systemd keeps a user service alive after the last
+SSH session only when *linger* is on for the user. Without linger, ShipWarden starts the runtime with `setsid` in
+place of systemd. Some hosts (logind with `KillUserProcesses=yes`) then stop the runtime and the agents when your last
+SSH session ends.
+
+When linger is off, the check shows this command with a **Copy the command** button:
+
+```sh
+loginctl enable-linger
+```
+
+Run it one time on the host, in a shell tab or in your own terminal. Some hosts ask for your password, or need an
+admin to run `sudo loginctl enable-linger <user>`. ShipWarden does not run the command itself, because it changes the
+system state. Select **Check again** after you run it.
+
+## Add a repository on a host
+
+The repository must be on the host already. ShipWarden does not clone it in phase 1.
+
+1. Open the project in the sidebar.
+2. Select the server button, **Add a folder on an SSH host to this project**, next to the button that adds a local
+   repository. The button shows only when Settings › Hosts has a host.
+3. Select the host, and type the absolute path of the folder on the host, for example `/home/me/src/api`.
+
+The sidebar shows the repository with a chip of the host. ShipWarden keeps the repository as
+`sw-ssh://<host id>/<path>`, for example `sw-ssh://build-1/home/me/src/api`. The CLI and the MCP tools use this key.
+
+A new worktree goes into `~/.shipwarden/worktrees/<repository>` on the host. The worktree folder, the setup script, and
+the teardown script of the repository settings are on the Mac, so a remote worktree does not use them yet.
+
+## Agents on the host
+
+Start an agent or a shell in a remote worktree as in a local worktree. The agent runs on the host, in the worktree on
+the host. The "+" menu shows only the agents that the last check found on the host.
+
+### Log in to the agents on the host
+
+The agents keep their logins in your home folder on the host (`~/.claude`, `~/.codex`, and others). ShipWarden never
+copies a login, an API key, or the keychain of the Mac to the host. Log in one time on each host:
+
+1. Open a shell tab in a remote worktree.
+2. Start the agent and log in, for example `claude` and then `/login`, or `codex login`. The login shows a URL and a
+   code. Open the URL on your Mac and type the code.
+
+To use an API key in place of a login, set it in the shell profile of the host, for example `~/.bashrc`.
+
+`gh` and `git push` over HTTPS on the host need the login of the host, for example `gh auth login`.
+
+### Agent forwarding
+
+**Forward the SSH agent** is a setting of each host in Settings › Hosts. It is off by default. When it is on, `git`
+on the host can use the SSH keys of your Mac, for example for `git fetch` and `git push` over SSH. Root on the host can
+also use your keys while ShipWarden is connected. Turn it on only for a host that you trust. The connection of the host
+starts again when you change the setting.
+
+Each agent and shell tab on the host uses the forwarded agent of the newest connection of ShipWarden. This is also true
+for a tab that is older than that connection. So `git push` over SSH works from a tab, and each agent in a tab can use
+your keys while ShipWarden is connected. When the newest connection does not forward the agent, the tabs have no SSH
+agent. Then use a key on the host, or `gh auth login` and HTTPS.
+
+### When the Mac sleeps
+
+The runtime keeps the agents and their output on the host. When you close the laptop, the agents continue to work.
+When the Mac wakes up, ShipWarden connects again and each tab shows the output that it did not get. A state such as
+"Waiting for approval" shows at once, and ShipWarden sends the notifications that it missed.
+
+- Each tab keeps the last 1 MiB of output. A tab with more output while the Mac sleeps shows only the newest 1 MiB.
+- The host row, the worktree rows, and the tabs show **Connecting**, **Connected**, **Reconnecting**, or **Offline**.
+- While the host is not connected, a tab keeps its last screen and takes no input.
+- ShipWarden tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. It also tries at once when the
+  Mac wakes up or when the network changes.
+
+## Remove a host
+
+Select **Remove** on the host row. ShipWarden stops the SSH connection and removes the host from the list. The
+runtime, the worktrees, and the running agents stay on the host. To stop the agents, stop them before you remove the
+host. To remove the runtime, remove the folder `~/.shipwarden/host` on the host.
+
+## CLI and MCP tools
+
+The `shipwarden` command and the MCP tools work with remote repositories:
+
+```sh
+shipwarden project repo add /home/me/src/api --host build-1 --project Work
+shipwarden worktree create fix-login --repo sw-ssh://build-1/home/me/src/api
+shipwarden agent send "Fix the login test" --worktree fix-login --wait
+```
+
+- The host must be connected. Else the command fails before the approval and tells the state of the host.
+- `agent start`, `agent send`, and `worktree create` with an agent refuse an agent that the check did not find. The
+  error gives the agents on the host.
+- The git, pull request, review, and chat commands refuse a remote worktree with "Not available for remote worktrees
+  yet".
+
+See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
+
+## Limits of phase 1
+
+- **Terminals only.** The Changes and Files tabs and the chat view of an agent tab show "Not available for remote worktrees
+  yet". The commit graph and the branches buttons do not show for a remote repository. Git views come in phase 2,
+  files in phase 3, and language servers in phase 4.
+- **No ShipWarden tools for agents on the host.** An agent on the host gets no MCP server and no `shipwarden` command.
+  They come in phase 5. The hooks work, so the agent states show.
+- **No pull request features for a remote repository.** The Review view, `pr_*`, and `review_*` refuse it.
+- **No clone on the host.** Add a folder that exists on the host.
+- **No setup or teardown scripts** for remote worktrees.
+- **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
+- **The usage view** shows only the logins of the Mac.
+- **Linux hosts only.** macOS and Windows hosts do not work.

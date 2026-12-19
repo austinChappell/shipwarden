@@ -34,6 +34,11 @@ This document is a draft. We change it when we make decisions.
 | 2026-11-25 | A project can have a folder without git. `GitWorktreeService.list` gives one worktree for it: the folder itself, with `noGit`. The page hides the git features for it: new worktrees, the commit graph, the branches, and the right panel tabs other than Files and Processes. The file list walks the folder, and the search uses `git grep --no-index`. Both skip `node_modules`. | One worktree lets the terminals, the agents, the file explorer, and the editor work with no other change. Git cannot read a `.gitignore` file outside a repository, so a fixed list of skipped folders keeps the file list short. When the user runs `git init` in the folder, the next list gives the real worktrees. |
 | 2026-12-01 | Each action of the CLI and the MCP server is an operation: one spec in `src/shared/ops.ts` and one handler in `src/main/ops`. The CLI makes its commands from the specs, and the MCP server makes its tools from them. Each UI action gets an operation in the same change (see `CLAUDE.md`). An operation uses the same code as the UI: shared pure functions, or the page bridge for page state. | The user wants to do each action of the window from a terminal or an agent. One list keeps the CLI and the MCP server equal, and a test keeps the list, the handlers, and the docs equal. The page owns the plan runner and the agent tabs, so the page bridge keeps one code path, and a plan edit does not overwrite a change of the runner. |
 | 2026-12-07 | "Rebase stack" gives each branch to the agent of its step, one at a time, the bottom first. ShipWarden checks the branch before and after the agent with local git, and starts no agent for a branch that is up to date. | The run continues without the user: the agent resolves the conflicts, runs the tests, and pushes. The check after the turn stops the run when the agent did not finish, so the next branch never moves onto a branch that is not pushed. |
+| 2026-12-18 | Remote worktrees run on a Linux host over SSH. The app copies a runtime to the host: a pinned Node binary, one bundle (`swr`), and a node-pty addon. CI builds the addon for linux x64 and arm64 with glibc 2.28. The app downloads the package from the GitHub release of its version. The DMG does not contain it. | The host needs no Node, no npm, no compiler, and no root. Most users never add a host, so the packages (about 60 MB) stay out of the DMG. The host downloads nothing, because many build servers cannot reach GitHub. |
+| 2026-12-18 | The app uses the system `ssh` with a ControlMaster and `BatchMode=yes`, not an SSH library. JSON-RPC goes on the stdin and stdout of `ssh <host> swr connect`. Nothing listens on a TCP port. A password, a one-time code, or a new host key goes through "Connect in terminal". | `ssh` reads `~/.ssh/config`, `ProxyJump`, the SSH agent, hardware keys, and the known hosts as the user's own `ssh` does. Stdio works when the admin turns off forwarding. One master serves all channels, so a second factor asks one time. |
+| 2026-12-18 | A `WorkspaceHost` interface hides the place of a worktree. A remote repository or worktree is the string `sw-ssh://<host id>/<path>`. `Project` gets no new field. | All stores keep their string keys without a migration. A local path never starts with `sw-ssh://`, so `LocalWorkspaceHost` keeps the behavior of today. |
+| 2026-12-18 | On the host, a transient systemd user unit keeps the runtime alive, with `setsid` as the fallback. The app shows the `loginctl enable-linger` command. It does not run it. | The agents continue to run when the Mac sleeps. The linger command changes the system state, and on some hosts it needs the password. |
+| 2026-12-18 | Agent forwarding is off by default, with a setting for each host. Phase 1 has no "Clone on host": the user adds a folder that exists on the host. `npm run runtime:pty` builds the linux `pty.node` in Docker one time and keeps it in `~/.cache/shipwarden/`. | Root on the host can use a forwarded agent. A clone flow on the host can come later. Developers need no CI run to test a host. |
 
 ## The old name (Yardmaster)
 
@@ -1273,6 +1278,70 @@ The user guide is in [cli.md](cli.md).
     listener of ghostty-web is on the host.
   - Its listeners must run before the listeners of ghostty-web on the host, so `TerminalPool` adds them before
     `Terminal.open()`. Check lazygit after an update of ghostty-web: a click must not also select text.
+
+### Remote hosts (SSH)
+
+A repository can live on a Linux host that the user reaches with SSH. Phase 1 has terminals and worktrees only. The
+user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-hosts-design.md](ssh-hosts-design.md).
+
+```
+┌──────────── Main process (Mac) ─────────────┐          ┌──────────────── Linux host ────────────────┐
+│ WorkspaceHostRegistry  resolve(path or URI) │          │ swr connect   bridge: stdio ↔ daemon socket │
+│  ├ LocalWorkspaceHost  PtyHostClient + git  │   ssh    │ swr daemon    (systemd user unit or setsid) │
+│  └ SshWorkspaceHost    PtyHostClient over ──┼─ stdio ──┼─▶ PtyHostServer + worktrees/* methods      │
+│ TerminalRouter         the host of each tab │          │   TerminalManager, HookServer, git          │
+│ SshHosts, HostSettings  Settings › Hosts    │          │ ~/.shipwarden/host/  runtime, run/, token   │
+└─────────────────────────────────────────────┘          └─────────────────────────────────────────────┘
+```
+
+**The runtime** (`src/main/host-runtime/`) is a separate bundle entry. It imports the code of today and runs it on the
+host.
+
+- `swr daemon` is the PTY host server (`PtyHostServer`, `TerminalManager`, `HookServer`) with the `worktrees/` methods
+  of `GitWorktreeService`. It writes the agent hook files into `~/.shipwarden/host/agents/`. It gives each session the
+  environment of the host (`remoteSessionEnv`), not the environment of the Mac.
+- `swr connect` copies bytes between its stdin and stdout and the daemon socket. When no daemon listens, it starts one
+  (`launch.ts`): a transient systemd user unit when linger is on, else `setsid nohup`.
+- The daemon checks a token of `~/.shipwarden/host/token` (mode 0600) in `hello`. The sockets are in a 0700 folder.
+- The package is `shipwarden-runtime-<version>-linux-<arch>.tar.gz`: `bin/node`, `bin/swr`, `runtime.js`, node-pty,
+  and `manifest.json` with the SHA-256 of each file. `.github/workflows/host-runtime.yml` builds it, and the release
+  attaches it. See [RELEASING.md](RELEASING.md).
+- The build ID is the SHA-256 of `runtime.js` and `pty.node`. Each build has its own folder and sockets on the host.
+  An older daemon keeps its sessions, as an outdated PTY host does on the Mac.
+
+**The app side** (`src/main/hosts/`):
+
+- `HostRuntimeStore` downloads the package of the app version from the GitHub release, through
+  `TrustedCertificates`, and keeps it in `<app data>/host-runtime/`. A file with the same name in that folder replaces
+  the download.
+- `installRuntime` compares the manifest and the hashes on the host, and sends only what is missing through
+  `ssh … tar -xzf -`. A rename of the temporary folder makes the install atomic. Old builds go after 14 days.
+- `runPreflight` sends one `sh` script and parses its sections: the system, the CPU, glibc, git, curl, logind, linger,
+  and the agents. Errors stop the connection. Warnings and notes show in Settings › Hosts.
+- `ssh-args.ts` builds the `ssh` options: `ControlMaster=auto`, a short `ControlPath` (12 hex characters of the alias
+  hash), `ControlPersist=10m`, `ServerAliveInterval=15`, `BatchMode=yes`, and `ForwardAgent`. `ssh-errors.ts` turns
+  the `ssh` errors into a reason and the "Connect in terminal" flag.
+- `SshWorkspaceHost` opens the channel (`ssh-channel.ts`), gives the streams to `PtyHostClient`, and changes the paths
+  between `sw-ssh://` URIs and paths on the host. It pings each 30 seconds. After a drop, it tries again after 1, 2, 4,
+  8, and 16 seconds, then each 30 seconds, and at once after `resume` or a network change (`network-watch.ts`). After a
+  reconnect, the replay of each session goes to the page (`terminals:replayed`), with the agent states that the app
+  missed.
+- `SshHosts` keeps one `SshWorkspaceHost` for each host of `hosts.json`. `HostSettings` is the backend of Settings ›
+  Hosts. Hosts are a setup screen, so they have no operation.
+
+**`WorkspaceHost`** (`workspace-host.ts`) has `terminals` and `worktrees` in phase 1. `WorkspaceHostRegistry.resolve`
+parses a path with `parseWorkspacePath` (`src/shared/workspace-path.ts`): a local path goes to `LocalWorkspaceHost`
+with the services of today, and a `sw-ssh://<host id>/<path>` URI goes to its `SshWorkspaceHost`. `TerminalRouter`
+knows the host of each session ID. `uriWorktrees` wraps the worktree methods, so the page and the stores keep one key
+for each repository and worktree.
+
+- An operation that needs git, the files, or the chat on the Mac calls `refuseRemote` before the approval. The error is
+  "Not available for remote worktrees yet".
+- `checkRemoteAgent` refuses an agent when the host is not connected, or when the last check did not find the agent.
+- A remote session gets the hook files of the host (`remoteSessionCommand`) and no MCP config. The process list, the
+  stale shell closer, and the checkpoints use only the local sessions.
+- Tests: unit tests next to the code, and `npm run test:remote` against a Docker sshd host (`test/remote-host/`), with
+  and without systemd.
 
 ## Planned parts
 
