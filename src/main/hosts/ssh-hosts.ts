@@ -14,7 +14,8 @@ export interface SshHostsOptions {
     router: TerminalRouter;
     /**
      * Installs the runtime on the host when it is missing or old, and returns the folder of the build on the host.
-     * Each connect calls it. When the build is on the host, the install sends nothing.
+     * The first connect calls it. The next connects use the same folder. A runtime error makes the next connect call
+     * it again (`needsInstall`).
      */
     install(target: SshTarget, host: HostConfig): Promise<string>;
     onState?(hostId: string, state: HostConnectionState, error: string | undefined): void;
@@ -22,9 +23,66 @@ export interface SshHostsOptions {
     onSessions?(hostId: string, sessions: TerminalSession[]): void;
     replay?(hostId: string, sessionId: string, replay: TerminalReplay): void;
     /** Only the tests change these. */
-    transport?(target: SshTarget, host: HostConfig): HostTransport;
+    transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;
     timing?: Partial<HostTiming>;
+}
+
+/** The exit code of the login shell when it cannot find the command, for example a missing `swr`. */
+const COMMAND_NOT_FOUND_CODE = 127;
+
+/**
+ * Returns true when a connect failed because the runtime on the host is missing or damaged, so a new install can fix
+ * it. The runtime errors end with "Install the runtime again." (`host-runtime/files.ts` and `sshTransport.token`).
+ * A missing `swr` closes the channel with exit code 127 (`openSshChannel`).
+ */
+export function needsInstall(reason: string): boolean {
+    return reason.includes('Install the runtime again.') || reason.includes(`(exit code ${COMMAND_NOT_FOUND_CODE})`);
+}
+
+/**
+ * Keeps the runtime folder of a good install. `folder` installs only on the first call and after `forget`. A failed
+ * install keeps nothing, so the next call tries again.
+ */
+export function keepRuntimeFolder(install: () => Promise<string>): { folder(): Promise<string>; forget(): void } {
+    let kept: Promise<string> | undefined;
+    return {
+        folder: () => {
+            if (!kept) {
+                const next = install();
+                kept = next;
+                next.catch(() => {
+                    if (kept === next) kept = undefined;
+                });
+            }
+            return kept;
+        },
+        forget: () => {
+            kept = undefined;
+        }
+    };
+}
+
+/** Wraps a transport. A runtime error on a channel or on the token read calls `forget`, so the next open installs again. */
+export function forgetOnRuntimeError(transport: HostTransport, forget: () => void): HostTransport {
+    return {
+        open: async () => {
+            const channel = await transport.open();
+            void channel.closed.then(reason => {
+                if (needsInstall(reason)) forget();
+            });
+            return channel;
+        },
+        token: async () => {
+            try {
+                return await transport.token();
+            } catch (error) {
+                if (needsInstall(error instanceof Error ? error.message : String(error))) forget();
+                throw error;
+            }
+        },
+        run: (command, options) => transport.run(command, options)
+    };
 }
 
 /** The fields of a host that change its connection. A change of one of them makes a new connection. */
@@ -91,7 +149,10 @@ export class SshHosts {
 
     private create(config: HostConfig): SshWorkspaceHost {
         const target: SshTarget = { alias: config.alias, agentForwarding: config.settings.agentForwarding, controlFolder: this.options.controlFolder };
-        const transport = this.options.transport?.(target, config) ?? sshTransport(target, { runtimeFolder: () => this.options.install(target, config) });
+        // A new host (a changed alias or agent forwarding) gets a new cache, so it checks the runtime again.
+        const runtime = keepRuntimeFolder(() => this.options.install(target, config));
+        const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder });
+        const transport = forgetOnRuntimeError(base, runtime.forget);
         return new SshWorkspaceHost({
             id: config.id,
             name: config.displayName,
