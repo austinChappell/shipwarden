@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { MergedPullRequest, PullRequest } from '@shared/github';
 import type { Plan, PlanStep } from '@shared/plans';
+import type { Worktree } from '@shared/worktrees';
 import { parsePullRequestLink, prKey } from '@shared/pr-groups';
 import {
     mergeStack,
@@ -96,11 +97,23 @@ function mergedOf(step: PlanStep): MergedPullRequest | undefined {
     return merged?.number === step.pr.number ? merged : undefined;
 }
 
+/**
+ * The worktree of the branch of a step, from the worktree list of its repository in the cache. A step that has no saved
+ * worktree can have one: the user can make the worktree after the plan links the pull request.
+ */
+function branchWorktree(step: PlanStep): string | undefined {
+    if (step.worktreePath || !step.repo || !step.branch) return step.worktreePath;
+    return queryClient.getQueryData<Worktree[]>([...keyRoots.worktrees, step.repo])?.find(item => item.branch === step.branch)?.path;
+}
+
 /** The open pull requests of the plan as a stack, the bottom first. It uses only the cache. */
 export function planStack(plan: Plan): StackEntry[] {
     if (plan.noStack) return [];
     return stackEntries(
-        plan.steps,
+        plan.steps.map(step => {
+            const worktreePath = branchWorktree(step);
+            return worktreePath === step.worktreePath ? step : { ...step, worktreePath };
+        }),
         keyOf,
         step => {
             if (mergedOf(step)) return true;
@@ -124,6 +137,22 @@ function busyReason(plan: Plan, entry: StackEntry): string | undefined {
     const step = plan.steps.find(item => item.id === entry.stepId);
     const state = step?.sessionId ? agentStateStore.getSnapshot().get(step.sessionId)?.state : undefined;
     return state === 'working' || state === 'starting' ? 'The agent of the branch is working. Wait until it stops.' : undefined;
+}
+
+/**
+ * Saves the worktree of each entry on its step when the step has none. The agent of a step works in the saved worktree.
+ */
+async function saveWorktrees(planId: string, entries: readonly StackEntry[]): Promise<void> {
+    const found = new Map(entries.flatMap(entry => (entry.worktreePath ? [[entry.stepId, entry.worktreePath] as const] : [])));
+    const missing = cachedPlan(planId)?.steps.some(step => !step.worktreePath && found.has(step.id));
+    if (!missing) return;
+    await updatePlan(planId, plan => ({
+        ...plan,
+        steps: plan.steps.map(step => {
+            const worktreePath = found.get(step.id);
+            return !step.worktreePath && worktreePath ? { ...step, worktreePath } : step;
+        })
+    }));
 }
 
 /** Changes the base of the pull request of a step, and patches the cache and the plan. */
@@ -192,6 +221,7 @@ export async function runRebaseStack(groupId: string, planId: string): Promise<v
     if (entries.length === 0) throw new Error('The plan has no open pull requests to rebase.');
     const instructions = await confirmRebaseStack(entries);
     if (instructions === undefined) return;
+    await saveWorktrees(planId, entries);
     startRun(groupId, 'rebase');
     planRunner.hold(planId);
     // The children use the head of their parent on the host before the run as their old base.
