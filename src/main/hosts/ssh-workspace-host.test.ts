@@ -229,10 +229,11 @@ interface Recorded {
     states: [string, AgentUpdate][];
     replays: [string, TerminalReplay][];
     hostStates: HostConnectionState[];
+    sessionLists: string[][];
 }
 
 function recorder(): { events: TerminalEvents; recorded: Recorded } {
-    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [] };
+    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [], sessionLists: [] };
     return {
         recorded,
         events: {
@@ -245,7 +246,14 @@ function recorder(): { events: TerminalEvents; recorded: Recorded } {
     };
 }
 
-const FAST: Partial<HostTiming> = { retryDelaysMs: [200, 200, 200], steadyRetryMs: 60_000, pingIntervalMs: 60_000, pingTimeoutMs: 200, attachTimeoutMs: 3000 };
+const FAST: Partial<HostTiming> = {
+    retryDelaysMs: [200, 200, 200],
+    steadyRetryMs: 60_000,
+    pingIntervalMs: 60_000,
+    pingTimeoutMs: 200,
+    attachTimeoutMs: 3000,
+    listTimeoutMs: 200
+};
 
 function fakeLocal(): LocalWorkspaceHost {
     const terminals = { list: async () => [], isConnected: () => true } as unknown as HostTerminals;
@@ -261,8 +269,9 @@ describe('SshWorkspaceHost', () => {
         link.cleanup();
     });
 
-    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter) {
-        link.setup();
+    /** `reuse` keeps the home and the daemon of the last host, as an app restart does. */
+    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false) {
+        if (!reuse) link.setup();
         const { events, recorded } = recorder();
         const host = new SshWorkspaceHost({
             id: 'h1',
@@ -272,7 +281,8 @@ describe('SshWorkspaceHost', () => {
             timing,
             ...(router ? { router } : {}),
             replay: (id, replay) => recorded.replays.push([id, replay]),
-            onState: state => recorded.hostStates.push(state)
+            onState: state => recorded.hostStates.push(state),
+            onSessions: sessions => recorded.sessionLists.push(sessions.map(session => session.id))
         });
         hosts.push(host);
         return { host, recorded };
@@ -325,6 +335,33 @@ describe('SshWorkspaceHost', () => {
 
         // The session continues: input goes to the same shell.
         expect((await host.terminals.list()).find(item => item.id === session.id)?.exited).toBe(false);
+    });
+
+    it('records the sessions of the first connect in the router, and gives them to onSessions', async () => {
+        const router = new TerminalRouter(fakeLocal());
+        const first = makeHost(FAST, router);
+        await first.host.start();
+        expect(first.recorded.sessionLists).toEqual([[]]);
+        const session = await first.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        expect(router.hostOf(session.id)).toBe(first.host);
+
+        // A restart of the app, or a new host after SshHosts.sync: the new host has no sessions and no list call yet.
+        first.host.dispose();
+        const second = makeHost(FAST, router, true);
+        await second.host.start();
+        expect(second.recorded.sessionLists).toEqual([[session.id]]);
+        expect(router.hostOf(session.id)).toBe(second.host);
+    });
+
+    it('gives the last known sessions when a list does not answer in time', async () => {
+        const { host } = makeHost();
+        await host.start();
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        link.freeze();
+        expect(host.state).toBe('connected');
+        const started = Date.now();
+        expect((await host.terminals.list()).map(item => item.id)).toEqual([session.id]);
+        expect(Date.now() - started).toBeLessThan(2000);
     });
 
     it('closes the link when a ping gets no answer, and connects again', async () => {
