@@ -158,7 +158,8 @@ function setup(options: SetupOptions = {}) {
             swarmRepos.push(repos.map(repo => `${repo.owner}/${repo.name}`));
             return options.reviewSwarm ?? DEFAULT_REVIEW_SWARM;
         },
-        worktrees: async () => (options.remote ? [...worktrees, ...remoteWorktrees] : worktrees),
+        // The snapshot has no worktrees of a host that is not connected.
+        worktrees: async () => (options.remote && (options.hostState ?? 'connected') === 'connected' ? [...worktrees, ...remoteWorktrees] : worktrees),
         projects: async () => [{ id: 'p1', name: 'Shop', repos: options.repos ?? ['/r/app', '/r/api', ...(options.remote ? [REMOTE_REPO] : [])] }],
         hosts: async () => [{ id: 'build-1', name: 'Build 1', alias: 'build-1', state: options.hostState ?? 'connected' }],
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
@@ -1607,6 +1608,16 @@ describe('remote repositories and worktrees', () => {
         await expect(run('worktree.create', { branch: 'new', repo: REMOTE_REPO })).rejects.toThrow('The host "Build 1" is reconnecting');
         await expect(run('worktree.remove', { worktree: remoteWorktree })).rejects.toThrow('The host "Build 1" is reconnecting');
         expect(approvals).toEqual([]);
+    });
+
+    it('gives the state of the host when the list has no worktrees of the host', async () => {
+        const { run, runAsAgent } = setup({ remote: true, hostState: 'offline' });
+        await expect(run('worktree.remove', { worktree: remoteWorktree })).rejects.toThrow('The host "Build 1" is offline');
+        await expect(runAsAgent('agent.list', {}, remoteWorktree)).rejects.toThrow('The host "Build 1" is offline');
+        await expect(run('worktree.remove', { worktree: 'missing' })).rejects.toThrow('No worktree has the path, branch, or name "missing"');
+        const result = await run('worktree.list', { all: true });
+        expect(result.unavailable).toEqual([{ repo: REMOTE_REPO, host: 'Build 1', state: 'offline' }]);
+        expect(result.message).toContain(`${REMOTE_REPO}: The host "Build 1" is offline.`);
     });
 
     it('lists the worktrees of a remote repository', async () => {

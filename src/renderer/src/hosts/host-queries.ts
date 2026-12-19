@@ -25,6 +25,17 @@ export function useHostStatuses(): HostStatus[] {
 
 const EMPTY: HostStatus[] = [];
 
+/**
+ * Returns true when the path is on an SSH host and the cache gives the host as connected. It returns false for a local
+ * path, for a host that is not connected, and before the host list loads. It reads the cache and sends no request.
+ */
+export function isRemoteHostConnected(path: string): boolean {
+    const id = remoteHostOf(path);
+    if (!id) return false;
+    const hosts = queryClient.getQueryData<HostStatus[]>(hostListKey);
+    return hosts?.some(status => status.config.id === id && status.connection === 'connected') ?? false;
+}
+
 /** The host of a repository or worktree path on an SSH host: its name and its connection state. */
 export interface RemoteHostInfo {
     id: string;
