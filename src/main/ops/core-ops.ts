@@ -2,11 +2,14 @@ import { basename } from 'path';
 import { choicesText } from '@shared/agent-dialog';
 import { manualTarget } from '@shared/automations';
 import type { CliPageResult, CliResult } from '@shared/cli';
+import { HOST_CONNECTION_STATE_LABELS } from '@shared/hosts';
 import type { TerminalSession } from '@shared/terminal';
+import { isRemoteWorkspacePath, isWorkspacePathKey, remoteHostOf, workspacePath } from '@shared/workspace-path';
 import { waitForAgent, waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import type { McpWorktree } from '../mcp/tools';
 import { findRepo, worktreeAt, type OpCall, type OpHandler } from './ops-runner';
+import { projectOf } from './plan-ops';
 import { worktreeTaskOf } from './task-ops';
 
 /** The longest prompt text in an approval summary. */
@@ -46,6 +49,67 @@ async function waitIfAsked(call: OpCall, result: CliPageResult, sentAt: number):
     };
 }
 
+/**
+ * Returns the folder of "folder" and "host" as a repository key: a local path or a `sw-ssh://` URI. It checks the
+ * path and the host, so a wrong call fails before the approval.
+ */
+async function folderOf(call: OpCall): Promise<string> {
+    const text =
+        call
+            .text('folder')
+            ?.trim()
+            .replace(/(.)\/+$/, '$1') ?? '';
+    const wantedHost = call.text('host')?.trim();
+    if (isRemoteWorkspacePath(text)) {
+        if (wantedHost) throw new CliError('badRequest', 'Give "host" with a path on the host, or a sw-ssh:// URI without "host". Do not give both.');
+        if (!isWorkspacePathKey(text)) throw new CliError('badRequest', `"${text}" is not a valid URI. Use the form sw-ssh://<host id>/<absolute path>.`);
+    } else if (!text.startsWith('/')) {
+        throw new CliError('badRequest', `The folder "${text}" is not an absolute path. Give a path that starts with "/".`);
+    }
+    const hostId = wantedHost ? undefined : remoteHostOf(text);
+    if (!wantedHost && !hostId) return text;
+    const hosts = await call.service.hosts();
+    const lower = (wantedHost ?? hostId ?? '').toLowerCase();
+    const host = hosts.find(item => item.id === lower) ?? hosts.find(item => item.name.toLowerCase() === lower || item.alias.toLowerCase() === lower);
+    if (!host) {
+        const names = hosts.map(item => `${item.id} (${item.name})`).join(', ');
+        throw new CliError(
+            'notFound',
+            `No SSH host has the ID, the name, or the alias "${wantedHost ?? hostId}". The hosts are: ${names || 'none. Add a host in Settings › Hosts'}.`
+        );
+    }
+    if (host.state !== 'connected') {
+        throw new CliError(
+            'badRequest',
+            `The host "${host.name}" is ${HOST_CONNECTION_STATE_LABELS[host.state].toLowerCase()}. Try again when it is connected.`
+        );
+    }
+    return wantedHost ? workspacePath({ host: host.id, path: text }) : text;
+}
+
+/**
+ * Checks a new worktree in a repository on an SSH host before the approval. The host must be connected. Agents in remote
+ * worktrees come in a later version.
+ */
+async function checkRemoteCreate(call: OpCall, repo: string): Promise<void> {
+    if (call.text('agent') || call.text('prompt')) {
+        throw new CliError('badRequest', 'Agents in remote worktrees are not available yet. Create the worktree without "agent" and "prompt".');
+    }
+    await call.checkHost(repo);
+}
+
+/** The repositories on SSH hosts that are not connected. The worktree list has no worktrees of these repositories. */
+async function offlineRepos(call: OpCall): Promise<{ repo: string; host: string; state: string }[]> {
+    const remote = (await call.repos()).filter(isRemoteWorkspacePath);
+    if (remote.length === 0) return [];
+    const hosts = await call.service.hosts();
+    return remote.flatMap(repo => {
+        const host = hosts.find(item => item.id === remoteHostOf(repo));
+        if (!host || host.state === 'connected') return [];
+        return [{ repo, host: host.name, state: HOST_CONNECTION_STATE_LABELS[host.state].toLowerCase() }];
+    });
+}
+
 function promptSummary(prompt: string): string {
     return prompt.length > MAX_PROMPT_SUMMARY ? `${prompt.slice(0, MAX_PROMPT_SUMMARY - 1)}…` : prompt;
 }
@@ -80,14 +144,26 @@ export const CORE_OPS: Record<string, OpHandler> = {
         return { message, projects };
     },
 
+    async 'project.repo.add'(call) {
+        const folder = await folderOf(call);
+        const project = await projectOf(call);
+        if (project.repos.includes(folder)) throw new CliError('badRequest', `The project "${project.name}" has the repository "${folder}" already.`);
+        await call.approve(`Add the repository "${folder}" to the project "${project.name}"`);
+        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder })), project: project.id };
+    },
+
     async 'worktree.list'(call) {
         const all = await call.worktrees();
         const current = await call.here();
-        const worktrees = call.flag('all') === true || !current ? all : all.filter(item => item.repo === current.repo);
-        const message = worktrees.length
-            ? worktrees.map(item => worktreeLine(item, current?.path)).join('\n')
-            : 'No worktrees. Add a repository in ShipWarden.';
-        return { message, current: current?.path ?? null, worktrees };
+        const scoped = call.flag('all') === true || !current;
+        const worktrees = scoped ? all : all.filter(item => item.repo === current.repo);
+        const unavailable = scoped ? await offlineRepos(call) : [];
+        const lines = [
+            ...worktrees.map(item => worktreeLine(item, current?.path)),
+            ...unavailable.map(item => `${item.repo}: The host "${item.host}" is ${item.state}. ShipWarden shows its worktrees when it is connected.`)
+        ];
+        const message = lines.length ? lines.join('\n') : 'No worktrees. Add a repository in ShipWarden.';
+        return { message, current: current?.path ?? null, worktrees, ...(unavailable.length ? { unavailable } : {}) };
     },
 
     async 'worktree.create'(call) {
@@ -104,6 +180,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
             );
         }
         if (list.some(item => item.repo === repo && item.branch === branch)) throw new CliError('badRequest', `The branch "${branch}" has a worktree already.`);
+        if (isRemoteWorkspacePath(repo)) await checkRemoteCreate(call, repo);
         const task = await worktreeTaskOf(call);
         await call.approve(`Create the worktree "${branch}" in ${basename(repo)}${task?.summary ?? ''}`, repo);
         const sentAt = call.now();
@@ -125,6 +202,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (target.agents.some(agent => agent.state === 'working')) {
             throw new CliError('badRequest', `An agent is working in "${target.name}". ShipWarden did not remove it.`);
         }
+        await call.checkHost(target.path);
         const deleteBranch = call.flag('deleteBranch') === true;
         await call.approve(`Remove the worktree "${target.name}"${deleteBranch ? ' and its branch' : ''}`, target.path);
         return { ...(await call.page({ action: 'worktree.remove', repoPath: target.repo, worktreePath: target.path, deleteBranch })) };

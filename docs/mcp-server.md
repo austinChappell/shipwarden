@@ -137,7 +137,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 
 | Area | Tools |
 | --- | --- |
-| Projects and worktrees | `project_list`, `worktree_create`, `worktree_remove`, `worktree_task_link`, `worktree_task_unlink` |
+| Projects and worktrees | `project_list`, `project_repo_add`, `worktree_create`, `worktree_remove`, `worktree_task_link`, `worktree_task_unlink` |
 | Scripts of a repository | `script_list`, `script_add`, `script_update` |
 | Agents | `agent_list`, `agent_start`, `agent_send`, `agent_wait`, `agent_answer`, `agent_stop` |
 | Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_duplicate`, `plan_remove`, `plan_pr_add`, `plan_decision_confirm`, `plan_task_target`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
@@ -154,6 +154,10 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 - A `worktree` argument is a path, a branch, or a name. Without it, the tool uses this worktree.
 - `worktree_create` with `task` makes a worktree for the task. The task moves to the start status of its task manager,
   to `taskStatus`, or keeps its status with `keepTaskStatus`.
+- `project_repo_add` adds a folder to a project. With `host`, the folder is on an SSH host of Settings › Hosts, and the
+  repository gets the key `sw-ssh://<host id>/<path>`. The worktree tools work for it. The git, file, and chat tools
+  refuse it before the approval with "Not available for remote worktrees yet". While the host is not connected, a tool
+  that names a worktree of the host fails before the approval and gives the state of the host.
 - A `plan` is an ID or a title. A `step` is an ID, a number (1 is the first step), or a title.
 - The `pr_*` tools take a `number` and a `repo` (a project folder, its name, or `owner/name`). Without them, they use the
   pull request of the branch of this worktree.

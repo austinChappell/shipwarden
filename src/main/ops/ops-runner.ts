@@ -27,6 +27,8 @@ import type { Project } from '@shared/projects';
 import type { RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
+import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
+import { isRemoteWorkspacePath, pathOnHost, remoteHostOf, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
 import type { ApprovalRequest } from '../mcp/approvals';
@@ -84,6 +86,15 @@ export interface OpsTasks {
     changed(connectionId: string, taskId: string, patch: Partial<Task>): void;
 }
 
+/** One SSH host of Settings › Hosts. */
+export interface OpsHost {
+    /** The ID in `sw-ssh://<id>/<path>`. */
+    id: string;
+    name: string;
+    alias: string;
+    state: HostConnectionState;
+}
+
 /** The parts of the app that the operations use. The tests give fakes. */
 export interface OpsService {
     version: string;
@@ -99,6 +110,8 @@ export interface OpsService {
     /** All worktrees of the projects, with their tasks, pull requests, and agents. */
     worktrees(): Promise<McpWorktree[]>;
     projects(): Promise<Project[]>;
+    /** The SSH hosts of Settings › Hosts, with the states of their connections. */
+    hosts(): Promise<OpsHost[]>;
     /** The saved scripts of a repository folder. */
     scripts(repo: string): Promise<RepoScript[]>;
     /** Asks the user, as for the MCP write tools. Rejects when the user denies. */
@@ -130,6 +143,20 @@ export interface OpsService {
 export function worktreeAt(list: readonly McpWorktree[], folder: string): McpWorktree | undefined {
     const path = folder.replace(/\/+$/, '');
     return list.filter(item => path === item.path || path.startsWith(`${item.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
+}
+
+/**
+ * Throws before the approval when the repository or the worktree is on an SSH host. Phase 1 of remote worktrees has no
+ * git, no files, and no chat for them (`docs/ssh-hosts-design.md`, section 11). `feature` is the text of the feature,
+ * for example "Pull requests".
+ */
+export function refuseRemote(path: string, feature: string): void {
+    if (!isRemoteWorkspacePath(path)) return;
+    const host = remoteHostOf(path);
+    throw new CliError(
+        'badRequest',
+        `${feature}: ${REMOTE_NOT_AVAILABLE}. "${pathOnHost(path)}" is on the SSH host "${host ?? 'unknown'}". Use a local repository or worktree.`
+    );
 }
 
 /** Finds a repository by its path or its folder name. */
@@ -199,20 +226,44 @@ export class OpCall {
         const wanted = this.text('worktree');
         if (wanted) {
             const found = findWorktree(list, wanted);
-            if (!found)
+            if (!found) {
+                // The list has no worktrees of a host that is not connected. Give the state of the host, not "no worktree".
+                await this.checkHost(wanted);
                 throw new CliError(
                     'notFound',
                     `No worktree has the path, branch, or name "${wanted}". Use worktree.list or list_worktrees to get the worktrees.`
                 );
+            }
             return found;
         }
         const here = await this.here();
-        if (!here)
+        if (!here) {
+            // An agent in a worktree on a host that is not connected gets the state of the host.
+            const from = this.context.caller ?? this.context.cwd;
+            if (from) await this.checkHost(from);
             throw new CliError(
                 'badRequest',
                 `The folder ${this.context.cwd ?? this.context.caller ?? ''} is not in a worktree of ShipWarden. Give the worktree.`
             );
+        }
         return here;
+    }
+
+    /**
+     * Fails when the path is on an SSH host that is missing or not connected. A local path passes. The error gives the
+     * state of the host.
+     */
+    async checkHost(path: string): Promise<void> {
+        const hostId = remoteHostOf(path);
+        if (!hostId) return;
+        const host = (await this.service.hosts()).find(item => item.id === hostId);
+        if (!host) throw new CliError('notFound', `ShipWarden has no SSH host with the ID "${hostId}". Add the host in Settings › Hosts.`);
+        if (host.state !== 'connected') {
+            throw new CliError(
+                'badRequest',
+                `The host "${host.name}" is ${HOST_CONNECTION_STATE_LABELS[host.state].toLowerCase()}. Try again when it is connected.`
+            );
+        }
     }
 
     /** All repository folders of the projects. */

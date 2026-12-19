@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isHostId, isRemoteWorkspacePath, LOCAL_HOST, parseWorkspacePath, workspacePath } from './workspace-path';
+import { isHostId, isRemoteWorkspacePath, isWorkspacePathKey, LOCAL_HOST, parseWorkspacePath, pathOnHost, remoteHostOf, workspacePath } from './workspace-path';
 
 describe('parseWorkspacePath', () => {
     it('keeps a local path as it is', () => {
@@ -61,5 +61,23 @@ describe('isRemoteWorkspacePath and isHostId', () => {
         expect(isHostId('')).toBe(false);
         expect(isHostId('a.b')).toBe(false);
         expect(isHostId(LOCAL_HOST)).toBe(false);
+    });
+});
+
+describe('isWorkspacePathKey, remoteHostOf, and pathOnHost', () => {
+    it('accepts an absolute local path and a valid sw-ssh:// URI', () => {
+        expect(isWorkspacePathKey('/Users/me/app')).toBe(true);
+        expect(isWorkspacePathKey('sw-ssh://build-1/home/me/api')).toBe(true);
+        expect(isWorkspacePathKey('app')).toBe(false);
+        expect(isWorkspacePathKey('sw-ssh://build-1')).toBe(false);
+        expect(isWorkspacePathKey('sw-ssh://local/home')).toBe(false);
+    });
+
+    it('gives the host and the path on the host', () => {
+        expect(remoteHostOf('sw-ssh://build-1/home/me/api')).toBe('build-1');
+        expect(remoteHostOf('/Users/me/app')).toBeUndefined();
+        expect(remoteHostOf('sw-ssh://bad host/x')).toBeUndefined();
+        expect(pathOnHost('sw-ssh://build-1/home/me/api')).toBe('/home/me/api');
+        expect(pathOnHost('/Users/me/app')).toBe('/Users/me/app');
     });
 });

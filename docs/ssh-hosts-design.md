@@ -512,6 +512,22 @@ sw-ssh://<host id>/<absolute path on the host>
 - A helper in `src/shared/workspace-path.ts` parses the URI: `{ host: 'local' | string, path: string }`.
 - The page shows the path on the host and a host badge. The page never gives a `sw-ssh://` path to `path.join` of the
   Mac.
+- `uriWorktrees` (`src/main/hosts/uri-worktrees.ts`) wraps the worktree methods of all hosts. A method finds the host
+  of its first path and sends the paths on the host. For an SSH host, it changes the paths of the result (`list`,
+  `withDates`, `create`, and `branchDetails`) to `sw-ssh://` URIs. So the page, the stores, and the operations keep one
+  key for each repository and worktree.
+- The user adds a folder on a host with "Add a folder on an SSH host" in the sidebar (the button shows only when
+  Settings › Hosts has a host), or with `shipwarden project repo add <path> --host <host>`. The host runs `git worktree
+  list` to find the main worktree, as `mainWorktreeRoot` does for a local folder.
+- The sidebar shows a host chip on a remote repository, with the state when the host is not connected. A worktree row
+  shows "Connecting", "Reconnecting", or "Offline". While the host is not connected, the worktree list keeps the last
+  list without an error, and it loads again when the host connects.
+- In phase 1, a new remote worktree goes into `~/.shipwarden/worktrees/<repo>` on the host. The parent folder of the
+  settings, the setup script, and the teardown script are folders and scripts of the Mac, so a remote worktree does
+  not use them yet. The commit graph and the branches buttons do not show for a remote repository.
+- The operations that need git, the files, or the chat on this Mac (`pr_*`, `review_*`, `task_pr_link` without a pull
+  request, and `chat_send` for a project with only remote repositories) refuse a remote repository or worktree before
+  the approval. The plan chat gets only the local repositories.
 
 ### The interface
 

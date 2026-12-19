@@ -1,3 +1,4 @@
+import { isWorkspacePathKey } from './workspace-path';
 import { DEFAULT_AUTOMATION_SETTINGS, normalizeAutomationSettings, type AutomationSettings } from './automations';
 import { DEFAULT_NOTIFICATION_SETTINGS, normalizeNotificationSettings, type NotificationSettings } from './notifications';
 import {
@@ -204,7 +205,7 @@ export interface AppSettings {
 function normalizeWorktreeNames(raw: unknown): Record<string, string> | undefined {
     if (!raw || typeof raw !== 'object') return undefined;
     const entries = Object.entries(raw as Record<string, unknown>)
-        .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0 && entry[0].startsWith('/'))
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0 && isWorkspacePathKey(entry[0]))
         .map(([path, name]) => [path, name.trim().slice(0, 80)]);
     return entries.length ? Object.fromEntries(entries) : undefined;
 }
@@ -376,7 +377,7 @@ function normalizeRepos(value: unknown, agents: AgentDefinition[]): Record<strin
     const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
     for (const [repo, item] of Object.entries(raw)) {
         const entry = item as Record<string, unknown> | null;
-        if (!repo.startsWith('/') || !entry || typeof entry !== 'object') {
+        if (!isWorkspacePathKey(repo) || !entry || typeof entry !== 'object') {
             continue;
         }
         const settings: RepoSettings = {};

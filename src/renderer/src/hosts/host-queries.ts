@@ -1,0 +1,91 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState, type HostStatus } from '@shared/hosts';
+import { remoteHostOf } from '@shared/workspace-path';
+import { keyRoots, queryClient } from '../query-client';
+
+const api = window.shipwarden.hosts;
+
+/** The query key of the SSH hosts of Settings › Hosts, with their connection states. */
+export const hostListKey = [...keyRoots.hosts, 'list'];
+
+/**
+ * Writes each change of the hosts into the cache. The main process sends a change for each check, connection state,
+ * and login. App calls it one time.
+ */
+export function listenForHostChanges(): () => void {
+    return api.onChanged(list => queryClient.setQueryData(hostListKey, list));
+}
+
+/** The SSH hosts with their connection states. The list loads one time. Then the main process sends each change. */
+export function useHostStatuses(): HostStatus[] {
+    const query = useQuery({ queryKey: hostListKey, queryFn: () => api.list(), staleTime: Infinity });
+    return query.data ?? EMPTY;
+}
+
+const EMPTY: HostStatus[] = [];
+
+/**
+ * Returns true when the path is on an SSH host and the cache gives the host as connected. It returns false for a local
+ * path, for a host that is not connected, and before the host list loads. It reads the cache and sends no request.
+ */
+export function isRemoteHostConnected(path: string): boolean {
+    const id = remoteHostOf(path);
+    if (!id) return false;
+    const hosts = queryClient.getQueryData<HostStatus[]>(hostListKey);
+    return hosts?.some(status => status.config.id === id && status.connection === 'connected') ?? false;
+}
+
+/** The host of a repository or worktree path on an SSH host: its name and its connection state. */
+export interface RemoteHostInfo {
+    id: string;
+    name: string;
+    state: HostConnectionState;
+    /** For example "Connected", or "Offline · Connection refused". */
+    title: string;
+}
+
+/**
+ * Returns a function that gives the host of a path, or undefined for a local path. A path of a host that is not in
+ * Settings › Hosts gives the state "offline".
+ */
+export function useRemoteHostOf(): (path: string) => RemoteHostInfo | undefined {
+    const hosts = useHostStatuses();
+    return useMemo(() => {
+        const byId = new Map(hosts.map(status => [status.config.id, status]));
+        return (path: string) => {
+            const id = remoteHostOf(path);
+            if (!id) return undefined;
+            const status = byId.get(id);
+            if (!status) return { id, name: id, state: 'offline', title: `Offline · No host "${id}" in Settings › Hosts` };
+            const label = HOST_CONNECTION_STATE_LABELS[status.connection];
+            const reason = status.connection !== 'connected' && status.connectionError ? ` · ${status.connectionError}` : '';
+            return { id, name: status.config.displayName, state: status.connection, title: `${status.config.displayName}: ${label}${reason}` };
+        };
+    }, [hosts]);
+}
+
+/**
+ * Calls `onConnected` with the repositories of a host each time the host becomes connected. The worktrees of a remote
+ * repository cannot load while its host is offline, so they load again then.
+ */
+export function useOnHostConnected(repos: readonly string[], onConnected: (repos: string[]) => void): void {
+    const hosts = useHostStatuses();
+    const previous = useRef(new Map<string, HostConnectionState>());
+    const callback = useRef(onConnected);
+    callback.current = onConnected;
+    const reposRef = useRef(repos);
+    reposRef.current = repos;
+    useEffect(() => {
+        const connected = hosts
+            .filter(status => status.connection === 'connected' && previous.current.get(status.config.id) !== 'connected')
+            .map(status => status.config.id);
+        previous.current = new Map(hosts.map(status => [status.config.id, status.connection]));
+        if (connected.length === 0) return;
+        const wanted = reposRef.current.filter(repo => {
+            const id = remoteHostOf(repo);
+            return id !== undefined && connected.includes(id);
+        });
+        if (wanted.length > 0) callback.current(wanted);
+    }, [hosts]);
+}

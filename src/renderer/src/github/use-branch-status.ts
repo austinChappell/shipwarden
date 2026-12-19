@@ -1,3 +1,4 @@
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import type { BranchStatus, BranchSummary } from '@shared/github';
 import { keyRoots } from '../query-client';
@@ -25,7 +26,9 @@ export function branchSummariesQuery(repo: string) {
         queryKey: branchSummariesKey(repo),
         queryFn: () => window.shipwarden.github.branchSummaries(repo),
         staleTime: SUMMARIES_POLL_MS,
-        refetchInterval: SUMMARIES_POLL_MS
+        refetchInterval: SUMMARIES_POLL_MS,
+        // Git does not run on SSH hosts in phase 1, so a remote repository has no branch summaries yet.
+        enabled: !isRemoteWorkspacePath(repo)
     };
 }
 
@@ -58,7 +61,7 @@ export function useBranchStatus(root: string | undefined, active: boolean): Bran
     const query = useQuery({
         queryKey: branchStatusKey(root),
         queryFn: () => window.shipwarden.github.status(root!),
-        enabled: !!root && active
+        enabled: !!root && active && !isRemoteWorkspacePath(root)
     });
 
     const refresh = async () => {

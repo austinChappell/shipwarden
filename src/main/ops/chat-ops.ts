@@ -2,7 +2,8 @@ import { basename } from 'path';
 import type { CliPageRequest, CliResult } from '@shared/cli';
 import { pluralize } from '@shared/format';
 import type { ItemChatSnapshot, ItemChatSubject } from '@shared/item-chat';
-import type { PromptRepo } from '@shared/plans';
+import { localPromptRepos, type PromptRepo } from '@shared/plans';
+import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
@@ -33,6 +34,12 @@ async function targetOf(call: OpCall): Promise<ChatTarget> {
     const repos = ((await projectOfPlan(call, plan))?.repos ?? []).map(path => ({ name: basename(path), path }));
     if (call.spec.name === 'chat.send' && repos.length === 0) {
         throw new CliError('badRequest', 'The project of the plan has no repositories. Add a repository to the project first.');
+    }
+    if (call.spec.name === 'chat.send' && localPromptRepos(repos).length === 0) {
+        throw new CliError(
+            'badRequest',
+            `The chat: ${REMOTE_NOT_AVAILABLE}. All repositories of the project of the plan are on SSH hosts. Add a local repository to the project first.`
+        );
     }
     return { subject: { kind: 'plan', id: plan.id }, label: `the plan "${clip(plan.title, 80)}"`, repos };
 }
