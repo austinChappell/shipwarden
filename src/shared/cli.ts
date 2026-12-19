@@ -148,6 +148,10 @@ export type CliPageRequest =
     /** Adds a script to a repository, or changes the script with the same ID. */
     | { action: 'script.save'; repoPath: string; script: RepoScript }
     | { action: 'worktree.remove'; repoPath: string; worktreePath: string; deleteBranch: boolean }
+    /** Links the worktree to the task, as "Link to Task…" of the worktree menu. The task loses its link to another worktree. */
+    | { action: 'worktree.task.link'; worktreePath: string; task: { connectionId: string; pluginId: string; id: string } }
+    /** Removes the task link of the worktree, as "Unlink Task" of the worktree menu. */
+    | { action: 'worktree.task.unlink'; worktreePath: string }
     | { action: 'agent.start'; repoPath: string; worktreePath: string; agentId?: string; prompt?: string }
     | { action: 'agent.send'; repoPath: string; worktreePath: string; prompt: string; sessionId?: string }
     | { action: 'automation.run'; automationId: string; repoPath?: string; worktreePath?: string }

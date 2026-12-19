@@ -7,7 +7,7 @@ import { normalizePlan } from '@shared/plans';
 import { pluralize } from '@shared/format';
 import { withPullRequest } from '@shared/pr-groups';
 import type { RepoScript } from '@shared/settings';
-import { taskPrompt } from '@shared/tasks';
+import { taskPrompt, type Task } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import type { CreatedWorktree, Worktree } from '@shared/worktrees';
 import { automationListQuery } from '../automations/automation-queries';
@@ -59,6 +59,10 @@ export interface CliBridgeActions extends Pick<PhoneStartActions, 'startTaskQuie
     saveScript(repoPath: string, script: RepoScript): Promise<void>;
     /** Links a new worktree to a task and moves the task to its start status. See `useWorktreeActions`. */
     beginTaskWork(worktreePath: string, start: TaskStart, status?: string | null, agentName?: string): Promise<void>;
+    /** Links a worktree to a task. See `useWorktreeActions`. */
+    linkTask(worktreePath: string, task: Task, connectionId: string, pluginId: string): Promise<void>;
+    /** Removes the task link of a worktree. See `useWorktreeActions`. */
+    unlinkTask(worktreePath: string): Promise<void>;
 }
 
 async function findWorktree(repoPath: string, worktreePath: string): Promise<Worktree> {
@@ -112,6 +116,16 @@ export async function runCliRequest(
             const message = await actions.removeWorktreeQuietly(request.repoPath, worktree, request.deleteBranch);
             return { message, worktreePath: worktree.path };
         }
+        case 'worktree.task.link': {
+            const { connectionId, pluginId, id } = request.task;
+            const task = await findTask(connectionId, id);
+            // The newest render has the newest task links, so the old link of the task goes away.
+            await latest().linkTask(request.worktreePath, task, connectionId, pluginId);
+            return { message: `Linked ${request.worktreePath} to ${task.key ? `${task.key} ` : ''}"${task.title}".`, worktreePath: request.worktreePath };
+        }
+        case 'worktree.task.unlink':
+            await actions.unlinkTask(request.worktreePath);
+            return { message: `Removed the task link of ${request.worktreePath}.`, worktreePath: request.worktreePath };
         case 'script.save':
             await latest().saveScript(request.repoPath, request.script);
             return { message: `Saved the script "${request.script.name}".` };

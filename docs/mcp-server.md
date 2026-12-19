@@ -137,7 +137,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 
 | Area | Tools |
 | --- | --- |
-| Projects and worktrees | `project_list`, `worktree_create`, `worktree_remove` |
+| Projects and worktrees | `project_list`, `worktree_create`, `worktree_remove`, `worktree_task_link`, `worktree_task_unlink` |
 | Scripts of a repository | `script_list`, `script_add`, `script_update` |
 | Agents | `agent_list`, `agent_start`, `agent_send`, `agent_wait`, `agent_answer`, `agent_stop` |
 | Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_duplicate`, `plan_remove`, `plan_pr_add`, `plan_decision_confirm`, `plan_task_target`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
