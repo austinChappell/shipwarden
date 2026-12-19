@@ -147,7 +147,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 | Chats about a plan or a PR group | `chat_send`, `chat_get`, `chat_apply`, `chat_stop`, `chat_clear` |
 | Automations | `automation_list`, `automation_get`, `automation_create`, `automation_save`, `automation_status`, `automation_station`, `automation_remove`, `automation_run` |
 | Factories and blueprints | `factory_list`, `factory_get`, `factory_create`, `factory_update`, `factory_remove`, `factory_map`, `blueprint_list`, `blueprint_get`, `blueprint_apply`, `blueprint_export` |
-| Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_review`, `pr_merge`, `pr_update`, `pr_reviewer_request`, `pr_reply` |
+| Pull requests | `pr_list`, `pr_get`, `pr_checks`, `pr_stack`, `pr_queue`, `pr_review`, `pr_merge`, `pr_update`, `pr_reviewer_request`, `pr_reply` |
 | Agent reviews | `review_run`, `review_approve`, `review_get`, `review_reviewers` |
 | Tasks | `task_connections`, `task_list`, `task_get`, `task_progress`, `task_pr_list`, `task_pr_link`, `task_pr_unlink`, `task_create`, `task_update`, `task_status`, `task_comment` |
 

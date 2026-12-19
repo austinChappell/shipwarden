@@ -61,7 +61,7 @@ import { SeenStore } from './seen-store';
 import { SnoozeStore } from './snooze-store';
 import { AnswersStore, CodeAnswersStore } from './answers-store';
 import { ReviewCheckouts } from './review/review-checkouts';
-import { pullRequestStack } from './source-host';
+import { pullRequestMergeQueue, pullRequestStack } from './source-host';
 import { ReviewProviders } from './review-providers';
 import { UsageService } from './usage/usage-service';
 import { PushSender } from './push/push-notifier';
@@ -848,6 +848,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 get: async (target, number) => (await reviewProviders.for(target)).pullRequest(target, number),
                 checks: async (target, sha) => (await reviewProviders.for(target)).checks(target, sha),
                 stack: async (target, current) => pullRequestStack(await reviewProviders.for(target), target, current),
+                mergeQueue: async (target, branch) => pullRequestMergeQueue(await reviewProviders.for(target), target, branch),
                 review: async (target, number, headSha, event, body) =>
                     (await reviewProviders.for(target)).submitReview(target, number, headSha, event, body, []),
                 merge: async (target, number, headSha, method) => {

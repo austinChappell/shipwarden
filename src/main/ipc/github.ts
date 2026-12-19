@@ -16,7 +16,7 @@ import type {
 import type { ReviewProviderChange, ReviewProviderKind } from '@shared/review-providers';
 import type { Snooze } from '@shared/snooze';
 import { stackEntryFrom } from '@shared/pr-stack';
-import { pullRequestStack } from '../source-host';
+import { pullRequestMergeQueue, pullRequestStack } from '../source-host';
 import type { Services } from '../services';
 import { approvalTargetOf, isWebUrl, newPullRequestOf, onlyStrings, optionalString, repoRefOf } from './args';
 
@@ -107,6 +107,10 @@ export function registerGitHubIpc({ reviewProviders, seen, snoozes, stats }: Pic
         const entry = stackEntryFrom(current);
         if (!entry) throw new Error('The pull request of the stack is not valid.');
         return pullRequestStack(await host(target), target, entry);
+    });
+    ipcMain.handle(IpcChannels.githubMergeQueue, async (_event, target: RepoTarget, branch: unknown) => {
+        if (typeof branch !== 'string' || !branch) throw new Error('The branch of the merge queue is not valid.');
+        return pullRequestMergeQueue(await host(target), target, branch);
     });
     ipcMain.handle(IpcChannels.githubIssueReference, async (_event, target: RepoTarget, number: number) =>
         (await host(target)).issueReference(target, Number(number))

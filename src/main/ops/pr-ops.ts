@@ -12,6 +12,7 @@ import type {
 } from '@shared/github';
 import { reReviewers, reviewedBy } from '@shared/re-review';
 import { stackEntryOf, stackText } from '@shared/pr-stack';
+import { aheadOf, mergeQueueText } from '@shared/merge-queue';
 import { CliError } from '../cli/cli-server';
 import { appliedChange, changeText, clip, pullRequestChanges, pullRequestSummary, threadOf, type McpWorktree } from '../mcp/tools';
 import { findRepo, type OpCall, type OpHandler } from './ops-runner';
@@ -161,6 +162,28 @@ export const PR_OPS: Record<string, OpHandler> = {
         const stack = await call.service.pullRequests.stack(place.target, stackEntryOf(pr));
         if (!stack) throw new CliError('badRequest', `The code host of "${place.label}" has no stacks. Only GitHub has stacks.`);
         return { message: stackText(stack), current: stack.current, pullRequests: stack.items, others: stack.others };
+    },
+
+    async 'pr.queue'(call) {
+        const { place, pr } = await pullRequestOf(call);
+        const queue = await call.service.pullRequests.mergeQueue(place.target, pr.baseRefName);
+        if (!queue) {
+            throw new CliError(
+                'badRequest',
+                `${pr.baseRefName} in "${place.label}" has no merge queue. Only GitHub has merge queues, and only on branches with the rule.`
+            );
+        }
+        const ahead = aheadOf(queue, pr.number);
+        return {
+            message: mergeQueueText(queue, pr.number),
+            number: pr.number,
+            branch: queue.branch,
+            url: queue.url,
+            total: queue.total,
+            inQueue: ahead !== undefined,
+            ahead: ahead?.length ?? null,
+            pullRequests: queue.items
+        };
     },
 
     async 'pr.review'(call) {

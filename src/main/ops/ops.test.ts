@@ -198,6 +198,27 @@ function setup(options: SetupOptions = {}) {
                 current: current.number,
                 others: 0
             }),
+            mergeQueue: async (_target, branch) =>
+                branch === 'main'
+                    ? {
+                          branch,
+                          url: null,
+                          total: 2,
+                          items: [
+                              {
+                                  position: 1,
+                                  state: 'AWAITING_CHECKS',
+                                  number: 5,
+                                  title: 'Ahead',
+                                  url: '',
+                                  author: 'bo',
+                                  enqueuedAt: null,
+                                  estimatedSeconds: 120
+                              },
+                              { position: 2, state: 'QUEUED', number: 7, title: 'Login', url: '', author: 'me', enqueuedAt: null, estimatedSeconds: null }
+                          ]
+                      }
+                    : null,
             review: async (_target, number, _sha, event) => void prCalls.push(`review #${number} ${event}`),
             merge: async (_target, number, sha, method) => void prCalls.push(`merge #${number} ${sha} ${method}`),
             change: async () => undefined,
@@ -1223,6 +1244,19 @@ describe('the pull request operations', () => {
         expect(result.message).toContain('Stack of 2 pull requests, the top first:');
         expect(result.message).toContain('→ #7');
         expect(result.current).toBe(7);
+    });
+
+    it('returns the merge queue of the base branch of a pull request', async () => {
+        const { run } = setup();
+        const result = await run('pr.queue');
+        expect(result.message).toContain('1 pull request in front of #7 in the merge queue of main.');
+        expect(result.message).toContain('→ 2. #7');
+        expect(result).toMatchObject({ inQueue: true, ahead: 1, total: 2 });
+    });
+
+    it('fails for a base branch without a merge queue', async () => {
+        const { run } = setup({ pullRequest: { ...pullRequest, baseRefName: 'dev' } });
+        await expect(run('pr.queue')).rejects.toThrow('has no merge queue');
     });
 
     it('needs a number outside a worktree with a pull request', async () => {

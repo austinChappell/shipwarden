@@ -21108,6 +21108,25 @@ body.resizing-rows * {
     outline-offset: -2px;
 }
 
+/* The merge queue card reuses the rows of the stack card. The place in the queue is before the number. */
+.merge-queue-position {
+    flex: none;
+    width: 20px;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 12px;
+    color: var(--muted);
+    text-align: right;
+}
+
+.merge-queue .pr-stack-open {
+    gap: 12px;
+}
+
+.merge-queue-muted {
+    color: var(--muted);
+    font-size: 12px;
+}
+
 /* The progress of a task, as a delivery tracker: the stations of the factory line on one track. The steps before the
    current step are done. A narrow window scrolls the track. Each state uses a status color, never the accent. */
 .task-track {

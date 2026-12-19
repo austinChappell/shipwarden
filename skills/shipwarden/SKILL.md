@@ -67,7 +67,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden factory update <factory> --add-repo <repo>` / `--add-automation <id>` / `--remove-automation <id>` | Changes the repositories or the automations of a factory |
 | `shipwarden automation station <automation> <station>` | Moves an automation to a station of the factory map (`none`: no station, `auto`: the station of the trigger) |
 | `shipwarden blueprint export --factory "<name>"` | Shares a factory as one file |
-| `shipwarden pr list` / `pr get [n]` / `pr checks [n]` / `pr stack [n]` | Reads the pull requests of a repository, and the stack of a pull request |
+| `shipwarden pr list` / `pr get [n]` / `pr checks [n]` / `pr stack [n]` / `pr queue [n]` | Reads the pull requests of a repository, the stack of a pull request, and the pull requests in front of it in the merge queue |
 | `shipwarden pr review [n] --event approve` / `pr merge [n] [--method squash]` / `pr update [n]` | Reviews, merges, or changes a pull request |
 | `shipwarden pr reviewer request [n] [--reviewers <login>]` | Asks for a review. Without `--reviewers`, asks the users that reviewed the pull request for a new review |
 | `shipwarden review run [n] [--reviewers <id>] [--rounds <0-3>] [--wait]` / `review get [n]` / `review reviewers` / `group review run <group> [--reviewers <id>] [--wait]` | Runs an agent review of a pull request or of a PR group in the window: specialist reviewers as separate agents, then check rounds. The comments wait in the review of the user. Nothing goes to the code host |
