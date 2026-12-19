@@ -1,7 +1,7 @@
 import { execFileSync } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { connect } from 'net';
+import { connect, createServer } from 'net';
 import { join, posix } from 'path';
 import { PassThrough } from 'stream';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
-import { runBridge } from './bridge';
+import { connectToDaemon, runBridge } from './bridge';
 import { startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
 import { canUseSystemd, daemonEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
@@ -169,6 +169,33 @@ describe('the start of the daemon', () => {
             PATH: '/bin',
             SHIPWARDEN_WORKTREES_DIR: '/w'
         });
+    });
+});
+
+describe('the socket folder of the bridge', () => {
+    it('does not connect when the socket folder is not a private folder of this user', async () => {
+        // realpath: on macOS, the temporary folder is a link.
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'swr-trap-')));
+        const trap = join(root, 'trap');
+        mkdirSync(trap);
+        const link = join(root, 'run');
+        symlinkSync(trap, link);
+        // A process of another user listens on the socket in the folder that the link points to.
+        let connections = 0;
+        const server = createServer(socket => {
+            connections++;
+            socket.destroy();
+        });
+        await new Promise<void>(resolve => server.listen(join(trap, 'runtime.sock'), resolve));
+        try {
+            await expect(connectToDaemon({ socketPath: join(link, 'runtime.sock'), startDaemon: async () => undefined, timeoutMs: 500 })).rejects.toThrow(
+                'is not a folder'
+            );
+            expect(connections).toBe(0);
+        } finally {
+            await new Promise(resolve => server.close(resolve));
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 });
 

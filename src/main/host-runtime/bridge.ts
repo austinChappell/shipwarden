@@ -69,22 +69,19 @@ function releaseLock(lockPath: string): void {
 /**
  * Connects to the daemon. When no daemon listens, it starts one and waits until it listens.
  * A lock file stops two bridges from starting two daemons at the same time.
- * @throws An `Error` when no daemon listens after the time limit.
+ * @throws An `Error` when the socket folder is not a folder of this user, or when no daemon listens after the time limit.
  */
 export async function connectToDaemon(options: Pick<BridgeOptions, 'socketPath' | 'startDaemon' | 'timeoutMs'>): Promise<Socket> {
     const deadline = Date.now() + (options.timeoutMs ?? 15_000);
     const lockPath = `${options.socketPath}.lock`;
     let started = false;
-    let folderReady = false;
+    // Check the folder before the first connect. The name of a folder in /tmp is not secret. Another user can make it
+    // first and listen on the socket to get the token and the terminal input. Only this user can open the folder.
+    ensurePrivateFolder(dirname(options.socketPath));
     while (Date.now() < deadline) {
         const socket = await tryConnect(options.socketPath);
         if (socket) {
             return socket;
-        }
-        if (!folderReady) {
-            // The lock file and the socket are in this folder. Only this user can open it.
-            ensurePrivateFolder(dirname(options.socketPath));
-            folderReady = true;
         }
         if (!started && takeLock(lockPath)) {
             try {
