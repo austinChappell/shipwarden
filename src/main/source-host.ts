@@ -25,6 +25,7 @@ import type {
 } from '@shared/github';
 import type { WorkflowRun } from '@shared/pipelines';
 import { walkStack, type PullRequestStack, type StackPullRequest, type StackStep } from '@shared/pr-stack';
+import type { MergeQueue } from '@shared/merge-queue';
 import type { WorkflowJobSpec } from '@shared/workflow-graph';
 import { GitHubError } from './github/github-client';
 import type { GitHubService } from './github/github-service';
@@ -75,6 +76,11 @@ export interface SourceHost {
      * the stack of a pull request. Only a host with stacks has this method. Null skips that side.
      */
     stackStep?(target: RepoTarget, down: string | null, up: string | null): Promise<StackStep>;
+    /**
+     * Returns the merge queue of a base branch, the next to merge first. Returns null when the branch has no merge
+     * queue. Only a host with merge queues has this method.
+     */
+    mergeQueue?(target: RepoTarget, branch: string): Promise<MergeQueue | null>;
     /** The issue or the pull request with the number. A host without this feature returns null. */
     issueReference(target: RepoTarget, number: number): Promise<IssueReference | null>;
     checks(target: RepoTarget, sha: string): Promise<CheckRun[]>;
@@ -215,6 +221,9 @@ export class GitHubHost implements SourceHost {
     async stackStep(target: RepoTarget, down: string | null, up: string | null) {
         return this.github.stackStep(await this.repoOf(target), down, up);
     }
+    async mergeQueue(target: RepoTarget, branch: string) {
+        return this.github.mergeQueue(await this.repoOf(target), branch);
+    }
     async workflowJobs(target: RepoTarget, path: string, sha: string) {
         return this.github.workflowJobs(await this.repoOf(target), path, sha);
     }
@@ -239,4 +248,12 @@ export class GitHubHost implements SourceHost {
 export async function pullRequestStack(host: SourceHost, target: RepoTarget, current: StackPullRequest): Promise<PullRequestStack | null> {
     const step = host.stackStep?.bind(host);
     return step ? walkStack(current, (down, up) => step(target, down, up)) : null;
+}
+
+/**
+ * Returns the merge queue of a base branch, the next to merge first. Returns null when the branch has no merge queue,
+ * or when the host has no merge queues. The page and the operation `pr.queue` both use this function.
+ */
+export async function pullRequestMergeQueue(host: SourceHost, target: RepoTarget, branch: string): Promise<MergeQueue | null> {
+    return host.mergeQueue ? host.mergeQueue(target, branch) : null;
 }

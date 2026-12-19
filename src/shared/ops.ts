@@ -1046,6 +1046,14 @@ export const OPS: readonly OpSpec[] = [
         params: [PR_NUMBER, PR_REPO, WORKTREE]
     },
     {
+        name: 'pr.queue',
+        title: 'Get the merge queue of a pull request',
+        description:
+            'Returns the merge queue of the base branch of a pull request. The list shows each pull request in the queue, the next to merge first, with its state and the estimate of the time to the merge. The result tells how many pull requests are in front of the pull request. Only GitHub has merge queues.',
+        kind: 'read',
+        params: [PR_NUMBER, PR_REPO, WORKTREE]
+    },
+    {
         name: 'pr.review',
         title: 'Review a pull request',
         description: 'Submits a review of a pull request: approve it, request changes, or add a comment.',

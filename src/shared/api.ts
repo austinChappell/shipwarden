@@ -40,6 +40,7 @@ import type {
     Workflow
 } from './github';
 import type { PullRequestStack, StackPullRequest } from './pr-stack';
+import type { MergeQueue } from './merge-queue';
 import type { ReviewProviderChange, ReviewProviderInfo, ReviewProviderKind, ReviewTokenSource } from './review-providers';
 import type { LspInstallState, LspMissingServer, LspServerInfo, LspServerMessage } from './lsp';
 import type { ConnectionChange, ConnectionInfo, PluginInfo, Task, TaskLink, TaskScope, TaskSource } from './tasks';
@@ -453,6 +454,8 @@ export interface ShipWardenApi {
          * no stacks.
          */
         pullRequestStack(target: RepoTarget, current: StackPullRequest): Promise<PullRequestStack | null>;
+        /** The merge queue of a base branch, the next to merge first. Null when the branch or the host has no merge queue. */
+        mergeQueue(target: RepoTarget, branch: string): Promise<MergeQueue | null>;
         /** Changes the details, the base branch, an assignee, a reviewer or a label of a pull request. */
         changePullRequest(target: RepoTarget, number: number, change: PullRequestChange): Promise<void>;
         /** The repositories of all GitHub providers that are on, each in the organizations of its scope. */
@@ -1090,6 +1093,7 @@ export const IpcChannels = {
     githubIssueReferences: 'github:issueReferences',
     githubIssueReference: 'github:issueReference',
     githubPullRequestStack: 'github:pullRequestStack',
+    githubMergeQueue: 'github:mergeQueue',
     githubChangePullRequest: 'github:changePullRequest',
     githubRepositories: 'github:repositories',
     githubRepoOf: 'github:repoOf',

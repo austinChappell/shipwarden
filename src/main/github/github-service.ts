@@ -30,6 +30,7 @@ import type { DashboardPullRequests, PipelineApprovalItem, PullRequestCommentIte
 import type { WorkflowRun } from '@shared/pipelines';
 import type { WorkflowJobSpec } from '@shared/workflow-graph';
 import type { StackStep } from '@shared/pr-stack';
+import type { MergeQueue } from '@shared/merge-queue';
 import type { RepoPullRequests } from '@shared/review-queue';
 import type { GitHubClient } from './github-client';
 import * as actions from './actions';
@@ -38,6 +39,7 @@ import { headOf, resolvePullTarget, setPullRequestInto, type PullTarget } from '
 import { DashboardLoader } from './dashboard-loader';
 import * as pulls from './pull-requests';
 import { fetchStackStep } from './pr-stack';
+import { fetchMergeQueue } from './merge-queue';
 import { fetchRepoPullRequests } from './repo-pull-requests';
 import * as reviews from './review-actions';
 import { commentOnGitHub, uploadToGitHub, type UploadFile } from '../screenshots/screenshot-upload';
@@ -210,6 +212,11 @@ export class GitHubService {
     /** Returns the pull request whose head branch is `down`, and the open pull requests whose base branch is `up`. */
     async stackStep(repo: RepoRef, down: string | null, up: string | null): Promise<StackStep> {
         return fetchStackStep(this.client, repo, down, up);
+    }
+
+    /** Returns the merge queue of a branch, the next to merge first. Returns null when the branch has no merge queue. */
+    async mergeQueue(repo: RepoRef, branch: string): Promise<MergeQueue | null> {
+        return fetchMergeQueue(this.client, repo, branch);
     }
 
     /** Returns the issue or the pull request with the number, or null when the repository has no item with the number. */

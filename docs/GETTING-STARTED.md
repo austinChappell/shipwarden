@@ -179,7 +179,8 @@ add a reaction to a comment.
 
 In the Review view, you can **Approve**, **Request changes** or **Comment**. When the pull request is ready, click
 **Merge pull request**, **Squash and merge** or **Rebase and merge**. If you cannot merge yet, click **Enable
-auto-merge**. If the base branch uses a GitHub merge queue, click **Merge when ready**.
+auto-merge**. If the base branch uses a GitHub merge queue, click **Merge when ready**. While the pull request is in
+the queue, the **Merge queue** card under the summary shows the pull requests in front of it.
 
 Click the title of a pull request to change it. Use the base branch menu to change the base branch.
 

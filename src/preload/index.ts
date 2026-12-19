@@ -187,6 +187,7 @@ const api: ShipWardenApi = {
         issueReferences: (target, query) => ipcRenderer.invoke(IpcChannels.githubIssueReferences, target, query),
         issueReference: (target, number) => ipcRenderer.invoke(IpcChannels.githubIssueReference, target, number),
         pullRequestStack: (target, current) => ipcRenderer.invoke(IpcChannels.githubPullRequestStack, target, current),
+        mergeQueue: (target, branch) => ipcRenderer.invoke(IpcChannels.githubMergeQueue, target, branch),
         changePullRequest: (target, number, change) => ipcRenderer.invoke(IpcChannels.githubChangePullRequest, target, number, change),
         repositories: () => ipcRenderer.invoke(IpcChannels.githubRepositories),
         repoOf: root => ipcRenderer.invoke(IpcChannels.githubRepoOf, root),

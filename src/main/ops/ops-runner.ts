@@ -20,6 +20,7 @@ import type {
 import type { AgentPullRequestChange } from '@shared/mcp';
 import { checkOpInput, findOp, opApproval, type OpSpec } from '@shared/ops';
 import type { PullRequestStack, StackPullRequest } from '@shared/pr-stack';
+import type { MergeQueue } from '@shared/merge-queue';
 import type { Plan } from '@shared/plans';
 import type { PrGroup } from '@shared/pr-groups';
 import type { Project } from '@shared/projects';
@@ -53,6 +54,8 @@ export interface OpsPullRequests {
     checks(target: RepoTarget, sha: string): Promise<CheckRun[]>;
     /** The stack of a pull request, the bottom first. Null when the host has no stacks. */
     stack(target: RepoTarget, current: StackPullRequest): Promise<PullRequestStack | null>;
+    /** The merge queue of a base branch, the next to merge first. Null when the branch or the host has no merge queue. */
+    mergeQueue(target: RepoTarget, branch: string): Promise<MergeQueue | null>;
     review(target: RepoTarget, number: number, headSha: string, event: ReviewEvent, body: string): Promise<void>;
     merge(target: RepoTarget, number: number, headSha: string, method: MergeMethod): Promise<void>;
     change(target: RepoTarget, number: number, change: PullRequestChange): Promise<void>;

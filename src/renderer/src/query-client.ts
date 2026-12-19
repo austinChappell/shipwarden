@@ -55,6 +55,8 @@ export const keyRoots = {
     issueReference: ['github', 'issueReference'],
     /** The stack of a pull request, by repository, number, and branches. */
     pullRequestStack: ['github', 'pullRequestStack'],
+    /** The merge queue of a base branch, by repository, branch, and the place of the pull request in the queue. */
+    mergeQueue: ['github', 'mergeQueue'],
     /** The one-sentence summary of a pull request from an agent, by worktree, number and head commit. The automations use it. */
     pullRequestSummary: ['automations', 'pullRequestSummary'],
     /** The pull request and CI state of each branch of a repository. */
