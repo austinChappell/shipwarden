@@ -12,6 +12,7 @@ import {
     MessageSquareText,
     Network,
     Palette,
+    Server,
     Smartphone,
     SquareTerminal,
     X,
@@ -29,6 +30,7 @@ import { ReviewStrictnessGroup } from './ReviewStrictnessSettings';
 import { ReviewSwarmGroup } from './ReviewSwarmSettings';
 import { DashboardSettings } from './DashboardSettings';
 import { NetworkSettings } from './NetworkSettings';
+import { HostsSettings } from './HostsSettings';
 import { MobileSettings } from './MobileSettings';
 import { SlackSettings } from './SlackSettings';
 import { NotificationSettings } from './NotificationSettings';
@@ -56,6 +58,7 @@ type FixedSection =
     | 'keyboard'
     | 'terminal'
     | 'network'
+    | 'hosts'
     | 'mobile'
     | 'slack'
     | 'about';
@@ -75,6 +78,7 @@ export const SETTINGS_SECTIONS: { id: FixedSection; label: string; icon: LucideI
     { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
     { id: 'terminal', label: 'Terminal', icon: SquareTerminal },
     { id: 'network', label: 'Network', icon: Network },
+    { id: 'hosts', label: 'Hosts', icon: Server },
     { id: 'mobile', label: 'Mobile', icon: Smartphone, badge: 'Beta' },
     { id: 'slack', label: 'Slack', icon: Hash, badge: 'Beta' },
     { id: 'about', label: 'About', icon: Info }
@@ -311,6 +315,7 @@ export function SettingsView({ settings, mode, terminal, repos, section: section
                         {current.id === 'worktrees' && <WorktreeSettings settings={settings} repos={repos} onSave={onSave} />}
                         {current.id === 'notifications' && <NotificationSettings settings={settings} onSave={onSave} />}
                         {current.id === 'network' && <NetworkSettings settings={settings} onSave={onSave} />}
+                        {current.id === 'hosts' && <HostsSettings terminal={terminal} />}
                         {current.id === 'mobile' && <MobileSettings settings={settings} onSave={onSave} />}
                         {current.id === 'slack' && <SlackSettings settings={settings} onSave={onSave} />}
                         {current.id === 'dashboard' && <DashboardSettings settings={settings} onSave={onSave} prefill={rulePrefill} />}

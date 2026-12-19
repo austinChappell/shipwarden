@@ -86,6 +86,8 @@ export const keyRoots = {
     updates: ['updates'],
     /** The state of the network certificates. */
     network: ['network'],
+    /** The SSH hosts of Settings › Hosts and the aliases of ~/.ssh/config. Local data: the main process sends each change. */
+    hosts: ['hosts'],
     /** The Slack connection state and the Slack channels. Only the channel list asks Slack, when the channel picker opens. */
     slack: ['slack'],
     /** The listening ports of each worktree, for the sidebar. */

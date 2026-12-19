@@ -99,6 +99,15 @@ describe('sshControlPath', () => {
         expect(sshControlPath(folder, ' build-box ')).toBe(path);
     });
 
+    it('gives a host with agent forwarding its own master, and keeps the old path without it', () => {
+        const path = sshControlPath('/ssh', 'build-box');
+        expect(sshControlPath('/ssh', 'build-box', '', false)).toBe(path);
+        expect(sshControlPath('/ssh', 'build-box', '', true)).not.toBe(path);
+        const target = { alias: 'build-box', agentForwarding: true, controlFolder: '/ssh' };
+        expect(sshArgs(target, 'true')).toContain(`ControlPath=${sshControlPath('/ssh', 'build-box', '', true)}`);
+        expect(sshMasterArgs(target)).toContain(`ControlPath=${sshControlPath('/ssh', 'build-box', '', true)}`);
+    });
+
     it('escapes a % of the folder', () => {
         expect(sshControlPath('/a%b', 'x')).toMatch(/^\/a%%b\//);
     });
@@ -356,7 +365,8 @@ describe('parseKillUserProcesses and parseLinger', () => {
 });
 
 describe('checkHostFacts', () => {
-    const facts: HostFacts = parsePreflight(preflightOutput(ubuntu));
+    // Linger is on, so the good host gets no note.
+    const facts: HostFacts = { ...parsePreflight(preflightOutput(ubuntu)), linger: true };
 
     it('accepts a good host', () => {
         expect(checkHostFacts(facts)).toMatchObject({ ok: true, problems: [] });
@@ -389,6 +399,13 @@ describe('checkHostFacts', () => {
 
     it('does not warn about logind when linger is on', () => {
         expect(checkHostFacts({ ...facts, killUserProcesses: true, linger: true }).problems).toEqual([]);
+    });
+
+    it('gives the linger command as a note when linger is off and logind does not stop the agents', () => {
+        const result = checkHostFacts({ ...facts, killUserProcesses: false, linger: false });
+        expect(result.ok).toBe(true);
+        expect(result.problems).toMatchObject([{ code: 'linger-off', level: 'note', command: 'loginctl enable-linger' }]);
+        expect(checkHostFacts({ ...facts, killUserProcesses: undefined, linger: undefined }).problems).toEqual([]);
     });
 });
 

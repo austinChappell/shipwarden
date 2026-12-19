@@ -313,6 +313,7 @@ app.on('before-quit', () => {
     // The terminal sessions stay in the PTY host. Only the connection closes.
     ptyHost.dispose();
     // The SSH links close. The daemons on the hosts keep the sessions.
+    services.hostSettings.dispose();
     services.sshHosts.dispose();
     void services.remote.stop();
     services.usage.stop();

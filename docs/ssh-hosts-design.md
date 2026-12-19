@@ -289,7 +289,7 @@ Options:
 
 ```text
 ssh -o ControlMaster=auto
-    -o ControlPath=<app data>/ssh/<hash>    (12 hex characters of the SHA-256 of the alias)
+    -o ControlPath=<app data>/ssh/<hash>    (12 hex characters of the SHA-256 of the alias and the agent forwarding)
     -o ControlPersist=10m
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3
     -o ConnectTimeout=15
@@ -301,6 +301,9 @@ ssh -o ControlMaster=auto
 - The ControlPath does not use `%C`. `%C` has 40 characters, and `ssh` adds 17 characters while it makes the master. With
   `~/Library/Application Support/ShipWarden/ssh/`, the path is then longer than the 104 bytes of macOS. When the app data
   folder is too long for the short name too, the folder is `/tmp/sw-<uid>-ssh-<hash>` with mode 0700.
+- A master keeps the agent forwarding of its first connection, and sshd gives its agent socket to each later session
+  of that connection. So the hash includes the agent forwarding, and a host with agent forwarding gets its own master.
+  When the user changes the setting, the app connects through the new master and stops the old master.
 - `user@host:port` becomes `ssh://user@host:port`, because `ssh` does not read a port after a colon.
 
 - `BatchMode=yes` stops each prompt for a password, a passphrase, or an unknown host key. The app never types into
@@ -362,6 +365,14 @@ replace `spawnHost`, so this is a small change.
   continues with `BatchMode=yes` through it. The tab closes when the master is ready.
 - **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: root on the
   host can use the forwarded agent. Git on the host can need it for `git fetch` and `git push` over SSH.
+- **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
+  preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
+  linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in
+  terminal" runs `exec /usr/bin/ssh -o ControlMaster=yes … -N <host>` in a local terminal session under the host row.
+  The app runs `ssh -O check` each second. When the master is ready, the app checks the host again and connects. Remove
+  stops the connection and the master (`ssh -O exit`), and removes the entry from `hosts.json`. The files on the host
+  stay.
+- Hosts are a setup screen, as the connections of the task managers. So they have no CLI command and no MCP tool.
 
 ### Reconnect
 
@@ -404,6 +415,9 @@ order:
    - With logind `KillUserProcesses=yes` (the default on some distributions), the end of the last session stops this
      process. The preflight check reads the logind setting and warns: "Agents stop when you log out of the host. Run
      `loginctl enable-linger` on the host to keep them alive."
+
+When linger is off and logind does not stop the processes, the check gives a note with the same command: without
+linger, systemd does not keep the runtime.
 
 The app does not run `loginctl enable-linger` itself. The command changes the system state, and on some hosts it needs
 the password. The preflight warning tells the user the command.

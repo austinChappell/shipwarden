@@ -93,10 +93,11 @@ export interface HostFacts {
     agents: PreflightAgent[];
 }
 
-/** One result of the preflight check. An error stops the install. A warning does not. */
+/** One result of the preflight check. */
 export interface PreflightProblem {
-    level: 'error' | 'warning';
-    code: 'not-linux' | 'architecture' | 'musl' | 'old-glibc' | 'unknown-libc' | 'no-git' | 'no-curl' | 'kill-user-processes' | 'no-agents';
+    /** An error stops the install. A warning or a note does not. A note only tells the user about a better setup. */
+    level: 'error' | 'warning' | 'note';
+    code: 'not-linux' | 'architecture' | 'musl' | 'old-glibc' | 'unknown-libc' | 'no-git' | 'no-curl' | 'kill-user-processes' | 'linger-off' | 'no-agents';
     message: string;
     /** A command that the user can run on the host to correct the problem. */
     command?: string;
@@ -107,4 +108,81 @@ export interface HostPreflight {
     problems: PreflightProblem[];
     /** True when the check found no error. */
     ok: boolean;
+}
+
+/** The command that keeps the processes of the user alive after the last logout (`docs/ssh-hosts-design.md`, section 6). */
+export const ENABLE_LINGER_COMMAND = 'loginctl enable-linger';
+
+/**
+ * The result of the last check of a host in Settings › Hosts:
+ * - unchecked: the app did not check the host yet.
+ * - checking: the check is running.
+ * - done: SSH connected, and `preflight` has the result.
+ * - failed: SSH cannot connect. `connectInTerminal` is true when the user can correct it in a terminal.
+ */
+export type HostCheck =
+    | { state: 'unchecked' }
+    | { state: 'checking' }
+    | { state: 'done'; preflight: HostPreflight; checkedAt: number }
+    | { state: 'failed'; error: string; connectInTerminal: boolean; checkedAt: number };
+
+/** One host of Settings › Hosts: the config, the state of the connection, and the last check. */
+export interface HostStatus {
+    config: HostConfig;
+    connection: HostConnectionState;
+    /** Why the last connection failed or dropped. */
+    connectionError?: string;
+    check: HostCheck;
+    /**
+     * The local terminal session of "Connect in terminal", while the user logs in. It is empty when no login is open.
+     * The app removes it when the SSH master is ready or when the session ends.
+     */
+    loginSessionId?: string;
+}
+
+const SSH_ALIAS = /^[A-Za-z0-9._@:%[\]-]+$/;
+
+/**
+ * True when the text can be an SSH host: an alias of `~/.ssh/config`, `user@host`, or `user@host:port`. It does not start
+ * with "-", and it has no space and no shell character. `sshDestination` also checks the port.
+ */
+export function isSshAlias(value: string): boolean {
+    const text = value.trim();
+    return text !== '' && !text.startsWith('-') && SSH_ALIAS.test(text);
+}
+
+/** The input of "Add host" in Settings › Hosts. */
+export interface HostAddInput {
+    /** An alias of `~/.ssh/config`, `user@host`, or `user@host:port`. */
+    alias: string;
+}
+
+/**
+ * Returns a new host ID for an alias: the alias in lowercase with only letters, digits, "-", and "_". When another host
+ * has the ID, the function adds "-2", "-3", and so on. The result is never "local".
+ */
+export function hostIdFor(alias: string, existing: Iterable<string>): string {
+    const taken = new Set(existing);
+    const base =
+        alias
+            .trim()
+            .toLowerCase()
+            .replace(/^[^@]*@/, '')
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40) || 'host';
+    const start = base === 'local' ? 'local-host' : base;
+    if (!taken.has(start)) return start;
+    for (let n = 2; ; n++) {
+        const candidate = `${start}-${n}`;
+        if (!taken.has(candidate)) return candidate;
+    }
+}
+
+/** Returns the text of the check of a host for a status chip: "Ready", "Checking", and so on. */
+export function hostCheckLabel(check: HostCheck): string {
+    if (check.state === 'unchecked') return 'Not checked';
+    if (check.state === 'checking') return 'Checking';
+    if (check.state === 'failed') return 'Cannot connect';
+    return check.preflight.ok ? 'Ready' : 'Not supported';
 }
