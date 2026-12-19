@@ -59,7 +59,12 @@ if [ "$STATUS" -ne 2 ]; then
     exit 1
 fi
 SOCKET="$WORK/test.sock"
-./bin/swr daemon "$SOCKET" > "$WORK/daemon.log" 2>&1 &
+# The daemon does not start without the token file. Make one in a temporary home folder, as an install does.
+TEST_HOME="$WORK/home"
+mkdir -p "$TEST_HOME/.shipwarden/host"
+chmod 700 "$TEST_HOME/.shipwarden" "$TEST_HOME/.shipwarden/host"
+(umask 077 && echo smoke-test-token > "$TEST_HOME/.shipwarden/host/token")
+HOME="$TEST_HOME" ./bin/swr daemon "$SOCKET" > "$WORK/daemon.log" 2>&1 &
 DAEMON=$!
 TRIES=0
 until [ -S "$SOCKET" ]; do
