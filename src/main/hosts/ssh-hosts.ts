@@ -81,7 +81,9 @@ export function forgetOnRuntimeError(transport: HostTransport, forget: () => voi
                 throw error;
             }
         },
-        run: (command, options) => transport.run(command, options)
+        run: (command, options) => transport.run(command, options),
+        // A channel to an older build does not change the folder of the current build.
+        ...(transport.openBuild ? { openBuild: transport.openBuild.bind(transport) } : {})
     };
 }
 

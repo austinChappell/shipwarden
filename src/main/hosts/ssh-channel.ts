@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { posix } from 'path';
 import { loginShellSshAuthSock } from '../shell-env';
 import { SSH_BINARY, shellQuote, sshArgs, sshEnv, type SshTarget } from './ssh-args';
 import { runSshCommand, type SshCommandOptions, type SshCommandResult } from './ssh-command';
@@ -26,6 +27,12 @@ export interface HostTransport {
      * @throws An `Error` when `ssh` cannot connect, or when the runtime is not installed.
      */
     open(): Promise<HostChannel>;
+    /**
+     * Opens a channel to the daemon of an older build on its socket. It runs the `swr` of that build, which is in the
+     * folder next to the folder of the current build. The install keeps that folder while the daemon runs.
+     * @throws An `Error` when the build ID is not valid or `ssh` cannot start.
+     */
+    openBuild?(buildId: string, socketPath: string): Promise<HostChannel>;
     /**
      * Reads the token that each app sends in `hello`.
      * @throws An `Error` when `ssh` fails or the token file is empty.
@@ -60,6 +67,11 @@ export function sshTransport(target: SshTarget, options: SshTransportOptions): H
         async open() {
             const folder = await options.runtimeFolder();
             return openSshChannel(target, `${shellQuote(`${folder}/bin/swr`)} connect`, ssh);
+        },
+        async openBuild(buildId, socketPath) {
+            if (!/^[0-9a-f]+$/.test(buildId)) throw new Error(`The build ID "${buildId}" is not valid.`);
+            const swr = posix.join(posix.dirname(await options.runtimeFolder()), buildId, 'bin', 'swr');
+            return openSshChannel(target, `${shellQuote(swr)} connect ${shellQuote(socketPath)}`, ssh);
         },
         async token() {
             const result = await runSshCommand(target, 'cat ~/.shipwarden/host/token', { ...ssh, timeoutMs: 20_000 });
