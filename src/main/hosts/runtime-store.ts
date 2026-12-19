@@ -37,6 +37,13 @@ export interface HostRuntimeStoreOptions {
     /** The version of the running app. The app installs only the runtime of its own version. */
     version: string;
     /**
+     * The folder of the packages that `npm run runtime:package` makes (`dist/host-runtime` of the checkout). Give it
+     * only for a development build (`!app.isPackaged`). Then the store uses the package of this folder, and it does not
+     * download a package or use the store folder. A release does not change the version in `package.json`, so a
+     * download would get an older runtime, not the code of the checkout.
+     */
+    localFolder?: string;
+    /**
      * Resolves when the extra CA certificates of Settings › Network apply (`networkReady`). `TrustedCertificates` adds
      * them to the default certificates of Node, so `fetch` uses them. A work VPN can inspect TLS.
      */
@@ -51,7 +58,7 @@ export interface HostRuntimeStoreOptions {
 
 /** A runtime package in the store, after the checks. */
 export interface StoredRuntimePackage {
-    /** The path of the `.tar.gz` file in the store. */
+    /** The path of the `.tar.gz` file in the store, or in `localFolder` for a development build. */
     path: string;
     arch: RuntimeArch;
     package: RuntimePackage;
@@ -68,6 +75,8 @@ export class HostRuntimeStore {
      * package does not change during one app version. A rejected promise goes out, so the next call tries again.
      */
     private readonly packages = new Map<RuntimeArch, Promise<StoredRuntimePackage>>();
+    /** The time of the change of each local package that `packages` has. A new local package replaces the old one. */
+    private readonly localTimes = new Map<RuntimeArch, number>();
 
     constructor(private readonly options: HostRuntimeStoreOptions) {}
 
@@ -84,10 +93,22 @@ export class HostRuntimeStore {
     /**
      * Returns the package of a CPU type. The first call reads the file in the store, or it downloads the package. The
      * next calls return the same package, and do not read or check the file again. The check is synchronous work on
-     * the main process, and a host can connect again many times.
+     * the main process, and a host can connect again many times. With `localFolder`, a new package in that folder
+     * replaces the kept package.
      * @throws A `RuntimeDownloadError` when the download fails, or an `Error` when the package is not correct.
      */
-    get(arch: RuntimeArch): Promise<StoredRuntimePackage> {
+    async get(arch: RuntimeArch): Promise<StoredRuntimePackage> {
+        if (this.options.localFolder) {
+            const time = await fs.stat(this.localPath(arch)).then(
+                stat => stat.mtimeMs,
+                () => undefined
+            );
+            if (time !== this.localTimes.get(arch)) {
+                this.packages.delete(arch);
+                if (time === undefined) this.localTimes.delete(arch);
+                else this.localTimes.set(arch, time);
+            }
+        }
         let loading = this.packages.get(arch);
         if (!loading) {
             const promise = this.load(arch);
@@ -140,7 +161,21 @@ export class HostRuntimeStore {
         return stored;
     }
 
+    /** Returns the path of the package of a CPU type in `localFolder`. */
+    private localPath(arch: RuntimeArch): string {
+        return join(this.options.localFolder ?? '', `${runtimePackageName(this.options.version, arch)}.tar.gz`);
+    }
+
     private async load(arch: RuntimeArch): Promise<StoredRuntimePackage> {
+        if (this.options.localFolder) {
+            const path = this.localPath(arch);
+            const data = await fs.readFile(path).catch(() => {
+                throw new Error(
+                    `A development build uses the local runtime package, but ${path} does not exist. Run "npm run runtime:package -- ${arch}", and then check the host again.`
+                );
+            });
+            return { path, arch, package: this.check(readRuntimePackage(data), arch) };
+        }
         const stored = await this.stored(arch);
         if (stored) return stored;
         const data = await this.download(arch);
