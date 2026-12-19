@@ -87,7 +87,6 @@ export function daemonEnv(env: NodeJS.ProcessEnv): Record<string, string> {
  * @throws An `Error` when the process does not start.
  */
 export function startDetached(command: DaemonCommand, nohup: boolean): Promise<void> {
-    mkdirSync(dirname(command.logPath), { recursive: true });
     const log = openSync(command.logPath, 'a', 0o600);
     const args = [command.script, 'daemon', command.socketPath];
     return new Promise((resolve, reject) => {
@@ -112,6 +111,8 @@ export interface LaunchDaemonOptions {
     run?: RunCommand;
     /** Starts the process when systemd cannot. Tests can give another function. */
     detached?: (command: DaemonCommand, nohup: boolean) => Promise<void>;
+    /** Makes the folder of the log file. Tests can give another function. */
+    makeLogFolder?: (folder: string) => void;
     log?(message: string): void;
 }
 
@@ -123,6 +124,9 @@ export interface LaunchDaemonOptions {
 export async function launchDaemon(options: LaunchDaemonOptions): Promise<'systemd' | 'setsid'> {
     const run = options.run ?? runCommand;
     const log = options.log ?? (() => undefined);
+    // Both ways need the folder. systemd cannot open the log file in a folder that does not exist. Then the unit
+    // stops before Node starts, but systemd-run gives code 0.
+    (options.makeLogFolder ?? (folder => mkdirSync(folder, { recursive: true })))(dirname(options.command.logPath));
     if (await canUseSystemd(run, options.user)) {
         const result = await run('systemd-run', systemdRunArgs(options.command));
         if (result.code === 0) {

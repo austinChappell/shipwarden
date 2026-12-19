@@ -5,7 +5,7 @@ import { connect, createServer } from 'net';
 import { join, posix } from 'path';
 import { PassThrough } from 'stream';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
@@ -105,6 +105,12 @@ describe('the start of the daemon', () => {
         logPath: '/h/logs/runtime-0123456789abcdef.log',
         env: { PATH: '/usr/bin' }
     };
+    /** The folders that the launch makes. The tests do not make real folders. */
+    let logFolders: string[] = [];
+    const makeLogFolder = (folder: string) => void logFolders.push(folder);
+    beforeEach(() => {
+        logFolders = [];
+    });
 
     /** A fake command runner. The answers are keyed by the command name. */
     function fakeRun(answers: Record<string, CommandResult>): { run: RunCommand; calls: string[][] } {
@@ -125,8 +131,10 @@ describe('the start of the daemon', () => {
             'systemd-run': { code: 0, stdout: '' }
         });
         const detached: boolean[] = [];
-        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup) })).toBe('systemd');
+        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup), makeLogFolder })).toBe('systemd');
         expect(detached).toEqual([]);
+        // systemd needs the log folder too. Without it, the unit stops before Node starts.
+        expect(logFolders).toEqual(['/h/logs']);
         expect(calls.at(-1)).toEqual(['systemd-run', ...systemdRunArgs(command)]);
         expect(systemdRunArgs(command)).toEqual(
             expect.arrayContaining([
@@ -148,7 +156,7 @@ describe('the start of the daemon', () => {
         });
         expect(await canUseSystemd(run, user)).toBe(false);
         const detached: boolean[] = [];
-        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup) })).toBe('setsid');
+        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup), makeLogFolder })).toBe('setsid');
         expect(detached).toEqual([true]);
     });
 
@@ -160,7 +168,7 @@ describe('the start of the daemon', () => {
             'systemd-run': { code: 1, stdout: '' }
         });
         const detached: boolean[] = [];
-        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup) })).toBe('setsid');
+        expect(await launchDaemon({ command, user, run, detached: async (_, nohup) => void detached.push(nohup), makeLogFolder })).toBe('setsid');
         expect(detached).toEqual([false]);
     });
 

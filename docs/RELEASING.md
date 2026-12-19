@@ -97,7 +97,12 @@ values are in `https://nodejs.org/dist/v<version>/SHASUMS256.txt`.
 
 ### In development
 
-`npm run dev` does not need the packages. To work on remote hosts, build the linux `pty.node` one time:
+`npm run dev` needs the packages only for remote hosts. A development build does not download a package. It installs
+the package of `dist/host-runtime/` on a host, so the host gets the runtime code of the checkout. To make the package of
+one CPU type, run `npm run runtime:package -- arm64` (or `x64`). After a change to the runtime, run the script again and
+check the host again.
+
+The package script builds the linux `pty.node` when the cache does not have it. To build only `pty.node` one time:
 
 ```sh
 npm run runtime:pty              # both CPU types
@@ -107,6 +112,9 @@ npm run runtime:pty -- arm64     # one CPU type
 The script builds `pty.node` in Docker and keeps it in `~/.cache/shipwarden/host-runtime/pty/`. The next runs use the
 cache. To make a complete package, run `npm run runtime:package` (the packages go to `dist/host-runtime/`). Set
 `SHIPWARDEN_RUNTIME_CACHE` to use another cache folder.
+
+`npm run test:remote` installs the package of `dist/host-runtime/` on the Docker test hosts. Make the package of the CPU
+type of Docker first, for example `npm run runtime:package -- arm64` on an Apple silicon Mac.
 
 ## How the app updates
 
