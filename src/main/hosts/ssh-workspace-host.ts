@@ -20,6 +20,11 @@ export const RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 16_00
 export const STEADY_RETRY_MS = 30_000;
 /** The time for the `hello` and the `list` of a new channel. */
 const ATTACH_TIMEOUT_MS = 30_000;
+/**
+ * The time for a `list` on a connected link. After it, the list gives the last known sessions. So a stalled link does
+ * not stop the callers that also need the local sessions.
+ */
+export const LIST_TIMEOUT_MS = 3000;
 /** A large upload on a VPN can be slow. */
 const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -29,6 +34,7 @@ export interface HostTiming {
     retryDelaysMs: readonly number[];
     steadyRetryMs: number;
     attachTimeoutMs: number;
+    listTimeoutMs: number;
 }
 
 const DEFAULT_TIMING: HostTiming = {
@@ -36,7 +42,8 @@ const DEFAULT_TIMING: HostTiming = {
     pingTimeoutMs: PING_TIMEOUT_MS,
     retryDelaysMs: RETRY_DELAYS_MS,
     steadyRetryMs: STEADY_RETRY_MS,
-    attachTimeoutMs: ATTACH_TIMEOUT_MS
+    attachTimeoutMs: ATTACH_TIMEOUT_MS,
+    listTimeoutMs: LIST_TIMEOUT_MS
 };
 
 /** Returns the wait before a retry. `failures` is the number of failed tries in a row before this retry. */
@@ -57,6 +64,11 @@ export interface SshWorkspaceHostOptions {
      * place of its screen. It ignores the live chunks with a sequence number that is not larger than `replay.seq`.
      */
     replay?(id: string, replay: TerminalReplay): void;
+    /**
+     * Called after each connect, also the first, with all sessions of the host. After an app restart, the page knows
+     * the remote sessions only from this call.
+     */
+    onSessions?(sessions: TerminalSession[]): void;
     /** Called when the state changes. `error` tells why the last try failed. */
     onState?(state: HostConnectionState, error: string | undefined): void;
     /** Records the host of each session. */
@@ -169,8 +181,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 this.sessions.set(session.id, session);
                 return session;
             },
-            // An offline host gives its last known sessions, so the tabs keep their last screen.
-            list: async () => (this.currentState === 'connected' ? this.remember(await this.client.list()) : [...this.sessions.values()]),
+            list: () => this.listSessions(),
             replay: id => this.client.replay(id),
             kill: async id => {
                 await this.client.kill(id);
@@ -275,13 +286,36 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
-     * Keeps the sessions of a `list`. A normal list only adds and updates sessions: a list on a link that drops gives
-     * no sessions, and that must not clear the sessions that the reconcile compares. Only the reconcile replaces them.
+     * Keeps the sessions of a `list`, and records this host as their host in the router. A normal list only adds and
+     * updates sessions: a list on a link that drops gives no sessions, and that must not clear the sessions that the
+     * reconcile compares. Only the reconcile replaces them. A replace also removes the old router records of this host
+     * ID, for example of a host that `SshHosts.sync` replaced.
      */
     private remember(sessions: TerminalSession[], replace = false): TerminalSession[] {
-        if (replace) this.sessions.clear();
-        sessions.forEach(session => this.sessions.set(session.id, session));
+        const { router } = this.options;
+        if (replace) {
+            this.sessions.clear();
+            router?.forgetHost(this.id);
+        }
+        sessions.forEach(session => {
+            this.sessions.set(session.id, session);
+            router?.record(session.id, this);
+        });
         return sessions;
+    }
+
+    /**
+     * Returns the sessions of the host. A host that is not connected gives its last known sessions, so the tabs keep
+     * their last screen. A list that fails or does not answer in time also gives them.
+     */
+    private async listSessions(): Promise<TerminalSession[]> {
+        if (this.currentState !== 'connected') return [...this.sessions.values()];
+        try {
+            return this.remember(await withTimeout(this.client.list(), this.timing.listTimeoutMs, 'The host did not answer the list.'));
+        } catch (error) {
+            console.warn(`[hosts] The list of "${this.options.name}" failed: ${error instanceof Error ? error.message : String(error)}`);
+            return [...this.sessions.values()];
+        }
     }
 
     private connectNow(): Promise<void> {
@@ -326,6 +360,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.setState('connected');
             this.schedulePing();
             await this.reconcile(sessions, reconnect);
+            this.options.onSessions?.([...this.sessions.values()]);
         } catch (error) {
             if (this.stopped) return;
             this.lastError = error instanceof Error ? error.message : String(error);

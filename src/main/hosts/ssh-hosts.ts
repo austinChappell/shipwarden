@@ -1,5 +1,5 @@
 import type { HostConfig, HostConnectionState } from '@shared/hosts';
-import type { TerminalReplay } from '@shared/terminal';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import type { SshTarget } from './ssh-args';
 import { sshTransport, type HostTransport } from './ssh-channel';
@@ -18,6 +18,8 @@ export interface SshHostsOptions {
      */
     install(target: SshTarget, host: HostConfig): Promise<string>;
     onState?(hostId: string, state: HostConnectionState, error: string | undefined): void;
+    /** Called after each connect of a host, also the first, with all sessions of the host. */
+    onSessions?(hostId: string, sessions: TerminalSession[]): void;
     replay?(hostId: string, sessionId: string, replay: TerminalReplay): void;
     /** Only the tests change these. */
     transport?(target: SshTarget, host: HostConfig): HostTransport;
@@ -98,6 +100,7 @@ export class SshHosts {
             router: this.options.router,
             ...(this.options.timing ? { timing: this.options.timing } : {}),
             onState: (state, error) => this.options.onState?.(config.id, state, error),
+            onSessions: sessions => this.options.onSessions?.(config.id, sessions),
             replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay)
         });
     }
