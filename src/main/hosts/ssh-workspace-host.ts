@@ -2,10 +2,11 @@ import { posix } from 'path';
 import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
-import { WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
+import { maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import type { TerminalEvents } from '../terminal/terminal-manager';
+import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import { shellQuote } from './ssh-args';
 import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
@@ -123,6 +124,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
     lastError: string | undefined;
 
     private currentState: HostConnectionState = 'offline';
+    private readonly hostEvents: TerminalEvents;
     private readonly timing: HostTiming;
     private readonly client: PtyHostClient;
     private channel: HostChannel | undefined;
@@ -140,11 +142,42 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private readonly sessions = new Map<string, TerminalSession>();
     /** The sequence number of the last output chunk that the app got, for each session. */
     private readonly seqs = new Map<string, number>();
+    /** The links to the daemons of older builds, which keep their running sessions. */
+    private readonly outdated = new Set<OutdatedDaemon>();
+    /** The outdated daemon of each of its sessions. The other sessions are on the daemon of the current build. */
+    private readonly outdatedOwners = new Map<string, OutdatedDaemon>();
+    /** The build of each session of an outdated daemon. It stays when the link drops, so a failed link keeps the sessions. */
+    private readonly outdatedBuilds = new Map<string, string>();
 
     constructor(private readonly options: SshWorkspaceHostOptions) {
         this.id = options.id;
         this.timing = { ...DEFAULT_TIMING, ...options.timing };
         const { events } = options;
+        // The same functions get the events of the current daemon and of the outdated daemons.
+        const hostEvents: TerminalEvents = {
+            data: (id, data, seq) => {
+                this.seqs.set(id, seq);
+                events.data(id, data, seq);
+            },
+            exit: (id, exitCode) => {
+                const session = this.sessions.get(id);
+                if (session) this.sessions.set(id, { ...session, exited: true, exitCode });
+                this.seqs.delete(id);
+                this.outdatedOwners.delete(id);
+                this.outdatedBuilds.delete(id);
+                options.router?.forget(id);
+                events.exit(id, exitCode);
+            },
+            agentState: (id, update) => {
+                const session = this.sessions.get(id);
+                if (session) {
+                    this.sessions.set(id, { ...session, agentState: update.state, agentMessage: update.message, agentWaitFor: update.waitFor });
+                }
+                events.agentState(id, update);
+            },
+            commandEnd: (id, exitCode) => events.commandEnd?.(id, exitCode)
+        };
+        this.hostEvents = hostEvents;
         this.client = new PtyHostClient({
             // The label of the link in the log. The client opens no socket with the connect option.
             socketPath: `sw-ssh://${options.id}`,
@@ -153,27 +186,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             buildId: 'remote',
             connect: async () => this.handOver(),
             helloParams: () => ({ token: this.token }),
-            events: {
-                data: (id, data, seq) => {
-                    this.seqs.set(id, seq);
-                    events.data(id, data, seq);
-                },
-                exit: (id, exitCode) => {
-                    const session = this.sessions.get(id);
-                    if (session) this.sessions.set(id, { ...session, exited: true, exitCode });
-                    this.seqs.delete(id);
-                    options.router?.forget(id);
-                    events.exit(id, exitCode);
-                },
-                agentState: (id, update) => {
-                    const session = this.sessions.get(id);
-                    if (session) {
-                        this.sessions.set(id, { ...session, agentState: update.state, agentMessage: update.message, agentWaitFor: update.waitFor });
-                    }
-                    events.agentState(id, update);
-                },
-                commandEnd: (id, exitCode) => events.commandEnd?.(id, exitCode)
-            }
+            events: hostEvents
         });
         const terminals: HostTerminals = {
             create: async (createOptions, env) => {
@@ -182,15 +195,22 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 return session;
             },
             list: () => this.listSessions(),
-            replay: id => this.client.replay(id),
+            replay: id => this.ownerOf(id).replay(id),
             kill: async id => {
-                await this.client.kill(id);
+                await this.ownerOf(id).kill(id);
                 this.sessions.delete(id);
                 this.seqs.delete(id);
+                this.outdatedOwners.delete(id);
+                this.outdatedBuilds.delete(id);
             },
-            killWorktree: worktreePath => this.client.killWorktree(worktreePath),
-            write: (id, data) => this.client.write(id, data),
-            resize: (id, cols, rows) => this.client.resize(id, cols, rows),
+            killWorktree: async worktreePath => {
+                await Promise.all([
+                    this.client.killWorktree(worktreePath),
+                    ...[...this.outdated].map(daemon => daemon.killWorktree(worktreePath).catch(() => undefined))
+                ]);
+            },
+            write: (id, data) => this.ownerOf(id).write(id, data),
+            resize: (id, cols, rows) => this.ownerOf(id).resize(id, cols, rows),
             isConnected: () => this.currentState === 'connected'
         };
         this.terminals = options.router ? options.router.track(() => this, terminals) : terminals;
@@ -222,6 +242,23 @@ export class SshWorkspaceHost implements WorkspaceHost {
         }
         this.failures = 0;
         void this.connectNow();
+    }
+
+    /**
+     * Stops the daemons of older builds and their sessions. The daemon of the current build continues to run.
+     * Returns the number of sessions that stopped.
+     */
+    async shutdownOutdated(): Promise<number> {
+        const daemons = [...this.outdated];
+        let stopped = 0;
+        await Promise.all(
+            daemons.map(async daemon => {
+                const running = await daemon.shutdown();
+                stopped += running.length;
+                running.forEach(id => this.hostEvents.exit(id, -1));
+            })
+        );
+        return stopped;
     }
 
     /** Stops the connection and the retries. The daemon and its sessions continue to run on the host. */
@@ -311,11 +348,80 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private async listSessions(): Promise<TerminalSession[]> {
         if (this.currentState !== 'connected') return [...this.sessions.values()];
         try {
-            return this.remember(await withTimeout(this.client.list(), this.timing.listTimeoutMs, 'The host did not answer the list.'));
+            return this.remember(await withTimeout(this.listAll(), this.timing.listTimeoutMs, 'The host did not answer the list.'));
         } catch (error) {
             console.warn(`[hosts] The list of "${this.options.name}" failed: ${error instanceof Error ? error.message : String(error)}`);
             return [...this.sessions.values()];
         }
+    }
+
+    /** The sessions of the current daemon and of the outdated daemons. An outdated daemon that fails gives its last known sessions. */
+    private async listAll(): Promise<TerminalSession[]> {
+        const lists = await Promise.all([
+            this.client.list(),
+            ...[...this.outdated].map(daemon =>
+                daemon.list().catch(() => [...this.sessions.values()].filter(session => this.outdatedOwners.get(session.id) === daemon))
+            )
+        ]);
+        return lists.flat();
+    }
+
+    /** Returns the client of the daemon that has the session. */
+    private ownerOf(id: string): Pick<PtyHostClient, 'replay' | 'kill' | 'write' | 'resize'> {
+        const daemon = this.outdatedOwners.get(id);
+        return daemon && !daemon.isClosed ? daemon : this.client;
+    }
+
+    /**
+     * Finds the daemons of older builds on the host (`docs/ssh-hosts-design.md`, section 4). The app keeps a link to each
+     * daemon with running sessions, and returns these sessions with `hostOutdated`. It stops a daemon without running
+     * sessions. An error does not stop the connect: the app then keeps the last known sessions of that daemon.
+     */
+    private async discoverOutdated(hello: RuntimeHello, token: string): Promise<TerminalSession[]> {
+        const { transport, name } = this.options;
+        if (!transport.openBuild) return [];
+        const result = await transport.run(`sh -c ${shellQuote(listSocketsScript(hello.home))}`, { timeoutMs: this.timing.attachTimeoutMs });
+        if (result.error || result.code !== 0) {
+            console.warn(`[hosts] ShipWarden cannot list the runtime sockets on "${name}": ${result.error?.message ?? result.stderr.trim()}`);
+            return [];
+        }
+        const platform = hello.platform.split('-')[0] as NodeJS.Platform;
+        const folder = (uid: number) => runtimeSocketFolder(hello.home, uid, maxSocketPathBytes(platform));
+        const sessions: TerminalSession[] = [];
+        for (const socket of parseSockets(result.stdout, folder, hello.buildId)) {
+            let daemon: OutdatedDaemon | undefined;
+            try {
+                const channel = await transport.openBuild(socket.buildId, socket.socketPath);
+                daemon = new OutdatedDaemon({
+                    buildId: socket.buildId,
+                    channel,
+                    token,
+                    events: this.hostEvents,
+                    onClosed: closed => this.outdated.delete(closed)
+                });
+                const listed = await withTimeout(daemon.list(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
+                if (daemon.running.size === 0) {
+                    console.log(`[hosts] Stopping the runtime of build ${socket.buildId} on "${name}". It has no running sessions.`);
+                    await daemon.shutdown();
+                    continue;
+                }
+                console.log(`[hosts] The runtime of build ${socket.buildId} on "${name}" has ${daemon.running.size} running sessions. It keeps them.`);
+                this.outdated.add(daemon);
+                for (const session of listed) {
+                    this.outdatedOwners.set(session.id, daemon);
+                    this.outdatedBuilds.set(session.id, socket.buildId);
+                }
+                sessions.push(...listed);
+            } catch (error) {
+                daemon?.close();
+                // Keep the last known sessions of the daemon. The reconcile then does not report them as ended.
+                sessions.push(...[...this.sessions.values()].filter(session => this.outdatedBuilds.get(session.id) === socket.buildId));
+                console.warn(
+                    `[hosts] No link to the runtime of build ${socket.buildId} on "${name}": ${error instanceof Error ? error.message : String(error)}`
+                );
+            }
+        }
+        return sessions;
     }
 
     private connectNow(): Promise<void> {
@@ -353,13 +459,15 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 'The runtime on the host did not answer.'
             );
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
+            const outdated = await this.discoverOutdated(this.hello, token);
+            if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
             const reconnect = this.everConnected;
             this.everConnected = true;
             this.failures = 0;
             this.lastError = undefined;
             this.setState('connected');
             this.schedulePing();
-            await this.reconcile(sessions, reconnect);
+            await this.reconcile([...sessions, ...outdated], reconnect);
             this.options.onSessions?.([...this.sessions.values()]);
         } catch (error) {
             if (this.stopped) return;
@@ -380,6 +488,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
         this.connection = undefined;
         this.client.reset();
         channel?.close();
+        // The links to the outdated daemons use the same SSH connection. The next connect finds the daemons again.
+        [...this.outdated].forEach(daemon => daemon.close());
+        this.outdatedOwners.clear();
     }
 
     private onClosed(channel: HostChannel, reason: string): void {
@@ -481,7 +592,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         }
         for (const id of open) {
             try {
-                const replay = await this.client.replay(id);
+                const replay = await this.ownerOf(id).replay(id);
                 if (replay.seq > (this.seqs.get(id) ?? -1)) {
                     this.seqs.set(id, replay.seq);
                     this.options.replay?.(id, replay);

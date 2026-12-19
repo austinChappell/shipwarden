@@ -18,6 +18,7 @@ import { watchNetwork, networkSignature } from './network-watch';
 import { sshControlPath, type SshTarget } from './ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
+import { listSocketsScript, parseSockets } from './outdated-daemon';
 import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostTiming } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
 import type { HostTerminals, HostWorktrees } from './workspace-host';
@@ -25,6 +26,7 @@ import { WorkspaceHostRegistry } from './workspace-hosts';
 
 const TOKEN = 'b'.repeat(48);
 const BUILD = '0123456789abcdef';
+const OLD_BUILD = 'fedcba9876543210';
 const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
 
 function until(test: () => boolean, timeout = 8000): Promise<void> {
@@ -123,21 +125,29 @@ class FakeLink {
     readonly channels: { channel: HostChannel; frozen: { value: boolean } }[] = [];
     readonly runs: { command: string; input?: string | Buffer }[] = [];
     home = '';
-    socketPath = '';
     failOpens = 0;
+    /** The build of the daemon that `open` connects to. A test changes it to make a daemon of an older build. */
+    build = BUILD;
+    /** The reasons of the daemons that stopped. */
+    readonly stops: string[] = [];
+
+    get socketPath(): string {
+        return runtimeSocketPath(this.home, process.getuid?.() ?? 0, this.build);
+    }
 
     setup(): void {
         this.home = realpathSync(mkdtempSync(join(tmpdir(), 'sw-ssh-home-')));
         const paths = runtimePaths(this.home);
         mkdirSync(paths.root, { recursive: true, mode: 0o700 });
         writeFileSync(paths.token, TOKEN, { mode: 0o600 });
-        this.socketPath = runtimeSocketPath(this.home, process.getuid?.() ?? 0, BUILD);
+        this.build = BUILD;
     }
 
     cleanup(): void {
         this.channels.splice(0).forEach(item => item.channel.close());
         this.runs.splice(0);
         this.failOpens = 0;
+        this.stops.splice(0);
         this.servers.splice(0).forEach(server => server.stop());
         rmSync(this.home, { recursive: true, force: true });
         rmSync(posix.dirname(this.socketPath), { recursive: true, force: true });
@@ -150,8 +160,9 @@ class FakeLink {
                     this.failOpens -= 1;
                     throw new Error('ssh: connect to host test port 22: Connection refused');
                 }
-                return this.open();
+                return this.open(this.socketPath, this.build);
             },
+            openBuild: async (buildId, socketPath) => this.open(socketPath, buildId),
             token: async () => TOKEN,
             // Runs the command with the local shell, as the login shell of the host does.
             run: async (command, options) => {
@@ -179,7 +190,7 @@ class FakeLink {
         if (last) last.frozen.value = true;
     }
 
-    private open(): HostChannel {
+    private open(socketPath: string, buildId: string): HostChannel {
         const input = new PassThrough();
         const fromBridge = new PassThrough();
         const output = new PassThrough();
@@ -192,17 +203,20 @@ class FakeLink {
             close = resolve;
         });
         void runBridge({
-            socketPath: this.socketPath,
+            socketPath,
             input,
             output: fromBridge,
             timeoutMs: 5000,
             startDaemon: async () => {
                 const server = await startRuntimeDaemon({
-                    socketPath: this.socketPath,
-                    buildId: BUILD,
+                    socketPath,
+                    buildId,
                     home: this.home,
                     idleMs: 60_000,
-                    onIdle: () => undefined
+                    onIdle: reason => {
+                        this.stops.push(`${buildId}: ${reason}`);
+                        server.stop();
+                    }
                 });
                 this.servers.push(server);
             }
@@ -353,6 +367,49 @@ describe('SshWorkspaceHost', () => {
         expect(router.hostOf(session.id)).toBe(second.host);
     });
 
+    it('shows the sessions of a daemon of an older build as outdated, and sends their input to it', async () => {
+        const router = new TerminalRouter(fakeLocal());
+        const old = makeHost(FAST, router);
+        link.build = OLD_BUILD;
+        await old.host.start();
+        const session = await old.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec cat' }, SHELL_ENV);
+        old.host.dispose();
+
+        // The app updates: the new host connects to the daemon of the new build.
+        link.build = BUILD;
+        const { host, recorded } = makeHost(FAST, router, true);
+        await host.start();
+        expect(recorded.sessionLists).toEqual([[session.id]]);
+        const listed = (await host.terminals.list()).find(item => item.id === session.id);
+        expect(listed?.hostOutdated).toBe(true);
+        expect(router.hostOf(session.id)).toBe(host);
+
+        host.terminals.write(session.id, 'to-old-daemon\n');
+        await until(() => (recorded.data[session.id] ?? '').includes('to-old-daemon'));
+        expect((await host.terminals.replay(session.id)).data).toContain('to-old-daemon');
+
+        // A new session goes to the daemon of the new build.
+        const fresh = await host.terminals.create({ cwd: link.home, title: 'new', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        expect((await host.terminals.list()).find(item => item.id === fresh.id)?.hostOutdated).toBeUndefined();
+
+        expect(await host.shutdownOutdated()).toBe(1);
+        expect(recorded.exits).toEqual([[session.id, -1]]);
+        await until(() => link.stops.some(reason => reason.startsWith(OLD_BUILD)));
+        expect((await host.terminals.list()).map(item => item.id)).toEqual([fresh.id]);
+    });
+
+    it('stops a daemon of an older build that has no running sessions', async () => {
+        const old = makeHost();
+        link.build = OLD_BUILD;
+        await old.host.start();
+        old.host.dispose();
+        link.build = BUILD;
+        const { host, recorded } = makeHost(FAST, undefined, true);
+        await host.start();
+        expect(recorded.sessionLists).toEqual([[]]);
+        await until(() => link.stops.some(reason => reason.startsWith(OLD_BUILD)));
+    });
+
     it('gives the last known sessions when a list does not answer in time', async () => {
         const { host } = makeHost();
         await host.start();
@@ -417,14 +474,44 @@ describe('the ssh transport', () => {
         channel.input.end();
         expect(await channel.closed).toContain('exit code 0');
         await transport.run('sh -c true', { input: Buffer.from('bulk') });
+        const old = await transport.openBuild?.('fedcba9876543210', '/home/me/.shipwarden/host/run/runtime-v1-fedcba9876543210.sock');
+        old?.input.end();
+        await old?.closed;
+        await expect(transport.openBuild?.('../x', '/s')).rejects.toThrow('The build ID "../x" is not valid.');
         const runs = readdirSync(folder)
             .filter(name => name.startsWith('args.'))
             .map(name => readFileSync(join(folder, name), 'utf8').split('\n'));
-        expect(runs.length).toBe(2);
+        expect(runs.length).toBe(3);
         const controlPath = `ControlPath=${sshControlPath(folder, 'devbox')}`;
         for (const args of runs) expect(args).toContain(controlPath);
         expect(runs.some(args => args.includes('/home/me/.shipwarden/host/runtime/abc/bin/swr connect'))).toBe(true);
         expect(runs.some(args => args.includes('sh -c true'))).toBe(true);
+        expect(
+            runs.some(args =>
+                args.includes(
+                    '/home/me/.shipwarden/host/runtime/fedcba9876543210/bin/swr connect /home/me/.shipwarden/host/run/runtime-v1-fedcba9876543210.sock'
+                )
+            )
+        ).toBe(true);
+    });
+});
+
+describe('the daemon sockets of older builds', () => {
+    it('keeps the sockets of other builds in the socket folder of the host', () => {
+        const run = '/home/me/.shipwarden/host/run';
+        const output = [
+            '1000',
+            `${run}/runtime-v1-0123456789abcdef.sock`,
+            `${run}/runtime-v1-fedcba9876543210.sock`,
+            `${run}/runtime-v1-fedcba9876543210.sock`,
+            '/tmp/sw-1000-deadbeef/runtime-v1-aaaaaaaaaaaaaaaa.sock',
+            `${run}/runtime-v1-short.sock`
+        ].join('\n');
+        expect(parseSockets(output, () => run, '0123456789abcdef')).toEqual([
+            { buildId: 'fedcba9876543210', socketPath: `${run}/runtime-v1-fedcba9876543210.sock` }
+        ]);
+        expect(parseSockets('no uid', () => run, '0123456789abcdef')).toEqual([]);
+        expect(listSocketsScript("/home/o'neil")).toContain("'/home/o'\\''neil/.shipwarden/host/run'/runtime-v1-*.sock");
     });
 });
 

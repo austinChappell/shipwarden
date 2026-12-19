@@ -264,6 +264,11 @@ sends no events to an app before a correct `hello`, and it closes a connection w
   3. The app makes the `token` file (mode 0600) when it is missing, and sets the time of the build folder to now.
 - An upgrade follows the PTY host rule. A new app connects to the runtime of its own build. A runtime of an older build
   keeps its running sessions, and the app shows them with `hostOutdated`. It stops when it has no running session.
+- At each connect, `SshWorkspaceHost` lists the `runtime-v<protocol>-*.sock` files in the socket folder of the host.
+  For each socket of another build, it runs `swr connect <socket>` of that build (`OutdatedDaemon` in
+  `src/main/hosts/outdated-daemon.ts`). Input, resize, replay, and kill of a session go to the daemon that has it. The
+  app asks a daemon without running sessions to stop. After the last session of a daemon ends, the app closes its link,
+  and the daemon stops after its idle time. "Stop" in an outdated tab stops the old daemons of the SSH hosts too.
 - The app removes the folders of old builds when no daemon of that build runs and the folder is older than 14 days.
   The time of a folder is the time of its last install. A process of a build has the path of its `runtime.js` in
   `/proc/<pid>/cmdline`, so the app looks there. The app also removes a Node version that no remaining build links to,
