@@ -6,7 +6,7 @@ import type { ProjectsState, PullRepoTarget } from '@shared/projects';
 import type { SplitGroups } from '@shared/panes';
 import type { Worktree } from '@shared/worktrees';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
-import { useOnHostConnected } from '../hosts/host-queries';
+import { isRemoteHostConnected, useOnHostConnected } from '../hosts/host-queries';
 import { confirmDialog } from '../components/ConfirmDialog';
 import { pruneLayout, readLayout, writeLayout } from '../layout-store';
 import { keepOpenFileTabs, type TabKey } from './tabs';
@@ -75,8 +75,9 @@ export function useProjects(options: Options) {
                 return list;
             } catch (err) {
                 // The host of a remote repository can be offline. The sidebar shows the host state, and the list loads
-                // again when the host connects. So the old list stays, with no error.
-                if (isRemoteWorkspacePath(repo)) return worktreesByRepoRef.current[repo] ?? [];
+                // again when the host connects. So the old list stays, with no error. When the host is connected, the
+                // error is not about the connection (for example, the folder is missing), so it shows as for a local repository.
+                if (isRemoteWorkspacePath(repo) && !isRemoteHostConnected(repo)) return worktreesByRepoRef.current[repo] ?? [];
                 setWorktreesByRepo(map => ({ ...map, [repo]: [] }));
                 setError(`${repoLabelRef.current(repo)}: ${errorText(err)}`);
                 return [];

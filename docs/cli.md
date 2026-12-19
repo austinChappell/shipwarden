@@ -94,6 +94,8 @@ shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
 
 # Add a folder on the SSH host "build-1" (Settings › Hosts) to a project, and create a worktree on the host.
 # The repository key is sw-ssh://build-1/home/me/src/api. Git, files, and chat commands refuse a remote worktree for now.
+# While the host is not connected, a command on a worktree of the host fails and gives the state of the host.
+# "worktree list --all" then shows the repository with the state of its host, and no worktrees.
 shipwarden project repo add /home/me/src/api --host build-1 --project Work
 shipwarden worktree create fix-login --repo sw-ssh://build-1/home/me/src/api
 

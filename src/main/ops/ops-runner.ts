@@ -27,7 +27,7 @@ import type { Project } from '@shared/projects';
 import type { RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
-import type { HostConnectionState } from '@shared/hosts';
+import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import { isRemoteWorkspacePath, pathOnHost, remoteHostOf, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
@@ -226,20 +226,44 @@ export class OpCall {
         const wanted = this.text('worktree');
         if (wanted) {
             const found = findWorktree(list, wanted);
-            if (!found)
+            if (!found) {
+                // The list has no worktrees of a host that is not connected. Give the state of the host, not "no worktree".
+                await this.checkHost(wanted);
                 throw new CliError(
                     'notFound',
                     `No worktree has the path, branch, or name "${wanted}". Use worktree.list or list_worktrees to get the worktrees.`
                 );
+            }
             return found;
         }
         const here = await this.here();
-        if (!here)
+        if (!here) {
+            // An agent in a worktree on a host that is not connected gets the state of the host.
+            const from = this.context.caller ?? this.context.cwd;
+            if (from) await this.checkHost(from);
             throw new CliError(
                 'badRequest',
                 `The folder ${this.context.cwd ?? this.context.caller ?? ''} is not in a worktree of ShipWarden. Give the worktree.`
             );
+        }
         return here;
+    }
+
+    /**
+     * Fails when the path is on an SSH host that is missing or not connected. A local path passes. The error gives the
+     * state of the host.
+     */
+    async checkHost(path: string): Promise<void> {
+        const hostId = remoteHostOf(path);
+        if (!hostId) return;
+        const host = (await this.service.hosts()).find(item => item.id === hostId);
+        if (!host) throw new CliError('notFound', `ShipWarden has no SSH host with the ID "${hostId}". Add the host in Settings › Hosts.`);
+        if (host.state !== 'connected') {
+            throw new CliError(
+                'badRequest',
+                `The host "${host.name}" is ${HOST_CONNECTION_STATE_LABELS[host.state].toLowerCase()}. Try again when it is connected.`
+            );
+        }
     }
 
     /** All repository folders of the projects. */
