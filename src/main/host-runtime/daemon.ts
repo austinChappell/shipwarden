@@ -7,7 +7,7 @@ import type { PtyHostHello } from '../pty-host/protocol';
 import { PtyHostServer } from '../pty-host/pty-host-server';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
-import { runtimePaths, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
+import { agentSocketLink, runtimePaths, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
 
 export interface RuntimeDaemonOptions {
     socketPath: string;
@@ -55,15 +55,25 @@ function loginShell(): string | undefined {
  * Returns the environment of a new session on the host: the environment of the daemon, the variables of the app, and
  * the shell integration of the host. The app does not know the shell, the PATH, and the home folder of the host, so
  * the daemon adds them. The hook variables come from the terminal manager.
+ *
+ * `SSH_AUTH_SOCK` is always `agentLink` (see `agentSocketLink`). The daemon does not give its own value: that socket
+ * is from the SSH session that started the daemon, and it stops to work when that SSH session ends.
  */
 export function remoteSessionEnv(
     daemon: NodeJS.ProcessEnv,
     fromApp: NodeJS.ProcessEnv,
     shellIntegration: ShellIntegration,
     home: string,
+    agentLink: string,
     shellOf: () => string | undefined = loginShell
 ): NodeJS.ProcessEnv {
-    const base: NodeJS.ProcessEnv = { ...daemon, HOME: daemon.HOME || home, SHELL: daemon.SHELL || shellOf() || '/bin/sh', ...fromApp };
+    const base: NodeJS.ProcessEnv = {
+        ...daemon,
+        HOME: daemon.HOME || home,
+        SHELL: daemon.SHELL || shellOf() || '/bin/sh',
+        ...fromApp,
+        SSH_AUTH_SOCK: agentLink
+    };
     return { ...base, ...shellIntegrationEnv(base, shellIntegration) };
 }
 
@@ -100,7 +110,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             home: options.home,
             shellIntegration
         }),
-        sessionEnv: env => remoteSessionEnv(process.env, env, shellIntegration, options.home),
+        sessionEnv: env => remoteSessionEnv(process.env, env, shellIntegration, options.home, agentSocketLink(options.socketPath)),
         methods: worktreeHandlers(options.worktrees ?? new GitWorktreeService())
     });
     await server.start();

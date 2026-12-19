@@ -1040,6 +1040,11 @@ export interface ShipWardenApi {
          * The terminal shows the replay in place of its screen.
          */
         onReplay(listener: (id: string, replay: TerminalReplay) => void): () => void;
+        /**
+         * Calls the listener when an SSH host connects, with all sessions of the host. The page adds the sessions that
+         * it does not have, for example after an app restart.
+         */
+        onHostSessions(listener: (sessions: TerminalSession[]) => void): () => void;
     };
 }
 
@@ -1344,6 +1349,7 @@ export const IpcChannels = {
     terminalsCommandEnd: 'terminals:commandEnd',
     terminalsAgentProgram: 'terminals:agentProgram',
     terminalsReplayed: 'terminals:replayed',
+    terminalsHostSessions: 'terminals:hostSessions',
     appFocus: 'app:focus',
     appInfo: 'app:info',
     appOpenSettings: 'app:openSettings',

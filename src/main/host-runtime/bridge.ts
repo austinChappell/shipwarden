@@ -1,7 +1,8 @@
-import { closeSync, openSync, statSync, unlinkSync } from 'fs';
+import { closeSync, openSync, renameSync, statSync, symlinkSync, unlinkSync } from 'fs';
 import { connect, type Socket } from 'net';
 import { dirname } from 'path';
 import { ensurePrivateFolder } from './files';
+import { agentSocketLink } from './protocol';
 
 export interface BridgeOptions {
     socketPath: string;
@@ -13,6 +14,8 @@ export interface BridgeOptions {
     output: NodeJS.WritableStream;
     /** The time that the bridge waits for a new daemon. */
     timeoutMs?: number;
+    /** The `SSH_AUTH_SOCK` of the SSH session, or undefined when `ssh` does not forward the agent. */
+    agentSocket?: string;
 }
 
 /** A lock file older than this time is from a bridge that stopped. */
@@ -109,12 +112,42 @@ export async function connectToDaemon(options: Pick<BridgeOptions, 'socketPath' 
 }
 
 /**
+ * Points the agent link of the daemon (`agentSocketLink`) to the SSH agent of this bridge. The change is atomic, so a
+ * session never sees a missing link while another bridge connects. Without an agent, the function removes the link, so
+ * the sessions do not use an agent that the user does not forward now.
+ * The sessions read the link at each use. So an open session gets the new agent after each connect.
+ */
+export function updateAgentLink(socketPath: string, agentSocket: string | undefined): void {
+    const link = agentSocketLink(socketPath);
+    try {
+        if (!agentSocket) {
+            unlinkSync(link);
+            return;
+        }
+        const temporary = `${link}.${process.pid}`;
+        try {
+            unlinkSync(temporary);
+        } catch {
+            // No old temporary link.
+        }
+        symlinkSync(agentSocket, temporary);
+        renameSync(temporary, link);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || agentSocket) {
+            process.stderr.write(`[runtime] ShipWarden cannot update the SSH agent link ${link}: ${(error as Error).message}\n`);
+        }
+    }
+}
+
+/**
  * Copies bytes between the daemon socket and the streams of the app, until one side closes.
  * The promise resolves when the connection ends.
  * @throws An `Error` when the bridge cannot connect to the daemon.
  */
 export async function runBridge(options: BridgeOptions): Promise<void> {
     const socket = await connectToDaemon(options);
+    // The folder of the socket exists now.
+    updateAgentLink(options.socketPath, options.agentSocket);
     await new Promise<void>(resolve => {
         let ended = false;
         const end = () => {

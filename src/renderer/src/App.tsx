@@ -96,6 +96,7 @@ import { canPin, pinOfSession, pinRequest, pinSession, unpinSession, usePinnedSe
 import { sessionIdOf, type PinnedSession, type ResumePlan } from '@shared/pinned-sessions';
 import type { RecentSession } from '@shared/recent-sessions';
 import { markRecentSessionResumed } from './terminal/recent-sessions';
+import { addMissingSessions } from './terminal/merge-sessions';
 import type { ResumePlace } from './components/PinnedSessions';
 import { showToast } from './components/Toast';
 import { showContextMenu, type ContextMenuItem } from './components/ContextMenu';
@@ -808,7 +809,8 @@ export function App() {
                         () => undefined
                     )
                     .finally(() => setSettingsLoaded(true));
-                setSessions(existing);
+                // An SSH host can connect before this list comes. Keep the sessions that it gave.
+                setSessions(list => addMissingSessions(existing, list));
                 project.setProjects(state);
                 await showProject(
                     state,
@@ -834,6 +836,9 @@ export function App() {
                 notifyAgentRef.current(id, update.state, update.message);
             }
         });
+        // An SSH host connected. After an app restart or a window reload, the start list does not have its sessions,
+        // because the host was still connecting. Its tabs come back now.
+        const offHostSessions = api.terminals.onHostSessions(added => setSessions(list => addMissingSessions(list, added)));
         // An agent that the user started in a shell tab, for example with `claude` or `codex`.
         const offAgentProgram = api.terminals.onAgentProgram((id, program) => agentStateStore.setProgram(id, program));
         // The "Settings…" menu item (⌘,) opens the settings page.
@@ -847,6 +852,7 @@ export function App() {
             offExit();
             offAgentState();
             offAgentProgram();
+            offHostSessions();
         };
     }, [showProject]);
 

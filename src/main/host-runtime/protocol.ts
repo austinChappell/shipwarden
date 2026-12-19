@@ -101,6 +101,16 @@ export function runtimeLogPath(home: string, buildId: string): string {
 }
 
 /**
+ * Returns the stable link to the SSH agent of the newest bridge. It is in the folder of the daemon socket, and its name
+ * is shorter than the socket name, so its path is not too long. The bridge points the link to its `SSH_AUTH_SOCK` at
+ * each connect, and each session on the host gets the link as `SSH_AUTH_SOCK`. So a session can use the forwarded
+ * agent also after the SSH session that started the daemon ends.
+ */
+export function agentSocketLink(socketPath: string): string {
+    return posix.join(posix.dirname(socketPath), 'ssh-agent.sock');
+}
+
+/**
  * The longest socket path in bytes that the system accepts, without the last 0 byte.
  * Linux has 108 bytes for the path, macOS has 104 bytes.
  */

@@ -361,6 +361,11 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
             hostSettings?.connectionChanged();
         },
+        // After an app restart or a window reload, the page knows the remote sessions only from this event.
+        onSessions: (_hostId, sessions) => {
+            window.send(IpcChannels.terminalsHostSessions, sessions);
+            remote.agentsChanged();
+        },
         // After a reconnect, the tab shows the output that it did not get.
         replay: (_hostId, sessionId, replay) => {
             window.send(IpcChannels.terminalsReplayed, sessionId, replay);
