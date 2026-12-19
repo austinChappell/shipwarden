@@ -363,8 +363,9 @@ replace `spawnHost`, so this is a small change.
 - **Connect in terminal** opens a local terminal tab with `ssh -o ControlMaster=yes -o ControlPersist=10m … -N <host>`.
   The user accepts the host key or types the password or the code in that tab. When the master socket exists, the app
   continues with `BatchMode=yes` through it. The tab closes when the master is ready.
-- **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: root on the
-  host can use the forwarded agent. Git on the host can need it for `git fetch` and `git push` over SSH.
+- **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: the agents and
+  the shells in remote tabs, and each program that they start, can use the forwarded agent, and root on the host can
+  use it too. Git on the host can need it for `git fetch` and `git push` over SSH.
 - **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
   preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
   linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in
