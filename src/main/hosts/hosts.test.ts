@@ -22,7 +22,12 @@ function fakeTerminals(): HostTerminals {
 }
 
 function fakeWorktrees(): HostWorktrees {
-    return { list: vi.fn(async () => []), branches: vi.fn(async () => ({ local: [], remote: [] })) } as unknown as HostWorktrees;
+    return {
+        list: vi.fn(async () => []),
+        create: vi.fn(async () => ({ path: '/x', head: '' })),
+        remove: vi.fn(async () => undefined),
+        branches: vi.fn(async () => ({ local: [], remote: [] }))
+    } as unknown as HostWorktrees;
 }
 
 describe('LocalWorkspaceHost', () => {
@@ -53,11 +58,24 @@ describe('LocalWorkspaceHost', () => {
         expect(terminals.killWorktree).not.toHaveBeenCalled();
     });
 
-    it('throws for a sync method with a sw-ssh path', () => {
+    it('rejects a sw-ssh path in each path argument of the worktree methods', async () => {
+        const worktrees = fakeWorktrees();
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees });
+        await expect(host.worktrees.remove('/Users/me/app', 'sw-ssh://h1/home/me/wt')).rejects.toThrow(/SSH host/);
+        await expect(host.worktrees.create({ repoPath: '/Users/me/app', branch: 'b' }, 'sw-ssh://h1/home')).rejects.toThrow(/SSH host/);
+        await expect(host.terminals.create({ cwd: '/Users/me', worktreePath: 'sw-ssh://h1/home/me', title: 'Shell', cols: 80, rows: 24 }, {})).rejects.toThrow(
+            /SSH host/
+        );
+    });
+
+    it('passes a sw-ssh key in terminal input, in a command, and in the env', async () => {
         const terminals = fakeTerminals();
         const host = new LocalWorkspaceHost({ terminals, worktrees: fakeWorktrees() });
-        expect(() => host.terminals.write('s1', 'sw-ssh://h1/home')).toThrow(/SSH host/);
-        expect(terminals.write).not.toHaveBeenCalled();
+        host.terminals.write('s1', 'sw-ssh://h1/home');
+        expect(terminals.write).toHaveBeenCalledWith('s1', 'sw-ssh://h1/home');
+        const options = { cwd: '/Users/me/app', title: 'Agent', cols: 80, rows: 24, command: 'claude "fix sw-ssh://h1/home/me/app"' };
+        await host.terminals.create(options, { PROMPT: 'sw-ssh://h1/home' });
+        expect(terminals.create).toHaveBeenCalledWith(options, { PROMPT: 'sw-ssh://h1/home' });
     });
 });
 
@@ -69,14 +87,22 @@ describe('localOnly', () => {
                 return this.prefix + folder;
             }
         }
-        const service = localOnly(new Service(), 'test');
+        const service = localOnly(new Service(), 'test', {});
         await expect(service.where('/tmp')).resolves.toBe('at /tmp');
     });
 
-    it('finds a sw-ssh path in arrays and in the fields of objects', async () => {
-        const service = localOnly({ run: async (_value: unknown) => 'ran' }, 'test');
-        await expect(service.run([{ path: 'sw-ssh://h1/x' }])).rejects.toThrow(/SSH host/);
-        await expect(service.run({ nested: { path: '/local' } })).resolves.toBe('ran');
+    it('checks only the path arguments that the map gives', async () => {
+        const service = localOnly({ run: async (_folder: string, _text: string) => 'ran', other: async (_value: string) => 'ran' }, 'test', {
+            run: folder => [folder]
+        });
+        await expect(service.run('sw-ssh://h1/x', 'text')).rejects.toThrow(/SSH host/);
+        await expect(service.run('/local', 'sw-ssh://h1/x')).resolves.toBe('ran');
+        await expect(service.other('sw-ssh://h1/x')).resolves.toBe('ran');
+    });
+
+    it('throws for a sync method with a sw-ssh path', () => {
+        const service = localOnly({ open: (_folder: string) => 'opened' }, 'test', { open: folder => [folder] }, new Set(['open']));
+        expect(() => service.open('sw-ssh://h1/x')).toThrow(/SSH host/);
     });
 });
 
@@ -142,6 +168,23 @@ describe('HostStore', () => {
             })
         );
         expect(await new HostStore(file).list()).toEqual([{ id: 'h3', alias: 'dev', displayName: 'dev', settings: { agentForwarding: false } }]);
+    });
+
+    it('keeps all changes of calls at the same time', async () => {
+        const store = new HostStore(file);
+        const settings = { agentForwarding: false };
+        await store.save({ id: 'h1', alias: 'one', displayName: 'One', settings });
+        await store.save({ id: 'h2', alias: 'two', displayName: 'Two', settings });
+        await Promise.all([
+            store.save({ id: 'h1', alias: 'one', displayName: 'One', architecture: 'arm64', settings }),
+            store.save({ id: 'h3', alias: 'three', displayName: 'Three', architecture: 'x64', settings }),
+            store.remove('h2')
+        ]);
+        const hosts = await new HostStore(file).list();
+        expect(hosts.map(host => [host.id, host.architecture])).toEqual([
+            ['h1', 'arm64'],
+            ['h3', 'x64']
+        ]);
     });
 
     it('rejects a host that is not valid', async () => {
