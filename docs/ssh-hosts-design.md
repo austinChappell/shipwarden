@@ -266,12 +266,19 @@ Options:
 
 ```text
 ssh -o ControlMaster=auto
-    -o ControlPath=<app data>/ssh/%C        (%C is a hash, so the path stays short)
+    -o ControlPath=<app data>/ssh/<hash>    (12 hex characters of the SHA-256 of the alias)
     -o ControlPersist=10m
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3
+    -o ConnectTimeout=15
     -o BatchMode=yes
+    -o ForwardAgent=no                     (yes when the host setting turns it on)
     -T <host alias> <command>
 ```
+
+- The ControlPath does not use `%C`. `%C` has 40 characters, and `ssh` adds 17 characters while it makes the master. With
+  `~/Library/Application Support/ShipWarden/ssh/`, the path is then longer than the 104 bytes of macOS. When the app data
+  folder is too long for the short name too, the folder is `/tmp/sw-<uid>-ssh-<hash>` with mode 0700.
+- `user@host:port` becomes `ssh://user@host:port`, because `ssh` does not read a port after a colon.
 
 - `BatchMode=yes` stops each prompt for a password, a passphrase, or an unknown host key. The app never types into
   `ssh`. "Authentication and known hosts" tells what happens when a prompt is necessary.

@@ -9,6 +9,8 @@
     "electron.vite.config.ts",
     "host-runtime.vite.config.ts",
     "vitest.config.mts",
+    "vitest.remote.config.mts",
+    "test/remote-host/**/*",
     "src/main/**/*",
     "src/cli/**/*",
     "src/preload/**/*",
