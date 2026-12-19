@@ -715,10 +715,6 @@ Differences from the design above:
 - `WorkspaceHost` has only `terminals` and `worktrees`. The other groups come with their phases.
 - The app has no button to install a runtime package from a file. When the download fails, the user copies the file
   into `<app data>/host-runtime/` with its package name. `HostRuntimeStore.importFile` exists for a later button.
-- Known problem: the "Forward the SSH agent" setting forwards the agent to the SSH connection, but the daemon does not
-  give `SSH_AUTH_SOCK` to the sessions. A systemd unit gets only `PATH`, `LANG`, and `SHIPWARDEN_WORKTREES_DIR`, and a
-  `setsid` daemon keeps the socket of the first connection. A fix: the bridge sends its `SSH_AUTH_SOCK` to the daemon
-  at each connect, and the daemon points a stable link in `run/` to it and gives that link to the sessions.
 
 ### Test strategy
 
