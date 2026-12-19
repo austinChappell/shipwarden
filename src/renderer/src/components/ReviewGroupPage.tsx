@@ -29,6 +29,7 @@ import type { Plan } from '@shared/plans';
 import type { ProjectsState } from '@shared/projects';
 import type { TerminalSession } from '@shared/terminal';
 import { pullRequestQuery } from '../github/review-store';
+import { keyRoots } from '../query-client';
 import { useGroupReviewSelection } from '../github/group-review-selection';
 import { cancelGroupReview, dismissGroupError, groupRunText, updateGroup, useGroup, useGroupRun } from '../github/pr-group-store';
 import { alertDialog, confirmDialog } from './ConfirmDialog';
@@ -574,6 +575,9 @@ interface StackInfo {
 function useStack(group: PrGroup, loaded: (PullRequest | undefined)[]): StackInfo | undefined {
     const plan = useStackedPlan(group);
     const run = useStackRun(group.id);
+    // The stack finds the worktree of a branch in these lists. A new worktree then enables "Rebase stack" at once.
+    const repos = [...new Set(plan?.steps.flatMap(step => (step.repo && step.branch && !step.worktreePath ? [step.repo] : [])) ?? [])];
+    useQueries({ queries: repos.map(repo => ({ queryKey: [...keyRoots.worktrees, repo], queryFn: () => window.shipwarden.worktrees.list(repo) })) });
     if (!plan) return undefined;
     const entries = planStack(plan);
     if (entries.length === 0) return undefined;
