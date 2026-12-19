@@ -1,6 +1,7 @@
+import { timingSafeEqual } from 'crypto';
 import { chmodSync, unlinkSync } from 'fs';
 import { connect, createServer, type Server, type Socket } from 'net';
-import { createMessageConnection, SocketMessageReader, SocketMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
+import { createMessageConnection, ErrorCodes, ResponseError, SocketMessageReader, SocketMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { agentStateFromHook } from '@shared/agents';
 import type { CreateTerminalOptions } from '@shared/terminal';
 import { HookServer } from '../agents/hook-server';
@@ -16,6 +17,36 @@ export interface PtyHostServerOptions {
     startupGraceMs?: number;
     /** Called when the host has nothing to do, or when an app asks it to stop. The host process then exits. */
     onIdle(reason: string): void;
+    /**
+     * Returns the token that each app must send in `hello`. The runtime on an SSH host sets it.
+     * Without this option, the host accepts each app that can open the socket.
+     * @throws An `Error` when the host cannot read the token. The `hello` call then fails.
+     */
+    token?(): string;
+    /**
+     * The time that an app has to send a correct `hello` when the host has a token. The host then closes the connection.
+     * The default is 10 seconds.
+     */
+    helloTimeoutMs?: number;
+    /** Returns more fields for the `hello` answer. */
+    helloExtra?(): Record<string, unknown>;
+    /** More requests, for example `worktrees/list`. Each handler gets the params of the request as arguments. */
+    methods?: Readonly<Record<string, (...params: unknown[]) => unknown>>;
+}
+
+/** The params of `hello` when the host has a token. */
+export interface PtyHostHelloParams {
+    token?: string;
+}
+
+/** Returns true when the two tokens are equal. The time of the check does not depend on the content. */
+function sameToken(actual: unknown, expected: string): boolean {
+    if (typeof actual !== 'string' || !expected) {
+        return false;
+    }
+    const a = Buffer.from(actual);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Returns true when a process listens on the socket. */
@@ -36,7 +67,10 @@ function socketIsLive(socketPath: string): Promise<boolean> {
  * Each app connects through a Unix socket and gets the events of all sessions.
  */
 export class PtyHostServer {
+    /** The apps that can get the events. With a token, an app gets into this set only after a correct `hello`. */
     private readonly clients = new Set<MessageConnection>();
+    /** The apps that did not send a correct `hello` yet. They get no events. */
+    private readonly pending = new Set<MessageConnection>();
     private readonly terminals: TerminalManager;
     private readonly hookServer: HookServer;
     private server: Server | undefined;
@@ -103,44 +137,117 @@ export class PtyHostServer {
         this.hookServer.stop();
         this.clients.forEach(client => client.dispose());
         this.clients.clear();
+        this.pending.forEach(client => client.dispose());
+        this.pending.clear();
         this.server?.close();
         this.server = undefined;
     }
 
     private accept(socket: Socket): void {
         const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
-        this.clients.add(connection);
         clearTimeout(this.idleTimer);
 
-        connection.onRequest(
-            HostMethods.hello,
-            (): PtyHostHello => ({
+        // With a token, the app must send a correct `hello` before each other call and before it gets the events.
+        let authorized = !this.options.token;
+        let helloTimer: ReturnType<typeof setTimeout> | undefined;
+        if (authorized) {
+            this.clients.add(connection);
+        } else {
+            this.pending.add(connection);
+            // An app that does not send a correct hello in this time loses the connection.
+            helloTimer = setTimeout(() => socket.destroy(), this.options.helloTimeoutMs ?? 10_000);
+        }
+        const guard =
+            <A extends unknown[], R>(handler: (...args: A) => R) =>
+            (...args: A): R => {
+                if (!authorized) {
+                    throw new ResponseError(ErrorCodes.InvalidRequest, 'Send "hello" with the token first.');
+                }
+                return handler(...args);
+            };
+        const guardNotification =
+            <A extends unknown[]>(handler: (...args: A) => void) =>
+            (...args: A): void => {
+                if (authorized) {
+                    handler(...args);
+                }
+            };
+
+        connection.onRequest(HostMethods.hello, (params?: PtyHostHelloParams): PtyHostHello => {
+            if (this.options.token) {
+                if (!sameToken(params?.token, this.options.token())) {
+                    // Close the connection after the answer. A wrong token gets no second try on the same connection.
+                    setTimeout(() => socket.destroy(), 50);
+                    throw new ResponseError(ErrorCodes.InvalidRequest, 'The token is not correct.');
+                }
+                if (!authorized) {
+                    authorized = true;
+                    clearTimeout(helloTimer);
+                    this.pending.delete(connection);
+                    this.clients.add(connection);
+                }
+            }
+            return {
+                ...this.options.helloExtra?.(),
                 protocol: PTY_HOST_PROTOCOL,
                 buildId: this.options.buildId,
                 pid: process.pid,
                 liveSessions: this.terminals.liveCount()
+            };
+        });
+        connection.onRequest(
+            HostMethods.create,
+            guard(({ options, env }: PtyHostCreateParams) => this.terminals.create(options as CreateTerminalOptions, env))
+        );
+        connection.onRequest(
+            HostMethods.list,
+            guard(() => this.terminals.list())
+        );
+        connection.onRequest(
+            HostMethods.replay,
+            guard((id: string) => this.terminals.replay(id))
+        );
+        connection.onRequest(
+            HostMethods.kill,
+            guard((id: string) => {
+                this.terminals.kill(id);
+                this.checkIdle();
             })
         );
-        connection.onRequest(HostMethods.create, ({ options, env }: PtyHostCreateParams) => this.terminals.create(options as CreateTerminalOptions, env));
-        connection.onRequest(HostMethods.list, () => this.terminals.list());
-        connection.onRequest(HostMethods.replay, (id: string) => this.terminals.replay(id));
-        connection.onRequest(HostMethods.kill, (id: string) => {
-            this.terminals.kill(id);
-            this.checkIdle();
-        });
-        connection.onRequest(HostMethods.killWorktree, (worktreePath: string) => {
-            this.terminals.killWorktree(worktreePath);
-            this.checkIdle();
-        });
-        connection.onRequest(HostMethods.shutdown, () => {
-            // Answer first. Then stop, so the app gets the answer.
-            setTimeout(() => this.options.onIdle(`An app asked the host to stop. ${this.terminals.liveCount()} running sessions stop.`), 50);
-        });
-        connection.onNotification(HostMethods.write, (id: string, data: string) => this.terminals.write(id, data));
-        connection.onNotification(HostMethods.resize, (id: string, cols: number, rows: number) => this.terminals.resize(id, cols, rows));
+        connection.onRequest(
+            HostMethods.killWorktree,
+            guard((worktreePath: string) => {
+                this.terminals.killWorktree(worktreePath);
+                this.checkIdle();
+            })
+        );
+        connection.onRequest(
+            HostMethods.shutdown,
+            guard(() => {
+                // Answer first. Then stop, so the app gets the answer.
+                setTimeout(() => this.options.onIdle(`An app asked the host to stop. ${this.terminals.liveCount()} running sessions stop.`), 50);
+            })
+        );
+        connection.onNotification(
+            HostMethods.write,
+            guardNotification((id: string, data: string) => this.terminals.write(id, data))
+        );
+        connection.onNotification(
+            HostMethods.resize,
+            guardNotification((id: string, cols: number, rows: number) => this.terminals.resize(id, cols, rows))
+        );
+        for (const [method, handler] of Object.entries(this.options.methods ?? {})) {
+            // vscode-jsonrpc adds a cancellation token as the last argument. The handler does not get it.
+            connection.onRequest(
+                method,
+                guard((...args: unknown[]) => handler(...args.slice(0, -1)))
+            );
+        }
 
         const remove = () => {
-            if (this.clients.delete(connection)) {
+            clearTimeout(helloTimer);
+            const known = this.pending.delete(connection);
+            if (this.clients.delete(connection) || known) {
                 connection.dispose();
                 this.checkIdle();
             }
@@ -160,7 +267,8 @@ export class PtyHostServer {
     /** Starts the idle timer when no app is connected and no session has a running process. */
     private checkIdle(delayMs = this.options.idleMs ?? 10_000): void {
         clearTimeout(this.idleTimer);
-        if (this.clients.size > 0 || this.terminals.liveCount() > 0) {
+        // An app that waits for hello also counts. The hello timer closes it within a short time.
+        if (this.clients.size > 0 || this.pending.size > 0 || this.terminals.liveCount() > 0) {
             return;
         }
         this.idleTimer = setTimeout(() => this.options.onIdle('No app is connected and no session runs.'), delayMs);
