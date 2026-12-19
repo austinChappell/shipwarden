@@ -41,11 +41,16 @@ export function sshControlFolder(appDataFolder: string, uid: number = process.ge
 }
 
 /**
- * Returns the ControlPath of a host: a short hash of the alias and the config file in the control folder.
- * `ssh` expands the `%` tokens in the path, so a `%` of the folder becomes `%%`.
+ * Returns the ControlPath of a host: a short hash of the alias, the config file, and the agent forwarding in the control
+ * folder. `ssh` expands the `%` tokens in the path, so a `%` of the folder becomes `%%`.
+ *
+ * A master keeps the agent forwarding of its first connection, and sshd gives its agent socket to each later session.
+ * So a host with agent forwarding gets a different master. A host without agent forwarding keeps the path of earlier
+ * versions.
  */
-export function sshControlPath(controlFolder: string, alias: string, configFile = ''): string {
-    const name = createHash('sha256').update(`${alias.trim()}\0${configFile}`).digest('hex').slice(0, CONTROL_NAME_BYTES);
+export function sshControlPath(controlFolder: string, alias: string, configFile = '', agentForwarding = false): string {
+    const key = `${alias.trim()}\0${configFile}${agentForwarding ? '\0agent' : ''}`;
+    const name = createHash('sha256').update(key).digest('hex').slice(0, CONTROL_NAME_BYTES);
     return join(controlFolder, name).replaceAll('%', '%%');
 }
 
@@ -108,7 +113,7 @@ export function sshDestination(alias: string): string {
 export function sshOptions(target: SshTarget): string[] {
     const options = [
         'ControlMaster=auto',
-        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile)}`,
+        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile, target.agentForwarding)}`,
         `ControlPersist=${CONTROL_PERSIST}`,
         `ServerAliveInterval=${SERVER_ALIVE_INTERVAL}`,
         `ServerAliveCountMax=${SERVER_ALIVE_COUNT_MAX}`,
@@ -137,7 +142,7 @@ export function sshMasterArgs(target: SshTarget): string[] {
         ...(target.configFile ? ['-F', target.configFile] : []),
         ...[
             'ControlMaster=yes',
-            `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile)}`,
+            `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile, target.agentForwarding)}`,
             `ControlPersist=${CONTROL_PERSIST}`
         ].flatMap(option => ['-o', option]),
         '-o',
@@ -155,7 +160,7 @@ export function sshControlArgs(target: SshTarget, operation: 'check' | 'exit'): 
     return [
         ...(target.configFile ? ['-F', target.configFile] : []),
         '-o',
-        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile)}`,
+        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile, target.agentForwarding)}`,
         '-O',
         operation,
         sshDestination(target.alias)

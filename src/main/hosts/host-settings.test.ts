@@ -168,13 +168,20 @@ describe('HostSettings', () => {
     });
 
     it('turns agent forwarding on and makes a new connection with it', async () => {
-        const { settings, synced } = create();
+        const { settings, synced, control } = create();
         await settings.add({ alias: 'devbox' });
         await settle(settings);
         const list = await settings.setAgentForwarding('devbox', true);
         expect(list[0].config.settings.agentForwarding).toBe(true);
         expect(synced.at(-1)?.[0].settings.agentForwarding).toBe(true);
         expect((await store.list())[0].settings.agentForwarding).toBe(true);
+        // The old master keeps the old forwarding, so it stops.
+        expect(control).toHaveBeenCalledTimes(1);
+        expect(control).toHaveBeenCalledWith(expect.objectContaining({ alias: 'devbox', agentForwarding: false }), 'exit');
+        await settings.setAgentForwarding('devbox', true);
+        expect(control).toHaveBeenCalledTimes(1);
+        await settings.setAgentForwarding('devbox', false);
+        expect(control).toHaveBeenLastCalledWith(expect.objectContaining({ alias: 'devbox', agentForwarding: true }), 'exit');
         await expect(settings.setAgentForwarding('nope', true)).rejects.toThrow('No host has the ID "nope". The hosts are: "devbox".');
     });
 
