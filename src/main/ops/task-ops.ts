@@ -204,7 +204,49 @@ export async function worktreeTaskOf(call: OpCall): Promise<WorktreeTask | undef
     return { page, summary: start ? ` for ${label}, and move ${label} to the start status "${start}"` : ` for ${label}` };
 }
 
+/** The name of a worktree path for a message: the name in the worktree list, else the folder name. */
+function worktreeName(worktrees: readonly McpWorktree[], path: string): string {
+    return worktrees.find(item => item.path === path)?.name ?? path.split('/').pop() ?? path;
+}
+
 export const TASK_OPS: Record<string, OpHandler> = {
+    async 'worktree.task.link'(call) {
+        const worktree = await call.target();
+        const connection = await connectionOf(call);
+        const taskId = call.text('task') ?? '';
+        const task = await request<Task>(call, connection.id, 'tasks/get', { id: taskId });
+        const label = task.key ?? `"${clip(task.title, 80)}"`;
+        const links = await call.service.tasks.links();
+        const old = links[worktree.path];
+        if (old && linkMatchesTask(old, connection.id, task)) {
+            return { message: `The worktree "${worktree.name}" has a link to ${label} already.`, worktreePath: worktree.path };
+        }
+        const all = await call.worktrees();
+        const others = Object.entries(links)
+            .filter(([path, link]) => path !== worktree.path && linkMatchesTask(link, connection.id, task))
+            .map(([path]) => `"${worktreeName(all, path)}"`);
+        const parts = [`Link the worktree "${worktree.name}" to ${label}`];
+        if (old) parts.push(`The worktree loses its link to ${old.key ?? `"${clip(old.title, 80)}"`}`);
+        if (others.length) parts.push(`${label} loses its link to ${others.join(', ')}`);
+        await call.approve(parts.join('. '), worktree.path);
+        return {
+            ...(await call.page({
+                action: 'worktree.task.link',
+                worktreePath: worktree.path,
+                task: { connectionId: connection.id, pluginId: connection.pluginId, id: task.id ?? taskId }
+            }))
+        };
+    },
+
+    async 'worktree.task.unlink'(call) {
+        const worktree = await call.target();
+        const link = (await call.service.tasks.links())[worktree.path];
+        if (!link) return { message: `The worktree "${worktree.name}" has no task.`, worktreePath: worktree.path };
+        const label = link.key ?? `"${clip(link.title, 80)}"`;
+        await call.approve(`Remove the link between the worktree "${worktree.name}" and ${label}`, worktree.path);
+        return { ...(await call.page({ action: 'worktree.task.unlink', worktreePath: worktree.path })) };
+    },
+
     async 'task.connections'(call) {
         const enabled = (await call.service.tasks.connections()).filter(connection => connection.enabled);
         const withCollections = call.flag('collections') === true;

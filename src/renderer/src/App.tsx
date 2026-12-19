@@ -619,6 +619,8 @@ export function App() {
         startTaskQuietly: worktreeActions.startTaskQuietly,
         startInNewWorktree: worktreeActions.startInNewWorktree,
         beginTaskWork: worktreeActions.beginTaskWork,
+        linkTask: worktreeActions.linkTask,
+        unlinkTask: worktreeActions.unlinkTask,
         stopAgent: tabs.closeSession,
         saveScript: worktreeActions.saveScript
     });

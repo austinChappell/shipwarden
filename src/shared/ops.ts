@@ -217,6 +217,22 @@ export const OPS: readonly OpSpec[] = [
         ]
     },
     {
+        name: 'worktree.task.link',
+        title: 'Link a worktree to a task',
+        description:
+            'Links a worktree that exists to a task. The link replaces the old task of the worktree. When another worktree has a link to the task, ShipWarden removes that link. The status of the task does not change.',
+        kind: 'write',
+        params: [{ name: 'task', type: 'string', required: true, positional: true, description: 'The ID of the task.' }, CONNECTION, WORKTREE]
+    },
+    {
+        name: 'worktree.task.unlink',
+        title: 'Remove the task link of a worktree',
+        description:
+            'Removes the link between a worktree and its task. ShipWarden also removes the links between the task and the pull requests of the worktree. The task and the worktree stay.',
+        kind: 'confirm',
+        params: [WORKTREE]
+    },
+    {
         name: 'script.list',
         title: 'List the scripts',
         description: 'Lists the saved scripts of a repository with their IDs, their commands, and their notification setting.',

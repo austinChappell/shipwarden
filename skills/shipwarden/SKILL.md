@@ -38,6 +38,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden worktree create <branch> [--repo <path>] [--base <ref>] [--agent <id>] [--prompt <text>] [--wait]` | Creates a worktree. With `--prompt`, an agent starts in it and gets the prompt |
 | `shipwarden worktree create <branch> --task <id> [--connection <name>] [--task-status <status> \| --keep-task-status]` | Creates a worktree for a task and links it. The task moves to the start status of its task manager, to `--task-status`, or keeps its status |
 | `shipwarden worktree remove <worktree> [--delete-branch]` | Removes a worktree. A worktree with uncommitted changes stays |
+| `shipwarden worktree task link <task> [--worktree <worktree>] [--connection <name>]` / `worktree task unlink` | Links a worktree that exists to a task, or removes the link. The status of the task does not change |
 | `shipwarden script list` / `script add <name> --command <text> [--no-notify]` / `script update <script> [--command <text>] [--notify \| --no-notify]` | Manages the saved scripts of the ▷ menu. The user gets a notification when a script ends, unless it has `--no-notify` |
 | `shipwarden agent list [--all]` | Lists the agent sessions with their state |
 | `shipwarden agent start [--worktree <w>] [--agent <id>] [--prompt <text>] [--wait]` | Starts a new agent tab |

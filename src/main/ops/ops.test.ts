@@ -413,6 +413,58 @@ describe('the core operations', () => {
         expect(pages[2]).toMatchObject({ task: { id: 't1', status: null } });
     });
 
+    it('links a worktree that exists to a task, and tells what other links go away', async () => {
+        const { run, approvals, pages } = setup({
+            links: { '/w/app/busy': { connectionId: 'c1', pluginId: 'clickup', taskId: 't1', key: 'ENG-1', title: 'Login' } }
+        });
+        await run('worktree.task.link', { task: 't1' });
+        expect(approvals).toEqual([
+            {
+                worktree: '/w/app/login',
+                tool: 'worktree.task.link',
+                summary: 'Link the worktree "feature/login" to ENG-1. ENG-1 loses its link to "busy"',
+                source: 'cli'
+            }
+        ]);
+        expect(pages).toEqual([{ action: 'worktree.task.link', worktreePath: '/w/app/login', task: { connectionId: 'c1', pluginId: 'clickup', id: 't1' } }]);
+    });
+
+    it('tells the old task of the worktree, and does nothing when the worktree has the task already', async () => {
+        const old = setup({ links: { '/w/app/login': { connectionId: 'c1', pluginId: 'clickup', taskId: 't0', key: 'ENG-0', title: 'Old' } } });
+        await old.run('worktree.task.link', { task: 't1' });
+        expect(old.approvals[0].summary).toBe('Link the worktree "feature/login" to ENG-1. The worktree loses its link to ENG-0');
+        const same = setup();
+        expect((await same.run('worktree.task.link', { task: 't1' })).message).toContain('has a link to ENG-1 already');
+        expect(same.approvals).toEqual([]);
+        expect(same.pages).toEqual([]);
+    });
+
+    it('checks the values of worktree task link before the approval', async () => {
+        const { run, approvals } = setup();
+        await expect(run('worktree.task.link', {})).rejects.toThrow('needs the value "task"');
+        await expect(run('worktree.task.link', { task: 't1', connection: 'Jira' })).rejects.toThrow('The connections are: "ClickUp" (c1)');
+        await expect(run('worktree.task.link', { task: 't1', worktree: 'nope' })).rejects.toMatchObject({ code: 'notFound' });
+        expect(approvals).toEqual([]);
+    });
+
+    it('removes the task link of a worktree with an approval for each call', async () => {
+        const { run, approvals, pages } = setup();
+        await run('worktree.task.unlink', { worktree: 'feature/login' }, '/tmp');
+        expect(approvals).toEqual([
+            {
+                worktree: '/w/app/login',
+                tool: 'worktree.task.unlink',
+                summary: 'Remove the link between the worktree "feature/login" and ENG-1',
+                source: 'cli',
+                once: true
+            }
+        ]);
+        expect(pages).toEqual([{ action: 'worktree.task.unlink', worktreePath: '/w/app/login' }]);
+        const none = setup({ links: {} });
+        expect((await none.run('worktree.task.unlink')).message).toBe('The worktree "feature/login" has no task.');
+        expect(none.approvals).toEqual([]);
+    });
+
     it('checks the task values of worktree create before the approval', async () => {
         const { run, approvals, pages } = setup();
         await expect(run('worktree.create', { branch: 'x', taskStatus: 'Open' })).rejects.toThrow('Give "task"');
