@@ -1,5 +1,18 @@
 import { execFileSync } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    readlinkSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync
+} from 'fs';
 import { tmpdir } from 'os';
 import { connect, createServer } from 'net';
 import { join, posix } from 'path';
@@ -9,11 +22,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
-import { connectToDaemon, runBridge } from './bridge';
+import { connectToDaemon, runBridge, updateAgentLink } from './bridge';
 import { startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
 import { canUseSystemd, daemonEnv, detachedEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
-import { runtimePaths, runtimeSocketFolder, runtimeSocketPath, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
+import { agentSocketLink, runtimePaths, runtimeSocketFolder, runtimeSocketPath, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
 
 const TOKEN = 'a'.repeat(48);
 const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
@@ -223,6 +236,27 @@ describe('the socket folder of the bridge', () => {
         } finally {
             await new Promise(resolve => server.close(resolve));
             rmSync(root, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('updateAgentLink', () => {
+    it('points the link to the agent of the newest bridge, and removes it without an agent', () => {
+        const folder = realpathSync(mkdtempSync(join(tmpdir(), 'swr-run-')));
+        try {
+            const socketPath = join(folder, 'runtime-v1-0123456789abcdef.sock');
+            const link = agentSocketLink(socketPath);
+            expect(link).toBe(join(folder, 'ssh-agent.sock'));
+            updateAgentLink(socketPath, '/tmp/ssh-first/agent.1');
+            expect(readlinkSync(link)).toBe('/tmp/ssh-first/agent.1');
+            updateAgentLink(socketPath, '/tmp/ssh-second/agent.2');
+            expect(readlinkSync(link)).toBe('/tmp/ssh-second/agent.2');
+            updateAgentLink(socketPath, undefined);
+            expect(existsSync(link) || readdirSync(folder).includes('ssh-agent.sock')).toBe(false);
+            // A second remove does not fail.
+            updateAgentLink(socketPath, undefined);
+        } finally {
+            rmSync(folder, { recursive: true, force: true });
         }
     });
 });

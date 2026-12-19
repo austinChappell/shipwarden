@@ -110,6 +110,8 @@ function runConnect(): void {
         socketPath,
         input: process.stdin,
         output: process.stdout,
+        // The daemon can live longer than this SSH session. So the sessions use a link to the agent of the newest bridge.
+        agentSocket: process.env.SSH_AUTH_SOCK || undefined,
         startDaemon: async () => {
             const way = await launchDaemon({
                 command: { node: process.execPath, script, socketPath, buildId, logPath, env: daemonEnv(process.env) },

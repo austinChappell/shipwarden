@@ -53,10 +53,11 @@ describe('isRemoteSession', () => {
 });
 
 describe('remoteSessionEnv', () => {
+    const LINK = '/home/me/.shipwarden/host/run/ssh-agent.sock';
     const integration = { hookSettingsPath: '/home/me/.shipwarden/host/agents/claude-hooks.json', bashInitFile: '/home/me/.shipwarden/host/agents/init.bash' };
 
     it('uses the environment of the daemon and the shell integration of the host', () => {
-        const env = remoteSessionEnv({ PATH: '/usr/bin', SHELL: '/bin/bash', HOME: '/home/me' }, {}, integration, '/home/me');
+        const env = remoteSessionEnv({ PATH: '/usr/bin', SHELL: '/bin/bash', HOME: '/home/me' }, {}, integration, '/home/me', LINK);
         expect(env).toMatchObject({
             PATH: '/usr/bin',
             SHELL: '/bin/bash',
@@ -67,14 +68,19 @@ describe('remoteSessionEnv', () => {
     });
 
     it('adds the home folder and the login shell when the daemon does not have them', () => {
-        expect(remoteSessionEnv({ PATH: '/usr/bin' }, {}, integration, '/home/me', () => '/usr/bin/zsh')).toMatchObject({
+        expect(remoteSessionEnv({ PATH: '/usr/bin' }, {}, integration, '/home/me', LINK, () => '/usr/bin/zsh')).toMatchObject({
             HOME: '/home/me',
             SHELL: '/usr/bin/zsh'
         });
-        expect(remoteSessionEnv({}, {}, integration, '/home/me', () => undefined).SHELL).toBe('/bin/sh');
+        expect(remoteSessionEnv({}, {}, integration, '/home/me', LINK, () => undefined).SHELL).toBe('/bin/sh');
+    });
+
+    it('sets SSH_AUTH_SOCK to the agent link, and never gives the old socket of the daemon', () => {
+        expect(remoteSessionEnv({ PATH: '/usr/bin', SSH_AUTH_SOCK: '/tmp/ssh-old/agent.1' }, {}, integration, '/home/me', LINK).SSH_AUTH_SOCK).toBe(LINK);
+        expect(remoteSessionEnv({ PATH: '/usr/bin' }, {}, integration, '/home/me', LINK).SSH_AUTH_SOCK).toBe(LINK);
     });
 
     it('keeps the variables of the app', () => {
-        expect(remoteSessionEnv({ PATH: '/usr/bin' }, { MY_TOKEN: 'x' }, integration, '/home/me').MY_TOKEN).toBe('x');
+        expect(remoteSessionEnv({ PATH: '/usr/bin' }, { MY_TOKEN: 'x' }, integration, '/home/me', LINK).MY_TOKEN).toBe('x');
     });
 });

@@ -412,6 +412,10 @@ replace `spawnHost`, so this is a small change.
 - `SshWorkspaceHost` (`src/main/hosts/ssh-workspace-host.ts`) does this work. `SshHosts` keeps one for each host of
   `hosts.json`, and watches the network addresses only while the app has hosts. Electron has no network event in the
   main process, so the app reads the addresses each 5 seconds.
+- After each connect, also the first, the host records its sessions in the `TerminalRouter` and gives them to
+  `onSessions`. The main process sends them to the page (`terminals:hostSessions`), and the page adds the sessions that
+  it does not have. After an app restart or a window reload, the start list of the page does not have the remote
+  sessions, because the host is still connecting. This event brings their tabs back.
 - After a reconnect, the host gives the replay of each session with new output to a callback. The main process sends
   it to the page (`terminals:replayed`), and the tab shows the replay in place of its screen. Until the replay of a
   session is out, the host holds the live chunks of the session. Then the tab gets the replay first, and the chunks
@@ -482,6 +486,11 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
 - The app does not send the environment of the Mac to the host. The runtime gives each new session its own environment
   (`PATH`, `HOME`, and `SHELL` of the host) and the shell integration of the host (`remoteSessionEnv` in
   `src/main/host-runtime/daemon.ts`).
+- The daemon can live longer than the SSH session that started it. So a session does not get the `SSH_AUTH_SOCK` of
+  the daemon. At each connect, `swr connect` points the link `ssh-agent.sock` in the folder of the daemon socket to its
+  own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Each session gets that link as
+  `SSH_AUTH_SOCK`. So `git fetch` and `git push` in a remote tab use the agent of the newest connection, also in a tab
+  that is older than that connection. Without agent forwarding, the bridge removes the link.
 - An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
   `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
 - The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the
