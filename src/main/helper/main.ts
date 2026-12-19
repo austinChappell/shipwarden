@@ -42,7 +42,7 @@ import { ScreenMirror } from '../remote/screen-mirror';
 import { loadLoginShellPath, loginShellCaFile } from '../shell-env';
 import { JsonStore } from '../tasks/json-store';
 import { UsageService } from '../usage/usage-service';
-import { localOnly } from '../hosts/local-workspace-host';
+import { localOnly, WORKTREE_PATHS } from '../hosts/local-workspace-host';
 import { GitWorktreeService, worktreesRoot } from '../worktrees/git-worktree-service';
 import { HelperAgents } from './headless-agents';
 import { HelperAutomations } from './helper-automations';
@@ -127,7 +127,7 @@ function inReviewFolder(target: string): boolean {
  * It has no pull requests: only the app reads GitHub and Azure DevOps (with its tokens and trusted certificates).
  */
 // The helper uses only local git. A `sw-ssh://` path fails with a clear error and does not get to git.
-const worktrees = localOnly(new GitWorktreeService(), 'worktrees');
+const worktrees = localOnly(new GitWorktreeService(), 'worktrees', WORKTREE_PATHS);
 
 /**
  * The projects with the repositories on this Mac only. Phase 1 of remote worktrees keeps the repositories on SSH hosts
