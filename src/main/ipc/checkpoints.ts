@@ -5,11 +5,7 @@ import { listCheckpoints, previewRewind, rewindToCheckpoint } from '../git/check
 import type { Services } from '../services';
 
 /** Registers the IPC handlers of the checkpoints of the agent turns. Each handler accepts only a worktree of a project. */
-export function registerCheckpointsIpc({
-    projectWorktrees,
-    terminalSessions,
-    terminals
-}: Pick<Services, 'projectWorktrees' | 'terminalSessions' | 'terminals'>): void {
+export function registerCheckpointsIpc({ projectWorktrees, terminalSessions, hosts }: Pick<Services, 'projectWorktrees' | 'terminalSessions' | 'hosts'>): void {
     const known = (worktree: unknown) => projectWorktrees.check(worktree);
     /** The running terminal session with this ID. */
     const running = async (id: string) => (await terminalSessions().catch(() => [])).find(session => session.id === id && !session.exited);
@@ -24,6 +20,7 @@ export function registerCheckpointsIpc({
             const session = await running(checkpoint.session);
             if (session) {
                 // A bracketed paste keeps the note in one piece. Then Enter sends it.
+                const { terminals } = hosts.ofSession(session.id);
                 terminals.write(session.id, `\x1b[200~${rewindNote(checkpoint, result.reset)}\x1b[201~`);
                 setTimeout(() => terminals.write(session.id, '\r'), 200);
             }

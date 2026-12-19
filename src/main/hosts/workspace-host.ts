@@ -1,0 +1,58 @@
+import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
+import type { LOCAL_HOST } from '@shared/workspace-path';
+import type { GitWorktreeService } from '../worktrees/git-worktree-service';
+
+/**
+ * The public methods of `T`, with each result as a Promise. A method of a remote host sends a request and waits for the
+ * answer, so each result is a Promise. The other members of `T` are not in this type.
+ */
+export type Remote<T> = {
+    [K in keyof T as T[K] extends (...args: never[]) => unknown ? K : never]: T[K] extends (...args: infer A) => infer R
+        ? (...args: A) => Promise<Awaited<R>>
+        : never;
+};
+
+/** The terminal functions of one host. `PtyHostClient` has this shape. */
+export interface HostTerminals {
+    create(options: CreateTerminalOptions, env: NodeJS.ProcessEnv): Promise<TerminalSession>;
+    /** The sessions of the host. */
+    list(): Promise<TerminalSession[]>;
+    replay(id: string): Promise<TerminalReplay>;
+    kill(id: string): Promise<void>;
+    /** Stops all sessions in the worktree. */
+    killWorktree(worktreePath: string): Promise<void>;
+    write(id: string, data: string): void;
+    resize(id: string, cols: number, rows: number): void;
+    /** True when the app has a connection to the terminal process of the host. */
+    isConnected(): boolean;
+}
+
+/** The worktree and branch functions of one host. */
+export type HostWorktrees = Remote<GitWorktreeService>;
+
+/**
+ * The services of one machine that has worktrees (`docs/ssh-hosts-design.md`, section 8).
+ * This version has only the terminals and the worktrees. Later versions add the git changes, the files, and LSP.
+ */
+export interface WorkspaceHost {
+    /** `local` for this Mac. Else the ID of an entry in `hosts.json`. */
+    readonly id: typeof LOCAL_HOST | (string & {});
+    readonly state: 'connected' | 'connecting' | 'offline';
+    readonly terminals: HostTerminals;
+    readonly worktrees: HostWorktrees;
+}
+
+/** All hosts of the app. */
+export interface WorkspaceHosts {
+    /** The host of this Mac. */
+    readonly local: WorkspaceHost;
+    /**
+     * Returns the host of a repository or worktree path, and the path on that host.
+     * @throws An `Error` when the path is not valid, or when the app has no host with the ID of the path.
+     */
+    resolve(pathOrUri: string): { host: WorkspaceHost; path: string };
+    /** Returns the host of a terminal session. */
+    ofSession(sessionId: string): WorkspaceHost;
+    /** All hosts, the local host first. */
+    all(): WorkspaceHost[];
+}
