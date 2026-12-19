@@ -42,6 +42,16 @@ export interface PtyHostClientOptions {
     spawnHost?(socketPath: string, buildId: string): void | Promise<void | (() => Promise<void>)>;
     /** Identifies the code of the host. The default is a hash of the host script. */
     buildId?: string;
+    /**
+     * Gives a connection to a host that runs in another place, for example `swr connect` on an SSH host
+     * (`docs/ssh-hosts-design.md`, section 5). With this option, the client does not look for sockets and does not
+     * start a host. When the connection closes, the client does not report the sessions as ended, because the host keeps
+     * them. The next call gets a new connection from this function.
+     * @throws An `Error` when no connection is available. The call that needs the connection then fails.
+     */
+    connect?(): Promise<MessageConnection>;
+    /** Returns the params of `hello`, for example the token of the runtime. */
+    helloParams?(): unknown;
 }
 
 /** A connection to one host. */
@@ -62,6 +72,10 @@ function tryConnect(socketPath: string): Promise<Socket | undefined> {
         socket.once('connect', () => resolve(socket));
         socket.once('error', () => resolve(undefined));
     });
+}
+
+function socketConnection(socket: Socket): MessageConnection {
+    return createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
 }
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -220,6 +234,18 @@ export class PtyHostClient {
         this.current = undefined;
     }
 
+    /**
+     * Closes the connections and forgets the hosts, but the client stays usable: the next call connects again.
+     * It reports no exits. Use it when a remote link drops.
+     */
+    reset(): void {
+        for (const link of this.links.splice(0)) {
+            link.connection.dispose();
+        }
+        this.owners.clear();
+        this.current = undefined;
+    }
+
     /** Returns the host of a session. A session that the client does not know goes to the host of this build. */
     private async ownerOf(id: string): Promise<HostLink> {
         const owner = this.owners.get(id);
@@ -244,12 +270,19 @@ export class PtyHostClient {
     }
 
     private async open(): Promise<HostLink> {
-        if (!this.discovered) {
+        if (!this.discovered && !this.options.connect) {
             this.discovered = true;
             await this.discover();
             if (this.current) {
                 return this.current;
             }
+        }
+        if (this.options.connect) {
+            const link = await this.attach(await this.options.connect(), this.options.socketPath);
+            // The connect function selects the host. So its build is always the current build.
+            link.outdated = false;
+            this.current = link;
+            return link;
         }
         let socket = await tryConnect(this.options.socketPath);
         if (!socket) {
@@ -261,7 +294,7 @@ export class PtyHostClient {
                 cleanup?.().catch(error => console.warn('[pty-host] The launchd job of the host was not removed:', error));
             }
         }
-        const link = await this.attach(socket, this.options.socketPath);
+        const link = await this.attach(socketConnection(socket), this.options.socketPath);
         if (link.outdated) {
             // Another build listens on the socket of this build. That does not occur, unless two builds have the same ID.
             console.warn(`[pty-host] The host on ${this.options.socketPath} has build ${link.buildId}, not ${this.buildId}. The app uses it.`);
@@ -279,7 +312,7 @@ export class PtyHostClient {
             if (!socket) {
                 continue;
             }
-            const link = await this.attach(socket, path).catch(() => undefined);
+            const link = await this.attach(socketConnection(socket), path).catch(() => undefined);
             if (!link) {
                 continue;
             }
@@ -334,8 +367,7 @@ export class PtyHostClient {
         throw new Error(`The terminal host did not start. See the log in ${this.options.logPath}.`);
     }
 
-    private async attach(socket: Socket, socketPath: string): Promise<HostLink> {
-        const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
+    private async attach(connection: MessageConnection, socketPath: string): Promise<HostLink> {
         const { events } = this.options;
         // The link exists before the hello answer, so the handlers below can use it.
         const link: HostLink = { socketPath, connection, pid: 0, buildId: '', outdated: false, running: new Set() };
@@ -358,6 +390,11 @@ export class PtyHostClient {
             if (this.disposed) {
                 return;
             }
+            if (this.options.connect) {
+                // The link to a remote host dropped. The host keeps the sessions, and the next call connects again.
+                link.running.clear();
+                return;
+            }
             // The host stopped. Its sessions do not exist now.
             console.warn(`[pty-host] The connection to the terminal host on ${socketPath} closed.`);
             for (const id of link.running) {
@@ -367,7 +404,11 @@ export class PtyHostClient {
         });
         connection.listen();
         try {
-            const hello = await connection.sendRequest<PtyHostHello>(HostMethods.hello);
+            const params = this.options.helloParams?.();
+            const hello =
+                params === undefined
+                    ? await connection.sendRequest<PtyHostHello>(HostMethods.hello)
+                    : await connection.sendRequest<PtyHostHello>(HostMethods.hello, params);
             link.pid = hello.pid;
             link.buildId = hello.buildId;
             link.outdated = hello.buildId !== this.buildId;

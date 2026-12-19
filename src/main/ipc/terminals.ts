@@ -15,6 +15,7 @@ type TerminalIpcDependencies = Pick<
     Services,
     | 'hosts'
     | 'ptyHost'
+    | 'sshHosts'
     | 'window'
     | 'terminalSessions'
     | 'terminalSizes'
@@ -113,7 +114,9 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
     });
     ipcMain.handle(IpcChannels.terminalsKill, (_event, id: string) => deps.killTerminal(String(id)));
     ipcMain.handle(IpcChannels.terminalsStopOutdated, async () => {
-        const stopped = await deps.ptyHost.shutdownOutdatedHosts();
+        // The outdated hosts on this Mac, and the daemons of older builds on the SSH hosts.
+        const counts = await Promise.all([deps.ptyHost.shutdownOutdatedHosts(), ...deps.sshHosts.list().map(host => host.shutdownOutdated())]);
+        const stopped = counts.reduce((sum, count) => sum + count, 0);
         remote.agentsChanged();
         return stopped;
     });

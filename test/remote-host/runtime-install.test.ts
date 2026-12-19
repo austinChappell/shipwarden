@@ -1,6 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'child_process';
-import { mkdtemp, readdir, readFile, rm } from 'fs/promises';
-import { join, resolve } from 'path';
+import { mkdtemp, rm } from 'fs/promises';
 import { promisify } from 'util';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -11,6 +10,7 @@ import { installRuntime, shortBuildId } from '../../src/main/hosts/runtime-insta
 import { SSH_BINARY, sshArgs, sshControlPath, sshEnv, type SshTarget } from '../../src/main/hosts/ssh-args';
 import { runSshCommand } from '../../src/main/hosts/ssh-command';
 import { dockerAvailable, startDockerHost, type DockerHost, type HostVariant } from './docker-host';
+import { loadPackage } from './runtime-package';
 
 /**
  * The integration tests of the runtime install against Docker hosts (docs/ssh-hosts-design.md, sections 4 and 11).
@@ -20,17 +20,6 @@ import { dockerAvailable, startDockerHost, type DockerHost, type HostVariant } f
 
 const run = promisify(execFile);
 const env = sshEnv(process.env, undefined);
-const PACKAGES = process.env.SHIPWARDEN_RUNTIME_PACKAGES ?? resolve('dist/host-runtime');
-
-/** Reads the package of a CPU type from the packages folder. */
-async function loadPackage(arch: RuntimeArch): Promise<RuntimePackage> {
-    const names = await readdir(PACKAGES).catch(() => [] as string[]);
-    const name = names.find(item => item.startsWith('shipwarden-runtime-') && item.endsWith(`-linux-${arch}.tar.gz`));
-    if (!name) {
-        throw new Error(`${PACKAGES} has no runtime package for linux-${arch}. Run "npm run runtime:package -- ${arch}" and run npm run test:remote again.`);
-    }
-    return readRuntimePackage(await readFile(join(PACKAGES, name)));
-}
 
 /** Makes a package of a new build: the same files, with a changed runtime.js. */
 function newBuild(pkg: RuntimePackage): RuntimePackage {

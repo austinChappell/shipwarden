@@ -3,7 +3,7 @@ import { mkdir } from 'fs/promises';
 import { randomUUID } from 'crypto';
 import * as os from 'os';
 import { execFile } from 'child_process';
-import { app, shell } from 'electron';
+import { app, powerMonitor, shell } from 'electron';
 import { IpcChannels } from '@shared/api';
 import type { ShellIntegration } from './agents/shell-integration';
 import { ShellAgents } from './agents/shell-agents';
@@ -58,6 +58,14 @@ import { GitWorktreeService } from './worktrees/git-worktree-service';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
 import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
+import { TerminalRouter } from './hosts/terminal-router';
+import { SshHosts } from './hosts/ssh-hosts';
+import { ensureSshControlFolder, sshControlFolder } from './hosts/ssh-args';
+import { HostRuntimeStore } from './hosts/runtime-store';
+import { installRuntime } from './hosts/runtime-install';
+import { runPreflight } from './hosts/preflight';
+import type { HostArchitecture } from '@shared/hosts';
+import type { TerminalEvents } from './terminal/terminal-manager';
 import { ProjectWorktrees } from './worktrees/project-worktrees';
 import { SettingsStore } from './settings-store';
 import { SeenStore } from './seen-store';
@@ -264,7 +272,12 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         ],
         hostScript: ptyHostScript,
         logPath: join(userData, 'pty-host.log'),
-        events: {
+        events: terminalEvents()
+    });
+
+    /** The events of the sessions of all hosts: the local PTY host and the SSH hosts. */
+    function terminalEvents(): TerminalEvents {
+        return {
             data: (id, data, seq) => {
                 window.send(IpcChannels.terminalsData, id, data, seq);
                 checkpoints.output(id);
@@ -292,15 +305,54 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 slack.agentState(id, update);
             },
             commandEnd: (id, exitCode) => window.send(IpcChannels.terminalsCommandEnd, id, exitCode)
-        }
-    });
+        };
+    }
 
     /**
      * The machines that have worktrees (`docs/ssh-hosts-design.md`, section 8). A local path goes to the local host,
-     * which uses the PTY host and the worktree service above. The SSH hosts come from `hosts.json` in a later version.
+     * which uses the PTY host and the worktree service above. The SSH hosts come from `hosts.json`. Without hosts in
+     * the file, the app opens no SSH connection.
      */
     const hostStore = new HostStore(join(userData, 'hosts.json'));
-    const hosts = new WorkspaceHostRegistry(new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees }));
+    const localHost = new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees });
+    const terminalRouter = new TerminalRouter(localHost);
+    /** The runtime packages for the SSH hosts, from the GitHub release of this app version. */
+    const hostRuntimes = new HostRuntimeStore({
+        folder: join(userData, 'host-runtime'),
+        version: app.getVersion(),
+        ready: networkReady,
+        token: () => reviewProviders.optionalGitHubToken()
+    });
+    const controlFolder = sshControlFolder(userData);
+    /** The CPU type of each host, from the preflight check. A host of `hosts.json` can have it already. */
+    const hostArchitectures = new Map<string, HostArchitecture>();
+    const sshHosts = new SshHosts({
+        controlFolder,
+        events: terminalEvents(),
+        router: terminalRouter,
+        install: async (target, host) => {
+            await ensureSshControlFolder(controlFolder);
+            let arch = host.architecture ?? hostArchitectures.get(host.id);
+            if (!arch) {
+                const outcome = await runPreflight(target);
+                if (outcome.error) throw new Error(outcome.error.message);
+                arch = outcome.preflight?.facts.architecture;
+                if (!arch) throw new Error(`ShipWarden has no runtime for the CPU of "${host.displayName}".`);
+                hostArchitectures.set(host.id, arch);
+            }
+            const stored = await hostRuntimes.get(arch);
+            return (await installRuntime(target, stored.package, { log: message => console.log(`[hosts] ${message}`) })).folder;
+        },
+        onState: (id, state, error) => console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`)
+    });
+    void hostStore.list().then(
+        list => sshHosts.sync(list),
+        error => console.warn(`[hosts] ShipWarden cannot read hosts.json: ${error instanceof Error ? error.message : String(error)}`)
+    );
+    // The link can be down after the Mac sleeps. Try at once, and do not wait for the next retry.
+    // Electron gives powerMonitor only after the ready event.
+    void app.whenReady().then(() => powerMonitor.on('resume', () => sshHosts.retryAll()));
+    const hosts = new WorkspaceHostRegistry(localHost, () => sshHosts.list(), terminalRouter);
     /** The worktrees of a repository, from the host of the repository. */
     const listWorktrees = (repo: string) => {
         const { host, path } = hosts.resolve(repo);
@@ -931,6 +983,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         window,
         hosts,
         hostStore,
+        sshHosts,
         ptyHost,
         projects,
         files,
