@@ -23,6 +23,11 @@ export interface PtyHostServerOptions {
      * @throws An `Error` when the host cannot read the token. The `hello` call then fails.
      */
     token?(): string;
+    /**
+     * The time that an app has to send a correct `hello` when the host has a token. The host then closes the connection.
+     * The default is 10 seconds.
+     */
+    helloTimeoutMs?: number;
     /** Returns more fields for the `hello` answer. */
     helloExtra?(): Record<string, unknown>;
     /** More requests, for example `worktrees/list`. Each handler gets the params of the request as arguments. */
@@ -62,7 +67,10 @@ function socketIsLive(socketPath: string): Promise<boolean> {
  * Each app connects through a Unix socket and gets the events of all sessions.
  */
 export class PtyHostServer {
+    /** The apps that can get the events. With a token, an app gets into this set only after a correct `hello`. */
     private readonly clients = new Set<MessageConnection>();
+    /** The apps that did not send a correct `hello` yet. They get no events. */
+    private readonly pending = new Set<MessageConnection>();
     private readonly terminals: TerminalManager;
     private readonly hookServer: HookServer;
     private server: Server | undefined;
@@ -129,17 +137,26 @@ export class PtyHostServer {
         this.hookServer.stop();
         this.clients.forEach(client => client.dispose());
         this.clients.clear();
+        this.pending.forEach(client => client.dispose());
+        this.pending.clear();
         this.server?.close();
         this.server = undefined;
     }
 
     private accept(socket: Socket): void {
         const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
-        this.clients.add(connection);
         clearTimeout(this.idleTimer);
 
-        // With a token, the app must send a correct `hello` before each other call.
+        // With a token, the app must send a correct `hello` before each other call and before it gets the events.
         let authorized = !this.options.token;
+        let helloTimer: ReturnType<typeof setTimeout> | undefined;
+        if (authorized) {
+            this.clients.add(connection);
+        } else {
+            this.pending.add(connection);
+            // An app that does not send a correct hello in this time loses the connection.
+            helloTimer = setTimeout(() => socket.destroy(), this.options.helloTimeoutMs ?? 10_000);
+        }
         const guard =
             <A extends unknown[], R>(handler: (...args: A) => R) =>
             (...args: A): R => {
@@ -163,7 +180,12 @@ export class PtyHostServer {
                     setTimeout(() => socket.destroy(), 50);
                     throw new ResponseError(ErrorCodes.InvalidRequest, 'The token is not correct.');
                 }
-                authorized = true;
+                if (!authorized) {
+                    authorized = true;
+                    clearTimeout(helloTimer);
+                    this.pending.delete(connection);
+                    this.clients.add(connection);
+                }
             }
             return {
                 ...this.options.helloExtra?.(),
@@ -223,7 +245,9 @@ export class PtyHostServer {
         }
 
         const remove = () => {
-            if (this.clients.delete(connection)) {
+            clearTimeout(helloTimer);
+            const known = this.pending.delete(connection);
+            if (this.clients.delete(connection) || known) {
                 connection.dispose();
                 this.checkIdle();
             }
@@ -243,7 +267,8 @@ export class PtyHostServer {
     /** Starts the idle timer when no app is connected and no session has a running process. */
     private checkIdle(delayMs = this.options.idleMs ?? 10_000): void {
         clearTimeout(this.idleTimer);
-        if (this.clients.size > 0 || this.terminals.liveCount() > 0) {
+        // An app that waits for hello also counts. The hello timer closes it within a short time.
+        if (this.clients.size > 0 || this.pending.size > 0 || this.terminals.liveCount() > 0) {
             return;
         }
         this.idleTimer = setTimeout(() => this.options.onIdle('No app is connected and no session runs.'), delayMs);

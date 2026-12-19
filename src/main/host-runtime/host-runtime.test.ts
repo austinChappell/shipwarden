@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { connect } from 'net';
 import { join, posix } from 'path';
 import { PassThrough } from 'stream';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
@@ -208,9 +209,14 @@ describe('the daemon and the bridge', () => {
             timeoutMs: 5000,
             startDaemon: async () => {
                 starts.count++;
-                const server = await startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, idleMs: 50, onIdle: () => server?.stop() }).catch(
-                    () => undefined
-                );
+                const server = await startRuntimeDaemon({
+                    socketPath,
+                    buildId: '0123456789abcdef',
+                    home,
+                    idleMs: 50,
+                    helloTimeoutMs: 1000,
+                    onIdle: () => server?.stop()
+                }).catch(() => undefined);
                 if (server) servers.push(server);
             }
         });
@@ -258,6 +264,36 @@ describe('the daemon and the bridge', () => {
         await expect(app.connection.sendRequest('list')).rejects.toThrow('Send "hello" with the token first.');
         await expect(app.connection.sendRequest(worktreeMethod('list'), home)).rejects.toThrow('Send "hello" with the token first.');
         await expect(app.connection.sendRequest('hello', { token: 'wrong' })).rejects.toThrow('The token is not correct.');
+        await app.done;
+    });
+
+    it('sends the events only to apps that sent a correct hello', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        // An app on the socket that sends nothing.
+        const silent = connect(socketPath);
+        await new Promise(resolve => silent.once('connect', resolve));
+        let silentBytes = 0;
+        silent.on('data', chunk => (silentBytes += chunk.length));
+        const wrong = bridge(starts);
+        await expect(wrong.connection.sendRequest('hello', { token: 'wrong' })).rejects.toThrow('The token is not correct.');
+        const session = await app.connection.sendRequest<{ id: string }>('create', {
+            options: { cwd: home, title: 'shell', cols: 80, rows: 24, command: 'echo secret-output' },
+            env: SHELL_ENV
+        });
+        await until(() => (app.data[session.id] ?? '').includes('secret-output'));
+        expect(silentBytes).toBe(0);
+        silent.destroy();
+        expect(wrong.data).toEqual({});
+        await app.connection.sendRequest('kill', session.id);
+    });
+
+    it('closes an app that does not send hello in time', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        // A request with no hello starts the daemon and opens the connection.
+        await expect(app.connection.sendRequest('list')).rejects.toThrow('Send "hello" with the token first.');
         await app.done;
     });
 

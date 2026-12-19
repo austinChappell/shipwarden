@@ -235,7 +235,8 @@ Linux accepts a socket path of at most 108 bytes. When `~/.shipwarden/host/run` 
 `$XDG_RUNTIME_DIR`, because systemd removes that folder when the last session of the user ends without linger.
 
 `swr daemon` and `swr connect` can run without a socket argument. They then use the socket of their own build in this
-folder. The daemon reads the `token` file at each `hello` and refuses each other call before a correct `hello`.
+folder. The daemon reads the `token` file at each `hello` and refuses each other call before a correct `hello`. It
+sends no events to an app before a correct `hello`, and it closes a connection with no correct `hello` after 10 seconds.
 
 ### Versions and upgrades
 

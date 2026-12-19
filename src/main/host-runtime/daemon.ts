@@ -18,6 +18,8 @@ export interface RuntimeDaemonOptions {
     startupGraceMs?: number;
     /** Called when the daemon has nothing to do, or when an app asks it to stop. The process then exits. */
     onIdle(reason: string): void;
+    /** The time that an app has to send a correct `hello`. The default is 10 seconds. */
+    helloTimeoutMs?: number;
     /** The worktree service. Tests can give another one. */
     worktrees?: GitWorktreeService;
 }
@@ -63,6 +65,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         buildId: options.buildId,
         idleMs: options.idleMs,
         startupGraceMs: options.startupGraceMs,
+        helloTimeoutMs: options.helloTimeoutMs,
         onIdle: options.onIdle,
         // Read the file at each hello, so a new install can change the token without a restart.
         token: () => readTokenFile(paths.token, uid),
