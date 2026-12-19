@@ -1,4 +1,4 @@
-import { isWorkspacePathKey } from './workspace-path';
+import { isRemoteWorkspacePath, isWorkspacePathKey } from './workspace-path';
 
 /**
  * A project is a named set of repositories. The sidebar shows the repositories of the active project only.
@@ -65,6 +65,17 @@ export function normalizeProjects(value: unknown, newId: () => string): Projects
     }
     const activeId = typeof raw.activeId === 'string' && projects.some(project => project.id === raw.activeId) ? raw.activeId : projects[0].id;
     return { projects, activeId };
+}
+
+/**
+ * Keeps only the repositories on this Mac. The background helper uses only local git and the local PTY host, so phase 1
+ * of remote worktrees gives it no repository on an SSH host (`docs/ssh-hosts-design.md`, section 11).
+ */
+export function localProjects(state: ProjectsState): ProjectsState {
+    return {
+        ...state,
+        projects: state.projects.map(project => ({ ...project, repos: project.repos.filter(repo => !isRemoteWorkspacePath(repo)) }))
+    };
 }
 
 function findProject(state: ProjectsState, id: string): Project {

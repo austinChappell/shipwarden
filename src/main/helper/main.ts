@@ -14,7 +14,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'path';
 import { ResponseError } from 'vscode-jsonrpc/node';
 import { pendingRemoteRuns } from '@shared/automation-engine';
 import { normalizeRunState } from '@shared/automations';
-import { normalizeProjects } from '@shared/projects';
+import { localProjects, normalizeProjects } from '@shared/projects';
 import type { TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { hookSettingsPaths } from '../agents/hook-files';
@@ -42,6 +42,7 @@ import { ScreenMirror } from '../remote/screen-mirror';
 import { loadLoginShellPath, loginShellCaFile } from '../shell-env';
 import { JsonStore } from '../tasks/json-store';
 import { UsageService } from '../usage/usage-service';
+import { localOnly } from '../hosts/local-workspace-host';
 import { GitWorktreeService, worktreesRoot } from '../worktrees/git-worktree-service';
 import { HelperAgents } from './headless-agents';
 import { HelperAutomations } from './helper-automations';
@@ -125,9 +126,18 @@ function inReviewFolder(target: string): boolean {
  * The snapshot while the app is closed. Each call reads the files again, because the app changes them.
  * It has no pull requests: only the app reads GitHub and Azure DevOps (with its tokens and trusted certificates).
  */
-const worktrees = new GitWorktreeService();
+// The helper uses only local git. A `sw-ssh://` path fails with a clear error and does not get to git.
+const worktrees = localOnly(new GitWorktreeService(), 'worktrees');
+
+/**
+ * The projects with the repositories on this Mac only. Phase 1 of remote worktrees keeps the repositories on SSH hosts
+ * out of the helper: the snapshot, the starts from the phone, and the automations do not see them.
+ */
+const readProjectsState = async () =>
+    localProjects(normalizeProjects(JSON.parse(await fs.readFile(join(userData, 'projects.json'), 'utf8').catch(() => '{}')), randomUUID));
+
 const ownSnapshot = new RemoteSnapshotBuilder({
-    projects: async () => normalizeProjects(JSON.parse(await fs.readFile(join(userData, 'projects.json'), 'utf8').catch(() => '{}')), randomUUID),
+    projects: readProjectsState,
     worktrees: async repo => (await worktrees.list(repo)).filter(item => !inReviewFolder(item.path)),
     settings: () => new SettingsStore(join(userData, 'settings.json')).get(),
     taskLinks: () => new JsonStore<Record<string, TaskLink>>(join(userData, 'task-links.json'), () => ({})).get(),
@@ -137,8 +147,7 @@ const ownSnapshot = new RemoteSnapshotBuilder({
 
 const settingsFile = join(userData, 'settings.json');
 const readSettings = () => new SettingsStore(settingsFile).get();
-const readProjects = async () =>
-    normalizeProjects(JSON.parse(await fs.readFile(join(userData, 'projects.json'), 'utf8').catch(() => '{}')), randomUUID).projects;
+const readProjects = async () => (await readProjectsState()).projects;
 
 /**
  * The network requests of the automations use the extra CA certificates of Settings › Network, as in the app. They
