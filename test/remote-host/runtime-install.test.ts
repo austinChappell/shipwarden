@@ -59,6 +59,15 @@ interface RuntimeLink {
 function connect(target: SshTarget, folder: string): RuntimeLink {
     const child = spawn(SSH_BINARY, sshArgs(target, `${folder}/bin/swr connect`), { env, stdio: ['pipe', 'pipe', 'pipe'] });
     const connection = createMessageConnection(new StreamMessageReader(child.stdout), new StreamMessageWriter(child.stdin));
+    let stderr = '';
+    child.stderr.on('data', chunk => {
+        stderr += String(chunk);
+    });
+    // A closed stream does not end a pending request. So the test stops it here, with the error of swr connect.
+    child.once('close', code => {
+        if (code !== 0) console.error(`swr connect (${folder}) stopped with code ${code}: ${stderr.trim()}`);
+        connection.dispose();
+    });
     connection.listen();
     return {
         connection,
