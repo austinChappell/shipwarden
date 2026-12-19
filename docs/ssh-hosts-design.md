@@ -214,9 +214,11 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - A development build (`npm run dev`) builds the bundle locally and uses a node-pty addon from a local cache.
   `npm run runtime:pty` builds the addon in Docker one time and keeps it in `~/.cache/shipwarden/host-runtime/pty/`.
 - The host downloads nothing. Many build servers cannot reach GitHub, but SSH from the Mac always works.
-- When the download fails, the error names the package file and the release page. The user downloads the file in a
-  browser and gives it to the app. The app checks the version, the CPU type, and the SHA-256 of each file against the
-  `manifest.json` of the package, and copies the file into `<app data>/host-runtime/`.
+- When the download fails, the error names the package file, the release page, and the folder
+  `<app data>/host-runtime/`. The user downloads the file in a browser, puts it into that folder, and then checks the
+  host again. The app checks the version, the CPU type, and the SHA-256 of each file against the `manifest.json` of the
+  package. When the file is not correct, the app deletes it and tries the download again. The app has no button to
+  install a package from a file.
 - `HostRuntimeStore` (`src/main/hosts/runtime-store.ts`) does this work.
 
 ### Where it lives on the host

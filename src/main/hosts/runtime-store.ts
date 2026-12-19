@@ -17,7 +17,7 @@ interface ReleaseAsset {
     browser_download_url: string;
 }
 
-/** The download of a runtime package failed. The user can install the package from a file instead. */
+/** The download of a runtime package failed. The user can put the package file into the store folder instead. */
 export class RuntimeDownloadError extends Error {
     constructor(
         message: string,
@@ -60,7 +60,7 @@ export interface StoredRuntimePackage {
 /**
  * Keeps the runtime packages for SSH hosts in `<app data>/host-runtime/` (`docs/ssh-hosts-design.md`, section 4).
  * The app downloads the package of its own version from the GitHub release, one time for each CPU type. When the
- * download fails, the user can give the package as a file.
+ * download fails, the user can put the package file into the folder. The next check of the host uses it.
  */
 export class HostRuntimeStore {
     private readonly loading = new Map<RuntimeArch, Promise<StoredRuntimePackage>>();
@@ -109,8 +109,8 @@ export class HostRuntimeStore {
     }
 
     /**
-     * Copies a package file into the store, for a Mac that cannot download it. The function checks the package
-     * against its manifest: the version, the CPU type, and the SHA-256 of each file.
+     * Copies a package file into the store, for a Mac that cannot download it. No UI action calls it yet. The function
+     * checks the package against its manifest: the version, the CPU type, and the SHA-256 of each file.
      * @throws An `Error` when the file is not the runtime package of this app version.
      */
     async importFile(file: string, arch?: RuntimeArch): Promise<StoredRuntimePackage> {
@@ -192,7 +192,7 @@ export class HostRuntimeStore {
         const packageName = `${runtimePackageName(this.options.version, arch)}.tar.gz`;
         const fail = (reason: string) =>
             new RuntimeDownloadError(
-                `ShipWarden cannot download the runtime for ${platform}. ${reason} Download ${packageName} from ${this.releaseUrl()} and install it from the file.`,
+                `ShipWarden cannot download the runtime for ${platform}. ${reason} Download ${packageName} from ${this.releaseUrl()}, put it into ${this.options.folder}, and then check the host again.`,
                 this.releaseUrl(),
                 packageName
             );

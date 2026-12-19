@@ -149,13 +149,14 @@ describe('HostRuntimeStore', () => {
         expect(github.urls.length).toBe(requests);
     });
 
-    it('refuses a download with a wrong SHA-256 and tells the user to install from a file', async () => {
+    it('refuses a download with a wrong SHA-256 and tells the user where to put the file', async () => {
         const { archive, manifest } = makePackage();
         const runtimes = store(fakeGitHub(archive, manifest.buildId, 'e'.repeat(64)).fetch);
         const error = await runtimes.get('x64').catch(caught => caught);
         expect(error).toBeInstanceOf(RuntimeDownloadError);
         expect(error.message).toContain('The SHA-256 of the download is not correct.');
         expect(error.packageName).toBe('shipwarden-runtime-1.2.3-linux-x64.tar.gz');
+        expect(error.message).toContain('and then check the host again.');
         expect(existsSync(runtimes.packagePath('x64'))).toBe(false);
     });
 
