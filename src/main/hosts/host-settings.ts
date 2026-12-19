@@ -162,7 +162,8 @@ export class HostSettings {
     }
 
     /**
-     * Turns agent forwarding on or off for a host. The connection of the host starts again with the new setting.
+     * Turns agent forwarding on or off for a host. The connection of the host starts again with the new setting,
+     * through a new SSH master. Then the old master stops, so the host keeps no agent socket of the old setting.
      * @throws An `Error` when the list has no host with this ID.
      */
     async setAgentForwarding(id: string, on: boolean): Promise<HostStatus[]> {
@@ -170,6 +171,7 @@ export class HostSettings {
         const config = this.require(id);
         if (config.settings.agentForwarding !== on) {
             await this.save({ ...config, settings: { ...config.settings, agentForwarding: on } });
+            await this.options.control(this.target(config), 'exit').catch(() => false);
         }
         return this.statuses();
     }

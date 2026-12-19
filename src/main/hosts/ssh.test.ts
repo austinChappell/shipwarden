@@ -99,6 +99,15 @@ describe('sshControlPath', () => {
         expect(sshControlPath(folder, ' build-box ')).toBe(path);
     });
 
+    it('gives a host with agent forwarding its own master, and keeps the old path without it', () => {
+        const path = sshControlPath('/ssh', 'build-box');
+        expect(sshControlPath('/ssh', 'build-box', '', false)).toBe(path);
+        expect(sshControlPath('/ssh', 'build-box', '', true)).not.toBe(path);
+        const target = { alias: 'build-box', agentForwarding: true, controlFolder: '/ssh' };
+        expect(sshArgs(target, 'true')).toContain(`ControlPath=${sshControlPath('/ssh', 'build-box', '', true)}`);
+        expect(sshMasterArgs(target)).toContain(`ControlPath=${sshControlPath('/ssh', 'build-box', '', true)}`);
+    });
+
     it('escapes a % of the folder', () => {
         expect(sshControlPath('/a%b', 'x')).toMatch(/^\/a%%b\//);
     });
