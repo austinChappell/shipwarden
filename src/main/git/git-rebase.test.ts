@@ -82,6 +82,37 @@ describe('GitChangesService rebase', () => {
         expect(await git.rebase(repo)).toEqual({ status: 'done', onto: 'origin/main', changed: false });
     });
 
+    it('pushes a branch without an upstream with a lease, and sets "origin/<branch>" as its upstream', async () => {
+        commit('c.txt', 'c\n', 'Add c');
+        sh('push', '-q', 'origin', 'feature');
+        sh('fetch', '-q', 'origin');
+        expect((await git.status(repo)).upstream).toBeUndefined();
+        commit('d.txt', 'd\n', 'Add d');
+
+        await git.pushWithLease(repo);
+        const pushed = await git.status(repo);
+        expect(pushed).toMatchObject({ upstream: 'origin/feature', ahead: 0, behind: 0 });
+        expect(execFileSync('git', ['rev-parse', 'feature'], { cwd: remote }).toString().trim()).toBe(head());
+    });
+
+    it('refuses to push a branch without an upstream when the remote branch changed after the last fetch', async () => {
+        commit('c.txt', 'c\n', 'Add c');
+        sh('push', '-q', 'origin', 'feature');
+        sh('fetch', '-q', 'origin');
+        // Someone else pushes to the remote branch. The local copy does not know it.
+        inOther('fetch', '-q', 'origin');
+        inOther('checkout', '-q', '-b', 'feature', 'origin/feature');
+        writeFileSync(join(other, 'e.txt'), 'e\n');
+        inOther('add', 'e.txt');
+        inOther('commit', '-q', '-m', 'Add e');
+        inOther('push', '-q', 'origin', 'feature');
+        const theirs = inOther('rev-parse', 'HEAD').trim();
+
+        commit('d.txt', 'd\n', 'Add d');
+        await expect(git.pushWithLease(repo)).rejects.toThrow(/changed after the rebase started/);
+        expect(execFileSync('git', ['rev-parse', 'feature'], { cwd: remote }).toString().trim()).toBe(theirs);
+    });
+
     it('refuses uncommitted changes and does not stash them, but accepts new files', async () => {
         commit('c.txt', 'c\n', 'Add c');
         writeFileSync(join(repo, 'a.txt'), 'changed\n');

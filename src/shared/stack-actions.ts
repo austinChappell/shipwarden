@@ -171,7 +171,7 @@ export interface StackGit {
     /** Fetches "origin" and tells whether the branch needs a rebase onto "origin/<onto>". See `api.git.rebaseCheck`. */
     check(worktree: string, onto: string, oldBases: string[]): Promise<RebaseCheck>;
     changes(worktree: string): Promise<Pick<GitChanges, 'upstream' | 'ahead' | 'behind' | 'rebase'>>;
-    /** Pushes the branch with "--force-with-lease". */
+    /** Pushes the branch with "--force-with-lease". A branch without an upstream gets "origin/<branch>" as its upstream. */
     pushWithLease(worktree: string): Promise<void>;
 }
 
@@ -213,7 +213,7 @@ export function stackRebasePrompt(entry: Pick<StackEntry, 'number' | 'url' | 'br
         `4. Run "${rebase}".${why}`,
         `5. If a conflict occurs, resolve it. ${resolveRule(head)} Then run "git add" and "git rebase --continue". Do this for each conflict.`,
         '6. Run the build, the type check, and the tests of the project. Fix each failure that the rebase caused, and commit the fixes.',
-        `7. Run "git push --force-with-lease origin ${head}".`,
+        `7. Run "git push --force-with-lease -u origin ${head}".`,
         '',
         `Do not merge into ${head}. Do not change other branches, and do not change the base of the pull request. Do not push if the rebase or the tests fail. If the push fails, do not use "--force". Tell me what stopped you.`,
         ...(instructions?.trim() ? ['', 'Also follow these instructions of the user for this rebase:', '', instructions.trim()] : [])
@@ -283,8 +283,9 @@ export async function rebaseStack(entries: readonly StackEntry[], options: Rebas
             // The branch has the commits of its parent. A local rebase that is not pushed still needs the push.
             try {
                 const changes = await git.changes(worktree);
-                if (!changes.upstream) return stop('error', 'The branch has no upstream branch. Push it from the Changes tab.');
-                if (changes.ahead > 0) {
+                // Without an upstream, git cannot count the commits to push. The push sets "origin/<branch>" as the
+                // upstream. It changes nothing on the remote when the remote branch has the same commits.
+                if (!changes.upstream || changes.ahead > 0) {
                     progress(entry.key, { status: 'working', text: 'Pushing with --force-with-lease' });
                     await git.pushWithLease(worktree);
                     pushed = true;

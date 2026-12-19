@@ -836,21 +836,36 @@ export class GitChangesService {
      * Pushes the branch with "--force-with-lease" after a rebase, so the remote branch gets the new commits. After a
      * rebase in ShipWarden, the push replaces the remote branch only when it is still at the commit of the start of the
      * rebase. Else the lease is the remote branch of the last fetch.
+     *
+     * A branch without an upstream gets "origin/<branch>" as its upstream. The lease is then the commit of
+     * "origin/<branch>" from the last fetch. When the last fetch found no such branch, the push makes the branch, and it
+     * fails when the branch exists on the remote now.
      */
     async pushWithLease(worktree: string): Promise<void> {
         const changes = await this.status(worktree);
         if (changes.rebase) throw new Error('A rebase is in progress. Continue or abort it first.');
         if (!changes.branch) throw new Error('The worktree has no branch (a detached HEAD).');
-        if (!changes.upstream) throw new Error('The branch has no upstream branch. Use Push.');
-        const slash = changes.upstream.indexOf('/');
-        const remote = changes.upstream.slice(0, slash);
-        const remoteBranch = changes.upstream.slice(slash + 1);
+        const upstream = changes.upstream ?? `origin/${changes.branch}`;
+        const slash = upstream.indexOf('/');
+        const remote = upstream.slice(0, slash);
+        const remoteBranch = upstream.slice(slash + 1);
         const key = `${worktree}\0${changes.branch}`;
-        const lease = this.leases.get(key);
+        let lease = this.leases.get(key);
+        if (!changes.upstream && lease === undefined) {
+            // Without an upstream, git has no default lease. An empty lease means "the remote has no such branch".
+            const tracked = await run(worktree, ['rev-parse', '--verify', '-q', `refs/remotes/${upstream}`], { allowFailure: true });
+            lease = tracked?.trim() ?? '';
+        }
         try {
             await run(
                 worktree,
-                ['push', `--force-with-lease=refs/heads/${remoteBranch}${lease ? `:${lease}` : ''}`, remote, `HEAD:refs/heads/${remoteBranch}`],
+                [
+                    'push',
+                    ...(changes.upstream ? [] : ['-u']),
+                    `--force-with-lease=refs/heads/${remoteBranch}${lease !== undefined ? `:${lease}` : ''}`,
+                    remote,
+                    `HEAD:refs/heads/${remoteBranch}`
+                ],
                 {
                     timeout: 180_000
                 }
@@ -860,7 +875,7 @@ export class GitChangesService {
             if (/stale info|rejected/i.test(text)) {
                 // The next try uses the remote branch of the last fetch.
                 this.leases.delete(key);
-                throw new Error(`${changes.upstream} changed after the rebase started. Fetch, look at the new commits, and try again.`);
+                throw new Error(`${upstream} changed after the rebase started. Fetch, look at the new commits, and try again.`);
             }
             throw error;
         }

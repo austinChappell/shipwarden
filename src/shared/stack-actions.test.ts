@@ -115,9 +115,12 @@ type AgentOutcome = 'push' | 'in-progress' | 'no-rebase' | 'no-push' | 'throw';
 
 /**
  * A fake git and a fake agent that record the calls. A branch in `upToDate` needs no rebase. The agent of a branch
- * rebases and pushes, or does what `agent` tells. A branch in `localAhead` has a local commit that is not pushed.
+ * rebases and pushes, or does what `agent` tells. A branch in `localAhead` has a local commit that is not pushed. A
+ * branch in `noUpstream` has no upstream branch until it is pushed.
  */
-function fakeStack(options: { upToDate?: string[]; agent?: Record<string, AgentOutcome>; checkFailAt?: string; localAhead?: string[] } = {}) {
+function fakeStack(
+    options: { upToDate?: string[]; agent?: Record<string, AgentOutcome>; checkFailAt?: string; localAhead?: string[]; noUpstream?: string[] } = {}
+) {
     const calls: string[] = [];
     const rebased = new Set(options.upToDate ?? []);
     const state = new Map<string, { rebase?: boolean; ahead: number }>();
@@ -130,7 +133,7 @@ function fakeStack(options: { upToDate?: string[]; agent?: Record<string, AgentO
         async changes(worktree) {
             const current = state.get(worktree);
             return {
-                upstream: 'origin/x',
+                ...(options.noUpstream?.includes(worktree) ? {} : { upstream: 'origin/x' }),
                 ahead: current?.ahead ?? (options.localAhead?.includes(worktree) ? 1 : 0),
                 behind: 0,
                 ...(current?.rebase ? { rebase: { onto: 'f00' } } : {})
@@ -138,6 +141,8 @@ function fakeStack(options: { upToDate?: string[]; agent?: Record<string, AgentO
         },
         async pushWithLease(worktree) {
             calls.push(`push ${worktree}`);
+            const index = options.noUpstream?.indexOf(worktree) ?? -1;
+            if (index >= 0) options.noUpstream?.splice(index, 1);
         }
     };
     const agent: RebaseStackOptions['agent'] = async (item, prompt) => {
@@ -180,6 +185,13 @@ describe('rebaseStack', () => {
 
     it('starts no agent for a branch that is up to date, and pushes a local commit with a lease', async () => {
         const { git, agent, calls } = fakeStack({ upToDate: ['/wt/a', '/wt/b', '/wt/c'], localAhead: ['/wt/b'] });
+        const result = await rebaseStack(STACK, { git, agent, progress: () => undefined });
+        expect(result).toMatchObject({ status: 'done', text: 'ShipWarden rebased and pushed 1 of 3 branches.' });
+        expect(calls.filter(call => !call.startsWith('check'))).toEqual(['push /wt/b']);
+    });
+
+    it('pushes a branch without an upstream branch, so the push sets the upstream', async () => {
+        const { git, agent, calls } = fakeStack({ upToDate: ['/wt/a', '/wt/b', '/wt/c'], noUpstream: ['/wt/b'] });
         const result = await rebaseStack(STACK, { git, agent, progress: () => undefined });
         expect(result).toMatchObject({ status: 'done', text: 'ShipWarden rebased and pushed 1 of 3 branches.' });
         expect(calls.filter(call => !call.startsWith('check'))).toEqual(['push /wt/b']);
@@ -255,7 +267,7 @@ describe('stackRebasePrompt', () => {
     it('uses "git rebase --onto" with an old base, and pushes with a lease', () => {
         const prompt = stackRebasePrompt(STACK[1], { target: 'origin/a', from: 'abcdef0123', needed: true });
         expect(prompt).toContain('Run "git rebase --onto origin/a abcdef0123".');
-        expect(prompt).toContain('Run "git push --force-with-lease origin b".');
+        expect(prompt).toContain('Run "git push --force-with-lease -u origin b".');
         expect(prompt).toContain('do not change the base of the pull request');
         expect(stackRebasePrompt(STACK[0], { target: 'origin/main', needed: true })).toContain('Run "git rebase origin/main".');
     });
