@@ -156,7 +156,7 @@ export class SshHosts {
         const target: SshTarget = { alias: config.alias, agentForwarding: config.settings.agentForwarding, controlFolder: this.options.controlFolder };
         // A new host (a changed alias or agent forwarding) gets a new cache, so it checks the runtime again.
         const runtime = keepRuntimeFolder(() => this.options.install(target, config));
-        const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder });
+        const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder, agentKey: config.id });
         const transport = forgetOnRuntimeError(base, runtime.forget);
         return new SshWorkspaceHost({
             id: config.id,

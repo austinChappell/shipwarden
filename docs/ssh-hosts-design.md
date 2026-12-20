@@ -488,10 +488,17 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
   (`PATH`, `HOME`, and `SHELL` of the host) and the shell integration of the host (`remoteSessionEnv` in
   `src/main/host-runtime/daemon.ts`).
 - The daemon can live longer than the SSH session that started it. So a session does not get the `SSH_AUTH_SOCK` of
-  the daemon. At each connect, `swr connect` points the link `ssh-agent.sock` in the folder of the daemon socket to its
-  own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Each session gets that link as
-  `SSH_AUTH_SOCK`. So `git fetch` and `git push` in a remote tab use the agent of the newest connection, also in a tab
-  that is older than that connection. Without agent forwarding, the bridge removes the link.
+  the daemon. Each host entry of the app has its own agent link, `ssh-agent-<hash of the entry ID>.sock` in the folder
+  of the daemon socket (`agentSocketLink` in `src/main/host-runtime/protocol.ts`).
+  - The app runs `env SHIPWARDEN_AGENT_KEY=<entry ID> swr connect`. At each connect, the bridge points the link of the
+    entry to its own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Without agent
+    forwarding, it removes the link of the entry.
+  - `SshWorkspaceHost` sends the same key with each new session. The daemon gives the session the link of that entry
+    as `SSH_AUTH_SOCK`, and removes the key from the environment. A session without a key gets no `SSH_AUTH_SOCK`.
+  - So `git fetch` and `git push` in a remote tab use the agent of the newest connection of its entry, also in a tab
+    that is older than that connection. Two entries with the same login on the host (for example `devbox` and
+    `me@devbox:22`), or two Macs, have two links. An entry without forwarding never gets the agent of another entry,
+    and its connect does not remove the agent of the other entry.
 - An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
   `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
 - The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the

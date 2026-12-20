@@ -3,7 +3,7 @@ import { createMessageConnection, ParameterStructures, StreamMessageReader, Stre
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import { LOCAL_HOST, parseWorkspacePath, workspacePath } from '@shared/workspace-path';
-import { maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
+import { AGENT_KEY_ENV, maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import type { TerminalEvents } from '../terminal/terminal-manager';
@@ -219,7 +219,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const terminals: HostTerminals = {
             create: async (createOptions, env) => {
                 if (this.currentState !== 'connected') throw this.notConnected();
-                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), env));
+                // The key gives the session the SSH agent link of this host entry, not of another entry with the same login.
+                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), { ...env, [AGENT_KEY_ENV]: this.id }));
                 this.sessions.set(session.id, session);
                 return session;
             },

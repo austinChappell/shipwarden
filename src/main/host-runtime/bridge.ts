@@ -14,6 +14,8 @@ export interface BridgeOptions {
     output: NodeJS.WritableStream;
     /** The time that the bridge waits for a new daemon. */
     timeoutMs?: number;
+    /** The key of the agent link (the ID of the host entry of the app). Without a key, the bridge does not change a link. */
+    agentKey?: string;
     /** The `SSH_AUTH_SOCK` of the SSH session, or undefined when `ssh` does not forward the agent. */
     agentSocket?: string;
 }
@@ -112,13 +114,14 @@ export async function connectToDaemon(options: Pick<BridgeOptions, 'socketPath' 
 }
 
 /**
- * Points the agent link of the daemon (`agentSocketLink`) to the SSH agent of this bridge. The change is atomic, so a
- * session never sees a missing link while another bridge connects. Without an agent, the function removes the link, so
- * the sessions do not use an agent that the user does not forward now.
- * The sessions read the link at each use. So an open session gets the new agent after each connect.
+ * Points the agent link of a host entry (`agentSocketLink`) to the SSH agent of this bridge. The change is atomic, so a
+ * session never sees a missing link while the entry connects again. Without an agent, the function removes the link,
+ * so the sessions of the entry do not use an agent that the user does not forward now. The links of the other entries
+ * do not change.
+ * The sessions read the link at each use. So an open session gets the new agent after each connect of its entry.
  */
-export function updateAgentLink(socketPath: string, agentSocket: string | undefined): void {
-    const link = agentSocketLink(socketPath);
+export function updateAgentLink(socketPath: string, key: string, agentSocket: string | undefined): void {
+    const link = agentSocketLink(socketPath, key);
     try {
         if (!agentSocket) {
             unlinkSync(link);
@@ -147,7 +150,7 @@ export function updateAgentLink(socketPath: string, agentSocket: string | undefi
 export async function runBridge(options: BridgeOptions): Promise<void> {
     const socket = await connectToDaemon(options);
     // The folder of the socket exists now.
-    updateAgentLink(options.socketPath, options.agentSocket);
+    if (options.agentKey) updateAgentLink(options.socketPath, options.agentKey, options.agentSocket);
     await new Promise<void>(resolve => {
         let ended = false;
         const end = () => {

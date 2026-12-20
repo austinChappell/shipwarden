@@ -4,6 +4,7 @@ import { loginShellSshAuthSock } from '../shell-env';
 import { SSH_BINARY, shellQuote, sshArgs, sshEnv, type SshTarget } from './ssh-args';
 import { runSshCommand, type SshCommandOptions, type SshCommandResult } from './ssh-command';
 import { parseSshError } from './ssh-errors';
+import { AGENT_KEY_ENV } from '../host-runtime/protocol';
 
 /** The largest part of the `ssh` error output that the app keeps. */
 const MAX_STDERR_BYTES = 64 * 1024;
@@ -51,6 +52,11 @@ export interface SshTransportOptions extends Pick<SshCommandOptions, 'binary' | 
      * The function can install the runtime first.
      */
     runtimeFolder(): Promise<string>;
+    /**
+     * The ID of the host entry. `swr connect` gets it as `SHIPWARDEN_AGENT_KEY`, so it changes only the SSH agent link
+     * of this entry (`agentSocketLink`).
+     */
+    agentKey?: string;
 }
 
 /**
@@ -66,7 +72,10 @@ export function sshTransport(target: SshTarget, options: SshTransportOptions): H
     return {
         async open() {
             const folder = await options.runtimeFolder();
-            return openSshChannel(target, `${shellQuote(`${folder}/bin/swr`)} connect`, ssh);
+            const swr = `${shellQuote(`${folder}/bin/swr`)} connect`;
+            // `env` works in each login shell, also in a shell without the `NAME=value command` form.
+            const command = options.agentKey ? `env ${AGENT_KEY_ENV}=${shellQuote(options.agentKey)} ${swr}` : swr;
+            return openSshChannel(target, command, ssh);
         },
         async openBuild(buildId, socketPath) {
             if (!/^[0-9a-f]+$/.test(buildId)) throw new Error(`The build ID "${buildId}" is not valid.`);

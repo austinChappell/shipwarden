@@ -16,7 +16,7 @@ import { runBridge } from './bridge';
 import { startRuntimeDaemon } from './daemon';
 import { currentUid } from './files';
 import { daemonEnv, launchDaemon } from './launch';
-import { RUNTIME_BUILD_ID_LENGTH, runtimeLogPath, runtimeSocketPath } from './protocol';
+import { AGENT_KEY_ENV, RUNTIME_BUILD_ID_LENGTH, runtimeLogPath, runtimeSocketPath } from './protocol';
 
 const USAGE = 'Usage: swr daemon [socket] | swr connect [socket]';
 
@@ -110,7 +110,9 @@ function runConnect(): void {
         socketPath,
         input: process.stdin,
         output: process.stdout,
-        // The daemon can live longer than this SSH session. So the sessions use a link to the agent of the newest bridge.
+        // The daemon can live longer than this SSH session. So the sessions of the host entry use a link to the agent of
+        // the newest bridge of the entry.
+        agentKey: process.env[AGENT_KEY_ENV] || undefined,
         agentSocket: process.env.SSH_AUTH_SOCK || undefined,
         startDaemon: async () => {
             const way = await launchDaemon({

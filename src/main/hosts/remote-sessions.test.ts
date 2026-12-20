@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agentsOnHost, missingAgentError } from '@shared/hosts';
 import { remoteSessionEnv } from '../host-runtime/daemon';
+import { AGENT_KEY_ENV } from '../host-runtime/protocol';
 import { isRemoteSession, remoteSessionCommand } from './remote-sessions';
 
 const HOST = { name: 'Build 1', home: '/home/me', agents: ['claude', 'codex'] };
@@ -53,7 +54,7 @@ describe('isRemoteSession', () => {
 });
 
 describe('remoteSessionEnv', () => {
-    const LINK = '/home/me/.shipwarden/host/run/ssh-agent.sock';
+    const LINK = (key: string) => `/home/me/.shipwarden/host/run/ssh-agent-${key}.sock`;
     const integration = { hookSettingsPath: '/home/me/.shipwarden/host/agents/claude-hooks.json', bashInitFile: '/home/me/.shipwarden/host/agents/init.bash' };
 
     it('uses the environment of the daemon and the shell integration of the host', () => {
@@ -75,9 +76,17 @@ describe('remoteSessionEnv', () => {
         expect(remoteSessionEnv({}, {}, integration, '/home/me', LINK, () => undefined).SHELL).toBe('/bin/sh');
     });
 
-    it('sets SSH_AUTH_SOCK to the agent link, and never gives the old socket of the daemon', () => {
-        expect(remoteSessionEnv({ PATH: '/usr/bin', SSH_AUTH_SOCK: '/tmp/ssh-old/agent.1' }, {}, integration, '/home/me', LINK).SSH_AUTH_SOCK).toBe(LINK);
-        expect(remoteSessionEnv({ PATH: '/usr/bin' }, {}, integration, '/home/me', LINK).SSH_AUTH_SOCK).toBe(LINK);
+    it('sets SSH_AUTH_SOCK to the agent link of the host entry, and never gives the old socket of the daemon', () => {
+        const env = remoteSessionEnv({ PATH: '/usr/bin', SSH_AUTH_SOCK: '/tmp/ssh-old/agent.1' }, { [AGENT_KEY_ENV]: 'h1' }, integration, '/home/me', LINK);
+        expect(env.SSH_AUTH_SOCK).toBe(LINK('h1'));
+        expect(env[AGENT_KEY_ENV]).toBeUndefined();
+        expect(remoteSessionEnv({ PATH: '/usr/bin' }, { [AGENT_KEY_ENV]: 'h2' }, integration, '/home/me', LINK).SSH_AUTH_SOCK).toBe(LINK('h2'));
+    });
+
+    it('gives no SSH_AUTH_SOCK to a session without the key of a host entry', () => {
+        expect(remoteSessionEnv({ PATH: '/usr/bin', SSH_AUTH_SOCK: '/tmp/ssh-old/agent.1' }, {}, integration, '/home/me', LINK)).not.toHaveProperty(
+            'SSH_AUTH_SOCK'
+        );
     });
 
     it('keeps the variables of the app', () => {

@@ -574,6 +574,7 @@ describe('the ssh transport', () => {
         const target: SshTarget = { alias: 'devbox', agentForwarding: false, controlFolder: folder };
         const transport = sshTransport(target, {
             runtimeFolder: async () => '/home/me/.shipwarden/host/runtime/abc',
+            agentKey: 'h1',
             binary: fake,
             env: { ...process.env, OUT: folder }
         });
@@ -591,7 +592,8 @@ describe('the ssh transport', () => {
         expect(runs.length).toBe(3);
         const controlPath = `ControlPath=${sshControlPath(folder, 'devbox')}`;
         for (const args of runs) expect(args).toContain(controlPath);
-        expect(runs.some(args => args.includes('/home/me/.shipwarden/host/runtime/abc/bin/swr connect'))).toBe(true);
+        // The bridge gets the ID of the host entry, so it changes only the agent link of this entry.
+        expect(runs.some(args => args.includes('env SHIPWARDEN_AGENT_KEY=h1 /home/me/.shipwarden/host/runtime/abc/bin/swr connect'))).toBe(true);
         expect(runs.some(args => args.includes('sh -c true'))).toBe(true);
         expect(
             runs.some(args =>
