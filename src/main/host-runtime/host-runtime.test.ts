@@ -19,14 +19,14 @@ import { connect, createServer } from 'net';
 import { basename, join, posix } from 'path';
 import { PassThrough } from 'stream';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
 import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { connectToDaemon, runBridge, updateAgentLink } from './bridge';
-import { BulkStore, hostTrash, pruneTrash, resultHandlers, startRuntimeDaemon } from './daemon';
+import { BulkStore, hostTrash, pruneTrash, resultHandlers, startCleanupTimer, startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
 import { canUseSystemd, daemonEnv, detachedEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
 import {
@@ -173,6 +173,26 @@ describe('the large results', () => {
         mkdirSync(join(trash, `${Date.now() - 8 * 24 * 60 * 60 * 1000}-old`));
         await pruneTrash(trash);
         expect(readdirSync(trash)).toEqual([box]);
+    });
+
+    it('removes old bulk files and old trash folders on a timer, while the daemon runs', async () => {
+        const bulk = join(folder, 'bulk');
+        const trash = join(folder, 'trash');
+        mkdirSync(bulk);
+        mkdirSync(trash);
+        writeFileSync(join(bulk, 'old.json'), '1');
+        const old = (Date.now() - BULK_FILE_MAX_AGE_MS - 60_000) / 1000;
+        utimesSync(join(bulk, 'old.json'), old, old);
+        mkdirSync(join(trash, `${Date.now() - 8 * 24 * 60 * 60 * 1000}-old`));
+        const stop = startCleanupTimer(new BulkStore(bulk), trash, 10);
+        try {
+            await vi.waitFor(() => {
+                expect(readdirSync(bulk)).toEqual([]);
+                expect(readdirSync(trash)).toEqual([]);
+            });
+        } finally {
+            stop();
+        }
     });
 });
 

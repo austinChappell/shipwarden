@@ -108,7 +108,7 @@ export class BulkStore {
         return { bulk: { id, bytes } };
     }
 
-    /** Removes the old bulk files. It runs at most one time each minute. */
+    /** Removes the old bulk files. It runs at most one time each minute. The daemon also calls it on a timer. */
     async sweep(now = Date.now()): Promise<void> {
         if (now - this.lastSweep < 60_000) return;
         this.lastSweep = now;
@@ -168,6 +168,20 @@ export async function pruneTrash(folder: string, now = Date.now(), maxAgeMs = TR
     await Promise.all(
         names.filter(name => now - (Number(name.split('-')[0]) || 0) > maxAgeMs).map(name => rm(join(folder, name), { recursive: true, force: true }))
     );
+}
+
+/**
+ * Removes the old bulk files and the old trash folders at each interval, because a daemon can run for weeks. An unread
+ * bulk file or a discarded file can contain secrets. The timer does not keep the process alive.
+ * @returns A function that stops the timer.
+ */
+export function startCleanupTimer(bulk: BulkStore, trash: string, intervalMs = BULK_FILE_MAX_AGE_MS): () => void {
+    const timer = setInterval(() => {
+        void bulk.sweep().catch(() => undefined);
+        void pruneTrash(trash).catch(() => undefined);
+    }, intervalMs);
+    timer.unref();
+    return () => clearInterval(timer);
 }
 
 /** Returns the login shell of the user, or undefined when the system does not tell it. */
@@ -256,5 +270,11 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         }
     });
     await server.start();
+    const stopCleanup = startCleanupTimer(bulk, paths.trash);
+    const stopServer = server.stop.bind(server);
+    server.stop = () => {
+        stopCleanup();
+        stopServer();
+    };
     return server;
 }
