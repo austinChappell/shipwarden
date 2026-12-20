@@ -19,6 +19,14 @@ export interface ProjectsState {
 /** The project that gets a repository from the Review view: a project that exists, or a new project with this name. */
 export type PullRepoTarget = { projectId: string } | { newProjectName: string };
 
+/** The place of a clone on an SSH host. Without it, the clone goes into the code folder on this Mac. */
+export interface HostCloneTarget {
+    /** The ID of the host in Settings › Hosts. */
+    host: string;
+    /** The parent folder on the host. A leading "~" is the home folder on the host. The clone goes to <folder>/<name>. */
+    folder: string;
+}
+
 /** The result of a pull of a repository into a project. */
 export interface PullRepoResult {
     state: ProjectsState;

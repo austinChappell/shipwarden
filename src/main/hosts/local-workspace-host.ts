@@ -38,7 +38,8 @@ export const WORKTREE_PATHS: PathArgs<HostWorktrees> = {
     uncommittedChanges: worktreePath => [worktreePath],
     ignoredMatches: repoPath => [repoPath],
     previewCopy: repoPath => [repoPath],
-    copyIgnored: (repoPath, worktreePath) => [repoPath, worktreePath]
+    copyIgnored: (repoPath, worktreePath) => [repoPath, worktreePath],
+    clone: parentFolder => [parentFolder]
 };
 
 /** The path arguments of the git changes methods. The first argument is the worktree. `worktreeFiles` gets the repository. */

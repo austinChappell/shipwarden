@@ -1,13 +1,12 @@
 import { ipcMain } from 'electron';
-import { promises as fs } from 'fs';
 import { IpcChannels } from '@shared/api';
 import { withoutRepos } from '@shared/factories';
-import { cleanProjectName, type ProjectsState, type PullRepoResult, type PullRepoTarget } from '@shared/projects';
+import { cleanProjectName, type HostCloneTarget, type ProjectsState, type PullRepoResult, type PullRepoTarget } from '@shared/projects';
 import { checkRepoRef } from '@shared/review-checkout';
 import { isWorkspacePathKey } from '@shared/workspace-path';
 import type { Services } from '../services';
 import { mainWorktreeRoot } from '../project-store';
-import { cloneRepo, expandHome } from '../repo-clone';
+import { cloneForProject, expandHome, projectCloneDeps } from '../repo-clone';
 import { showOpenDialog } from './dialogs';
 
 /** Returns a valid pull target. Throws an error when the value is not a valid target. */
@@ -22,8 +21,19 @@ function checkPullTarget(value: unknown): PullRepoTarget {
     throw new Error('Choose a project or type a name for a new project.');
 }
 
+/** Returns the host target of a clone, or undefined for a clone on this Mac. Throws an error when the value is not valid. */
+function checkHostTarget(value: unknown): HostCloneTarget | undefined {
+    if (value === undefined || value === null) return undefined;
+    const target = value as Record<string, unknown>;
+    if (typeof target.host !== 'string' || !target.host || typeof target.folder !== 'string' || !target.folder.trim()) {
+        throw new Error('Select a host and type a folder on the host.');
+    }
+    return { host: target.host, folder: target.folder.trim() };
+}
+
 /** Registers the IPC handlers of the projects and their repositories. */
 export function registerProjectIpc({
+    hosts,
     projects,
     projectWorktrees,
     reviewProviders,
@@ -31,7 +41,8 @@ export function registerProjectIpc({
     settings,
     window,
     automations
-}: Pick<Services, 'projects' | 'projectWorktrees' | 'reviewProviders' | 'plans' | 'settings' | 'window' | 'automations'>): void {
+}: Pick<Services, 'hosts' | 'projects' | 'projectWorktrees' | 'reviewProviders' | 'plans' | 'settings' | 'window' | 'automations'>): void {
+    const cloneDeps = projectCloneDeps({ hosts, projectWorktrees, reviewProviders, settings });
     ipcMain.handle(IpcChannels.projectsGet, () => projects.get());
     ipcMain.handle(IpcChannels.projectsCreate, (_event, name: string) => projects.create(String(name)));
     ipcMain.handle(IpcChannels.projectsRename, (_event, id: string, name: string) => projects.rename(id, String(name)));
@@ -81,25 +92,18 @@ export function registerProjectIpc({
         return projects.addRepo(String(id), text);
     });
     ipcMain.handle(IpcChannels.projectsFindRepo, async (_event, repo: unknown) => (await projectWorktrees.localClone(checkRepoRef(repo))) ?? null);
-    ipcMain.handle(IpcChannels.projectsPullRepo, async (_event, value: unknown, targetValue: unknown): Promise<PullRepoResult | null> => {
+    ipcMain.handle(IpcChannels.projectsPullRepo, async (_event, value: unknown, targetValue: unknown, hostValue: unknown): Promise<PullRepoResult | null> => {
         const repo = checkRepoRef(value);
         const target = checkPullTarget(targetValue);
+        const host = checkHostTarget(hostValue);
         const before = await projects.get();
         if ('projectId' in target && !before.projects.some(project => project.id === target.projectId)) {
             throw new Error('The project does not exist. It was possibly deleted.');
         }
 
-        // A clone in another project is sufficient. ShipWarden clones only when no project has the repository.
-        let root = await projectWorktrees.localClone(repo);
-        if (!root) {
-            const { codeFolder } = await settings.get();
-            if (!codeFolder) {
-                throw new Error('Set the code folder first. A clone goes into it.');
-            }
-            const parent = expandHome(codeFolder);
-            await fs.mkdir(parent, { recursive: true });
-            root = await cloneRepo(parent, repo, { repoFor: folder => reviewProviders.repoFor(folder) });
-        }
+        // On this Mac, a clone in another project is sufficient. ShipWarden clones only when no project has the repository.
+        // With a host, git clone runs on the host.
+        const root = await cloneForProject(cloneDeps, repo, host);
 
         // The new project comes only after the clone. A failed clone must not leave an empty project.
         const projectId = 'projectId' in target ? target.projectId : (await projects.create(target.newProjectName)).activeId;

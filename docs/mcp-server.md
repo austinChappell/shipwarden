@@ -139,7 +139,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 
 | Area | Tools |
 | --- | --- |
-| Projects and worktrees | `project_list`, `project_repo_add`, `worktree_create`, `worktree_remove`, `worktree_task_link`, `worktree_task_unlink` |
+| Projects and worktrees | `project_list`, `project_repo_add`, `project_repo_clone`, `worktree_create`, `worktree_remove`, `worktree_task_link`, `worktree_task_unlink` |
 | Scripts of a repository | `script_list`, `script_add`, `script_update` |
 | Agents | `agent_list`, `agent_start`, `agent_send`, `agent_wait`, `agent_answer`, `agent_stop` |
 | Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_duplicate`, `plan_remove`, `plan_pr_add`, `plan_decision_confirm`, `plan_task_target`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
@@ -160,6 +160,9 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
   repository gets the key `sw-ssh://<host id>/<path>`. The worktree tools and the `agent_*` tools work for it. The git,
   file, and chat tools refuse it before the approval with "Not available for remote worktrees yet". While the host is
   not connected, a tool that names a worktree of the host fails before the approval and gives the state of the host.
+- `project_repo_clone` clones a repository and adds it to a project. With `host` and `folder`, `git clone` runs on the
+  SSH host, with the network and the git login of the host. Without `host`, the clone goes into the code folder on the
+  Mac.
 - `agent_start`, `agent_send`, and `worktree_create` with an agent also refuse an agent that the check of the host did
   not find. The error gives the agents on the host.
 - `project_list`, `list_worktrees`, and `agent_list` give a remote repository or worktree as `sw-ssh://<host id>/<path>`.

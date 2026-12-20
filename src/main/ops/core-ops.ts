@@ -3,7 +3,11 @@ import { choicesText } from '@shared/agent-dialog';
 import { manualTarget } from '@shared/automations';
 import type { CliPageResult, CliResult } from '@shared/cli';
 import { HOST_CONNECTION_STATE_LABELS, missingAgentError } from '@shared/hosts';
+import { parseRepoId, repoLabel, type RepoRef } from '@shared/github';
+import type { HostCloneTarget } from '@shared/projects';
+import { checkRepoRef } from '@shared/review-checkout';
 import type { TerminalSession } from '@shared/terminal';
+import { parseRepoInput } from '@shared/welcome';
 import { isRemoteWorkspacePath, isWorkspacePathKey, remoteHostOf, workspacePath } from '@shared/workspace-path';
 import { waitForAgent, waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
@@ -50,6 +54,46 @@ async function waitIfAsked(call: OpCall, result: CliPageResult, sentAt: number):
 }
 
 /**
+ * Returns the SSH host with the ID, the name, or the alias. It must be connected.
+ * Throws a CliError with the list of the hosts when no host matches, or with the state of the host when it is not connected.
+ */
+async function connectedHost(call: OpCall, wanted: string): Promise<OpsHost> {
+    const hosts = await call.service.hosts();
+    const lower = wanted.toLowerCase();
+    const host = hosts.find(item => item.id === lower) ?? hosts.find(item => item.name.toLowerCase() === lower || item.alias.toLowerCase() === lower);
+    if (!host) {
+        const names = hosts.map(item => `${item.id} (${item.name})`).join(', ');
+        throw new CliError(
+            'notFound',
+            `No SSH host has the ID, the name, or the alias "${wanted}". The hosts are: ${names || 'none. Add a host in Settings › Hosts'}.`
+        );
+    }
+    if (host.state !== 'connected') {
+        throw new CliError(
+            'badRequest',
+            `The host "${host.name}" is ${HOST_CONNECTION_STATE_LABELS[host.state].toLowerCase()}. Try again when it is connected.`
+        );
+    }
+    return host;
+}
+
+/** Returns the repository of the "repo" value. Throws a CliError when it is not a valid repository. */
+function cloneRepoOf(call: OpCall): RepoRef {
+    const text = call.text('repo')?.trim() ?? '';
+    const prefixed = /^(azure|gitlab|bitbucket|gitea):[^/]/.test(text) ? parseRepoId(text) : undefined;
+    const ref = prefixed ?? parseRepoInput(text);
+    try {
+        if (ref) return checkRepoRef(ref);
+    } catch {
+        // The error below tells the agent the valid forms.
+    }
+    throw new CliError(
+        'badRequest',
+        `"${text}" is not a valid repository. Give "owner/name", the web address of a GitHub repository, or a repository ID such as "gitlab:group/name".`
+    );
+}
+
+/**
  * Returns the folder of "folder" and "host" as a repository key: a local path or a `sw-ssh://` URI. It checks the
  * path and the host, so a wrong call fails before the approval.
  */
@@ -68,22 +112,7 @@ async function folderOf(call: OpCall): Promise<string> {
     }
     const hostId = wantedHost ? undefined : remoteHostOf(text);
     if (!wantedHost && !hostId) return text;
-    const hosts = await call.service.hosts();
-    const lower = (wantedHost ?? hostId ?? '').toLowerCase();
-    const host = hosts.find(item => item.id === lower) ?? hosts.find(item => item.name.toLowerCase() === lower || item.alias.toLowerCase() === lower);
-    if (!host) {
-        const names = hosts.map(item => `${item.id} (${item.name})`).join(', ');
-        throw new CliError(
-            'notFound',
-            `No SSH host has the ID, the name, or the alias "${wantedHost ?? hostId}". The hosts are: ${names || 'none. Add a host in Settings › Hosts'}.`
-        );
-    }
-    if (host.state !== 'connected') {
-        throw new CliError(
-            'badRequest',
-            `The host "${host.name}" is ${HOST_CONNECTION_STATE_LABELS[host.state].toLowerCase()}. Try again when it is connected.`
-        );
-    }
+    const host = await connectedHost(call, wantedHost ?? hostId ?? '');
     return wantedHost ? workspacePath({ host: host.id, path: text }) : text;
 }
 
@@ -167,6 +196,48 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (project.repos.includes(folder)) throw new CliError('badRequest', `The project "${project.name}" has the repository "${folder}" already.`);
         await call.approve(`Add the repository "${folder}" to the project "${project.name}"`);
         return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder })), project: project.id };
+    },
+
+    async 'project.repo.clone'(call) {
+        const repo = cloneRepoOf(call);
+        const wantedHost = call.text('host')?.trim();
+        const folder = call
+            .text('folder')
+            ?.trim()
+            .replace(/(.)\/+$/, '$1');
+        let target: HostCloneTarget | undefined;
+        let place: string;
+        if (wantedHost) {
+            if (!folder) throw new CliError('badRequest', 'Give "folder": the parent folder of the clone on the host, for example "~/src".');
+            if (!(folder === '~' || folder.startsWith('~/') || folder.startsWith('/'))) {
+                throw new CliError('badRequest', `The folder "${folder}" is not an absolute path on the host. Give a path that starts with "/" or "~/".`);
+            }
+            const host = await connectedHost(call, wantedHost);
+            target = { host: host.id, folder };
+            place = `to ${folder}/${repo.name} on the host "${host.name}"`;
+        } else {
+            if (folder)
+                throw new CliError('badRequest', 'Give "folder" only with "host". A clone on this Mac goes into the code folder of Settings › Worktrees.');
+            if (!(await call.service.localClone(repo)) && !(await call.service.codeFolder())) {
+                throw new CliError(
+                    'badRequest',
+                    'The code folder is not set. Set it in Settings › Worktrees, or give "host" and "folder" to clone on an SSH host.'
+                );
+            }
+            place = 'on this Mac';
+        }
+        const project = await projectOf(call);
+        await call.approve(`Clone ${repoLabel(repo)} ${place} and add it to the project "${project.name}"`);
+        let root: string;
+        try {
+            root = await call.service.cloneRepo(repo, target);
+        } catch (error) {
+            throw new CliError('failed', error instanceof Error ? error.message : String(error));
+        }
+        if (project.repos.includes(root)) {
+            return { message: `The project "${project.name}" has the repository "${root}" already.`, project: project.id, folder: root };
+        }
+        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder: root })), project: project.id, folder: root };
     },
 
     async 'worktree.list'(call) {

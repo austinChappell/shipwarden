@@ -182,6 +182,31 @@ export const OPS: readonly OpSpec[] = [
         ]
     },
     {
+        name: 'project.repo.clone',
+        title: 'Clone a repository into a project',
+        description:
+            'Clones a repository and adds the clone to a project. Without "host", the clone is on this Mac in the code folder of Settings › Worktrees. When a project has a clone on this Mac, the operation uses that clone. With "host", git clone runs on the SSH host. The clone then uses the network and the git login of the host. The host must be connected. When the folder of the clone exists and has the same repository, the operation uses that folder.',
+        kind: 'write',
+        params: [
+            {
+                name: 'repo',
+                type: 'string',
+                required: true,
+                positional: true,
+                description:
+                    'The repository: "owner/name" or the web address of a GitHub repository. For a different code host, the repository ID, for example "gitlab:group/name".'
+            },
+            { name: 'host', type: 'string', description: 'The SSH host of the clone: its ID, its name, or its alias. Without it, the clone is on this Mac.' },
+            {
+                name: 'folder',
+                type: 'string',
+                description:
+                    'The parent folder of the clone on the host. The clone goes to <folder>/<repository name>. The path starts with "/" or "~/". It is necessary with "host". Do not give it without "host".'
+            },
+            { ...PROJECT, description: 'The project: its ID or its name. Without it, the project of the current repository, else the only project.' }
+        ]
+    },
+    {
         name: 'worktree.list',
         title: 'List the worktrees',
         description: 'Lists the worktrees of the current repository. "all" lists the worktrees of all projects.',

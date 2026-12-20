@@ -41,7 +41,8 @@ const WORKTREE_METHOD_SET: Record<keyof HostWorktrees, true> = {
     uncommittedChanges: true,
     ignoredMatches: true,
     previewCopy: true,
-    copyIgnored: true
+    copyIgnored: true,
+    clone: true
 };
 
 /**

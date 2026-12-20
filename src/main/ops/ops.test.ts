@@ -5,11 +5,12 @@ import { checkFactories, type Factory } from '@shared/factories';
 import { EMPTY_LINKS, withLinks, withoutLink, type TaskPullRequest, type TaskPullRequestState } from '@shared/task-pull-requests';
 import type { AgentReviewSnapshot, CliPageRequest, CliPageResult } from '@shared/cli';
 import { DEFAULT_REVIEW_SWARM, type ReviewSwarmSettings } from '@shared/review-swarm';
-import type { PullRequest } from '@shared/github';
+import { repoId, type PullRequest } from '@shared/github';
 import type { ItemChatSnapshot } from '@shared/item-chat';
 import type { AgentPullRequestChange } from '@shared/mcp';
 import { OPS } from '@shared/ops';
 import { newPlan, newStep, type Plan } from '@shared/plans';
+import type { HostCloneTarget } from '@shared/projects';
 import type { PrGroup } from '@shared/pr-groups';
 import type { RepoScript } from '@shared/settings';
 import type { StatsEvent } from '@shared/stats';
@@ -98,6 +99,12 @@ interface SetupOptions {
     repos?: string[];
     /** The agents that the check of the host "build-1" found. Undefined means no check result. */
     hostAgents?: string[];
+    /** The code folder of Settings › Worktrees. The default is "~/code". An empty text means "not set". */
+    codeFolder?: string;
+    /** The clones on this Mac that a project has, by "owner/name". */
+    localClones?: Record<string, string>;
+    /** The error of each clone. */
+    cloneError?: string;
 }
 
 /** The agents of Settings › Agents in the tests. The agent of each repository is Claude Code. */
@@ -156,6 +163,7 @@ function setup(options: SetupOptions = {}) {
     const groupRuns = [...(options.groupRuns ?? [])];
     const chats = [...(options.chats ?? [])];
     const swarmRepos: string[][] = [];
+    const clones: { repo: string; host?: HostCloneTarget }[] = [];
     let time = 1000;
     let linkState: TaskPullRequestState = withLinks(EMPTY_LINKS, options.pullRequestLinks ?? []);
     const service: OpsService = {
@@ -179,6 +187,15 @@ function setup(options: SetupOptions = {}) {
                 ...(options.hostAgents ? { agents: options.hostAgents } : {})
             }
         ],
+        codeFolder: async () => (options.codeFolder ?? '~/code') || undefined,
+        localClone: async repo => options.localClones?.[`${repo.owner}/${repo.name}`],
+        cloneRepo: async (repo, host) => {
+            clones.push({ repo: repoId(repo), ...(host ? { host } : {}) });
+            if (options.cloneError) throw new Error(options.cloneError);
+            const local = options.localClones?.[`${repo.owner}/${repo.name}`];
+            if (host) return `sw-ssh://${host.host}${host.folder.replace(/^~/, '/home/me')}/${repo.name}`;
+            return local ?? `/Users/me/code/${repo.name}`;
+        },
         agentFor: async (_repo, agentId) => (agentId ? TEST_AGENTS.find(agent => agent.id === agentId) : TEST_AGENTS[0]) as never,
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
@@ -331,7 +348,7 @@ function setup(options: SetupOptions = {}) {
         runner.run(command, args, { source: 'cli', cwd, signal: new AbortController().signal });
     const runAsAgent = (command: string, args: Record<string, unknown> = {}, caller = '/w/app/login', sessionId?: string) =>
         runner.run(command, args, { source: 'agent', caller, ...(sessionId ? { sessionId } : {}), signal: new AbortController().signal } satisfies OpContext);
-    return { run, runAsAgent, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos };
+    return { run, runAsAgent, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos, clones };
 }
 
 describe('the operation list', () => {
@@ -1619,6 +1636,60 @@ describe('remote repositories and worktrees', () => {
         await expect(run('project.repo.add', { folder: '/home/me/src/api', host: 'build-1' })).rejects.toThrow('has the repository');
         await expect(run('project.repo.add', { folder: '/r/web', project: 'Other' })).rejects.toThrow('No project has the ID or the name "Other"');
         expect(approvals).toEqual([]);
+        expect(pages).toEqual([]);
+    });
+
+    it('clones a repository on an SSH host and adds the clone through the page', async () => {
+        const { run, approvals, pages, clones } = setup();
+        const result = await run('project.repo.clone', { repo: 'acme/web', host: 'Build 1', folder: '~/src/', project: 'Shop' });
+        expect(approvals).toMatchObject([{ summary: 'Clone acme/web to ~/src/web on the host "Build 1" and add it to the project "Shop"' }]);
+        expect(clones).toEqual([{ repo: 'acme/web', host: { host: 'build-1', folder: '~/src' } }]);
+        expect(pages).toEqual([{ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' }]);
+        expect(result).toMatchObject({ project: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' });
+    });
+
+    it('clones a repository on this Mac without "host"', async () => {
+        const { run, approvals, pages, clones } = setup();
+        await run('project.repo.clone', { repo: 'https://github.com/acme/web' });
+        await run('project.repo.clone', { repo: 'gitlab:group/sub/lib' });
+        expect(approvals.map(item => item.summary)).toEqual([
+            'Clone acme/web on this Mac and add it to the project "Shop"',
+            'Clone group/sub/lib on this Mac and add it to the project "Shop"'
+        ]);
+        expect(clones).toEqual([{ repo: 'acme/web' }, { repo: 'gitlab:group/sub/lib' }]);
+        expect(pages.map(page => (page as { folder: string }).folder)).toEqual(['/Users/me/code/web', '/Users/me/code/lib']);
+    });
+
+    it('does not add a clone that the project has already', async () => {
+        const { run, pages } = setup({ localClones: { 'o/api': '/r/api' }, codeFolder: '' });
+        const result = await run('project.repo.clone', { repo: 'o/api' });
+        expect(result.message).toBe('The project "Shop" has the repository "/r/api" already.');
+        expect(pages).toEqual([]);
+    });
+
+    it('checks the repository, the host, the folder, and the project of project.repo.clone before the approval', async () => {
+        const { run, approvals, clones } = setup();
+        await expect(run('project.repo.clone', { repo: 'not a repo' })).rejects.toThrow('is not a valid repository');
+        await expect(run('project.repo.clone', { repo: 'acme/web', host: 'build-1' })).rejects.toThrow('Give "folder"');
+        await expect(run('project.repo.clone', { repo: 'acme/web', host: 'build-1', folder: 'src' })).rejects.toThrow('is not an absolute path');
+        await expect(run('project.repo.clone', { repo: 'acme/web', host: 'nope', folder: '/srv' })).rejects.toThrow('The hosts are: build-1 (Build 1)');
+        await expect(run('project.repo.clone', { repo: 'acme/web', folder: '/srv' })).rejects.toThrow('Give "folder" only with "host"');
+        await expect(run('project.repo.clone', { repo: 'acme/web', project: 'Other' })).rejects.toThrow('No project has the ID or the name "Other"');
+        expect(approvals).toEqual([]);
+        expect(clones).toEqual([]);
+        const unset = setup({ codeFolder: '' });
+        await expect(unset.run('project.repo.clone', { repo: 'acme/web' })).rejects.toThrow('The code folder is not set');
+        const offline = setup({ hostState: 'offline' });
+        await expect(offline.run('project.repo.clone', { repo: 'acme/web', host: 'build-1', folder: '/srv' })).rejects.toThrow('The host "Build 1" is offline');
+        expect([...unset.approvals, ...offline.approvals]).toEqual([]);
+    });
+
+    it('gives the error of a failed clone and adds nothing', async () => {
+        const { run, pages } = setup({ cloneError: 'git clone failed: Repository not found.' });
+        await expect(run('project.repo.clone', { repo: 'acme/web', host: 'build-1', folder: '/srv' })).rejects.toMatchObject({
+            code: 'failed',
+            message: 'git clone failed: Repository not found.'
+        });
         expect(pages).toEqual([]);
     });
 

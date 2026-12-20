@@ -120,7 +120,8 @@ describe('the results of the worktree methods', () => {
             remove: () => service.remove(repo, worktree, true),
             deleteBranch: () => service.deleteBranch(repo, 'feature', true),
             deleteBranches: () => service.deleteBranches(repo, ['old'], true),
-            deleteRemoteBranch: () => service.deleteRemoteBranch(repo, 'origin/old2')
+            deleteRemoteBranch: () => service.deleteRemoteBranch(repo, 'origin/old2'),
+            clone: () => service.clone(join(folder, 'clones'), 'copy', origin)
         };
         for (const [name, call] of Object.entries(calls)) {
             const result = await call();
