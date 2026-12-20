@@ -4,8 +4,10 @@ A repository can live on a Linux machine that you reach with SSH, for example a 
 the worktrees on that machine and runs the agents and the shells there. The tabs, the agent states, and the
 notifications work as for a local worktree. The agents continue to run when your Mac sleeps or when ShipWarden quits.
 
-This is phase 1 of remote worktrees. It has terminals and agents only. See [Limits of phase 1](#limits-of-phase-1).
-The design is in [ssh-hosts-design.md](ssh-hosts-design.md).
+Phases 1 and 2 of remote worktrees are done. A remote worktree has terminals, agents, and git: the Changes tab, the
+diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. You can also clone a repository on the
+host. See [Limits](#limits). The design is in [ssh-hosts-design.md](ssh-hosts-design.md), and the order of the phases
+is in [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
 
 ## What the host needs
 
@@ -115,8 +117,8 @@ To clone a repository on the host:
 
 `git clone` runs on the host, so it uses the network and the git login of the host. ShipWarden clones the HTTPS URL of
 the repository. Git cannot ask for a password, so a private repository needs a git login on the host first: a
-credential helper (for example `gh auth setup-git`), or a `url.<base>.insteadOf` rule that changes the URL to SSH. The clone goes to
-`<folder>/<name>`. When that folder has a clone of the same repository already, ShipWarden uses it. The host must be
+credential helper (for example `gh auth setup-git`), or a `url.<base>.insteadOf` rule that changes the URL to SSH.
+See [The git login of the host](#the-git-login-of-the-host). The clone goes to `<folder>/<name>`. When that folder has a clone of the same repository already, ShipWarden uses it. The host must be
 connected.
 
 The sidebar shows the repository with a chip of the host. ShipWarden keeps the repository as
@@ -156,9 +158,7 @@ in a tab can use your keys while ShipWarden is connected. When the newest connec
 agent, its tabs have no SSH agent. A tab that starts while forwarding is off has no SSH agent, also after you turn
 forwarding on. Open a new tab to get the agent. Without an agent, use a key on the host, or `gh auth login` and HTTPS.
 
-The Changes tab runs git on the host too. Push, pull, and rebase in the Changes tab use the forwarded agent of the host
-when forwarding is on. When git on the host cannot log in to the remote, the Changes tab shows the error and the fix:
-run `gh auth login` (then `gh auth setup-git`) on the host, or turn on agent forwarding.
+The Changes tab uses the forwarded agent too. See [The git login of the host](#the-git-login-of-the-host).
 
 Each host in Settings › Hosts has its own agent. Two hosts with the same login on a machine (for example `devbox` and
 `me@devbox:22`), two Macs, and two installs of ShipWarden on one Mac do not share their agents. A host with forwarding
@@ -175,6 +175,42 @@ When the Mac wakes up, ShipWarden connects again and each tab shows the output t
 - While the host is not connected, a tab keeps its last screen and takes no input.
 - ShipWarden tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. It also tries at once when the
   Mac wakes up or when the network changes.
+
+## Git on the host
+
+Git for a remote worktree runs on the host, in the worktree on the host. The Mac sends each git command through the SSH
+connection and shows the result. The Mac has no copy of the files.
+
+- **The Changes tab** shows the staged, the unstaged, and the new files, the diffs, and the branch diff against the
+  base branch. Stage, unstage, commit, amend, push, force push, pull, rebase, and discard work as for a local worktree.
+- **Discard** on a host moves your version of the files to `~/.shipwarden/host/trash` on the host, not to the Trash of
+  the Mac. The host removes them after 7 days.
+- **The Checkpoints tab** shows the checkpoints of the worktree. Preview and rewind run on the host. The agent turns
+  on a host do not make new checkpoints yet. See [Limits](#limits).
+- **The pull request, the checks, and the reviews** of the branch show in the sidebar and in the PR and Checks tabs.
+  ShipWarden reads the branch and the remote URL on the host. The GitHub API calls go from the Mac, with the token of
+  the Mac.
+- **The status** of a remote worktree loads each 8 seconds. The host sends no file events, so a change on the host
+  can show a few seconds later than in a local worktree.
+- **A large diff** does not stop the terminal output. A result that is larger than 256 KiB comes through a second
+  `ssh` command. The limit for one result is 64 MiB.
+
+While the host is not connected, the Changes tab shows the last changes and their age. The git buttons are off until
+the host connects.
+
+### The git login of the host
+
+Push, pull, fetch, rebase, and clone on the host use the git login of the host, not the login of the Mac. Git on the
+host cannot ask for a password. Do one of these steps one time on each host:
+
+- **HTTPS:** open a shell tab in a remote worktree, and run `gh auth login`. Then run `gh auth setup-git`, so git uses
+  the login of `gh`.
+- **SSH with a key on the host:** add the public key of the host to your account on the code host.
+- **SSH with the keys of the Mac:** turn on **Forward the SSH agent** for the host in Settings › Hosts. See
+  [Agent forwarding](#agent-forwarding). With forwarding on, the Changes tab uses the forwarded agent of the newest
+  connection of the host.
+
+When git on the host cannot log in to the remote, the Changes tab shows the error of git and these fixes.
 
 ## Remove a host
 
@@ -197,22 +233,26 @@ shipwarden agent send "Fix the login test" --worktree fix-login --wait
 - `agent start`, `agent send`, and `worktree create` with an agent refuse an agent that the check did not find. The
   error gives the agents on the host.
 - The pull request and review commands (`pr *`, `review *`, and `task pr link`) work for a remote worktree. ShipWarden
-  reads the branch and the remote URL on the host, and calls the GitHub API from the Mac with the token of the Mac.
+  reads the branch and the remote URL on the host. The code host API calls go from the Mac, with the token of the Mac.
+- `project repo clone` with `--host` and `--folder` runs `git clone` on the host.
+- The CLI has no commit, push, or rebase command, for local and remote worktrees. Use the Changes tab, or run `git` in
+  a shell tab of the worktree.
 - The chat commands refuse a project with only remote repositories with "Not available for remote worktrees yet".
 
 See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
-## Limits of phase 1
+## Limits
 
-- **No files.** The Files tab and the chat view of an agent tab show "Not available for remote worktrees yet". The
-  Changes tab, the diffs, and the checkpoints work, but a remote file does not open in the editor. The commit graph and
-  the branches buttons do not show for a remote repository. Files come in phase 3, and language servers in phase 4.
-- **An offline host** keeps the last changes in the Changes tab. The git actions are off until the host connects.
+- **No files.** The Files tab and the chat view of an agent tab show "Not available for remote worktrees yet". A file
+  in the Changes tab does not open in the editor. Files come in phase 3, and language servers in phase 4.
+- **No commit graph and no branches buttons** for a remote repository.
+- **No new checkpoints.** The Checkpoints tab works, but an agent turn on a host does not save a checkpoint yet.
+- **An offline host** keeps the last changes in the Changes tab. The git buttons are off until the host connects.
 - **No ShipWarden tools for agents on the host.** An agent on the host gets no MCP server and no `shipwarden` command.
-  They come in phase 5. The hooks work, so the agent states show.
-- **Pull requests stay on the Mac.** The sidebar shows the pull request and the checks of a remote branch, and `pr_*`
-  and `review_*` work for a remote worktree. The GitHub API calls use the token of the Mac. The Review view makes its
-  copy of a pull request on the Mac, not on the host.
+  They come in phase 5. The hooks work, so the agent states show. An agent on the host can still run `git push` and
+  `gh pr create` with the git login of the host.
+- **Some pull request features need a clone on the Mac.** The Review view, the review checkouts, `ask_agent` with a
+  repository, and the PR groups use only the repositories on the Mac.
 - **No setup or teardown scripts** for remote worktrees.
 - **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
 - **The usage view** shows only the logins of the Mac.

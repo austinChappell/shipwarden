@@ -157,9 +157,11 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 - `worktree_create` with `task` makes a worktree for the task. The task moves to the start status of its task manager,
   to `taskStatus`, or keeps its status with `keepTaskStatus`.
 - `project_repo_add` adds a folder to a project. With `host`, the folder is on an SSH host of Settings › Hosts, and the
-  repository gets the key `sw-ssh://<host id>/<path>`. The worktree tools and the `agent_*` tools work for it. The git,
-  file, and chat tools refuse it before the approval with "Not available for remote worktrees yet". While the host is
-  not connected, a tool that names a worktree of the host fails before the approval and gives the state of the host.
+  repository gets the key `sw-ssh://<host id>/<path>`. The worktree tools, the `agent_*` tools, the `pr_*` and
+  `review_*` tools, and `task_pr_link` work for it. ShipWarden reads the branch and the remote URL on the host, and
+  calls the code host API from the Mac. `chat_send` refuses a plan whose repositories are all remote before the
+  approval with "Not available for remote worktrees yet". While the host is not connected, a tool that names a worktree
+  of the host fails before the approval and gives the state of the host.
 - `project_repo_clone` clones a repository and adds it to a project. With `host` and `folder`, `git clone` runs on the
   SSH host, with the network and the git login of the host. Without `host`, the clone goes into the code folder on the
   Mac.

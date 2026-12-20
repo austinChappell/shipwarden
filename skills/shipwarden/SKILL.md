@@ -96,8 +96,14 @@ run on the host.
 - The host must be connected. If a command fails because the host is "Reconnecting" or "Offline", wait, and try again.
   Do not retry in a fast loop.
 - Start only an agent that the error or the check lists for the host.
-- `pr`, `review`, `chat`, and the git and file features do not work for a remote worktree yet. They fail with "Not
-  available for remote worktrees yet". Tell the user. Do not try a workaround.
+- `project repo clone <repo> --host <host> --folder <folder>` clones a repository on the host. `git clone` uses the
+  network and the git login of the host.
+- The `pr` and `review` commands and `task pr link` work for a remote worktree.
+- Git runs on the host. A push or a clone on the host uses the git login of the host, not the login of the Mac. If git
+  cannot log in, tell the user to run `gh auth login` and `gh auth setup-git` on the host, or to turn on agent
+  forwarding for the host in Settings › Hosts.
+- The file features and `chat` do not work for a remote worktree yet. They fail with "Not available for remote
+  worktrees yet". Tell the user. Do not try a workaround.
 
 ## Plans and PR groups
 

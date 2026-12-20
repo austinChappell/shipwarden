@@ -1281,16 +1281,17 @@ The user guide is in [cli.md](cli.md).
 
 ### Remote hosts (SSH)
 
-A repository can live on a Linux host that the user reaches with SSH. Phase 1 has terminals and worktrees only. The
-user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-hosts-design.md](ssh-hosts-design.md).
+A repository can live on a Linux host that the user reaches with SSH. Phase 1 added the terminals and the worktrees,
+and phase 2 added git and the checkpoints. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-hosts-design.md](ssh-hosts-design.md).
 
 ```
 ┌──────────── Main process (Mac) ─────────────┐          ┌──────────────── Linux host ────────────────┐
 │ WorkspaceHostRegistry  resolve(path or URI) │          │ swr connect   bridge: stdio ↔ daemon socket │
 │  ├ LocalWorkspaceHost  PtyHostClient + git  │   ssh    │ swr daemon    (systemd user unit or setsid) │
-│  └ SshWorkspaceHost    PtyHostClient over ──┼─ stdio ──┼─▶ PtyHostServer + worktrees/* methods      │
-│ TerminalRouter         the host of each tab │          │   TerminalManager, HookServer, git          │
-│ SshHosts, HostSettings  Settings › Hosts    │          │ ~/.shipwarden/host/  runtime, run/, token   │
+│  └ SshWorkspaceHost    PtyHostClient over ──┼─ stdio ──┼─▶ PtyHostServer + worktrees/*, git/*,      │
+│ TerminalRouter         the host of each tab │          │   checkpoints/* methods                     │
+│ SshHosts, HostSettings  Settings › Hosts    │          │   TerminalManager, HookServer, git          │
+│                                             │          │ ~/.shipwarden/host/  runtime, run/, bulk/   │
 └─────────────────────────────────────────────┘          └─────────────────────────────────────────────┘
 ```
 
@@ -1298,7 +1299,9 @@ user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-ho
 host.
 
 - `swr daemon` is the PTY host server (`PtyHostServer`, `TerminalManager`, `HookServer`) with the `worktrees/` methods
-  of `GitWorktreeService`. It writes the agent hook files into `~/.shipwarden/host/agents/`. It gives each session the
+  of `GitWorktreeService`, the `git/` methods of `GitChangesService`, and the `checkpoints/` functions of
+  `checkpointApi`. The allow lists of the methods are in `host-runtime/protocol.ts`. A test compares each list with
+  the class. It writes the agent hook files into `~/.shipwarden/host/agents/`. It gives each session the
   environment of the host (`remoteSessionEnv`), not the environment of the Mac.
 - `swr connect` copies bytes between its stdin and stdout and the daemon socket. When no daemon listens, it starts one
   (`launch.ts`): a transient systemd user unit when linger is on, else `setsid nohup`.
@@ -1329,7 +1332,22 @@ host.
 - `SshHosts` keeps one `SshWorkspaceHost` for each host of `hosts.json`. `HostSettings` is the backend of Settings ›
   Hosts. Hosts are a setup screen, so they have no operation.
 
-**`WorkspaceHost`** (`workspace-host.ts`) has `terminals` and `worktrees` in phase 1. `WorkspaceHostRegistry.resolve`
+**`WorkspaceHost`** (`workspace-host.ts`) has four groups:
+
+| Group | Type | Local | SSH host |
+|---|---|---|---|
+| `terminals` | `HostTerminals` | `PtyHostClient` of the PTY host | `PtyHostClient` over the SSH channel |
+| `worktrees` | `Remote<GitWorktreeService>` | `GitWorktreeService`, with `clone` | `worktrees/<method>` |
+| `changes` | `Remote<GitChangesService>` | `GitChangesService` | `git/<method>` (`changesProxy`) |
+| `checkpoints` | `Remote<CheckpointApi>` | `checkpointApi` (`git/checkpoints.ts`) | `checkpoints/<method>` (`checkpointProxy`) |
+
+The files and LSP groups come in phases 3 and 4. `LocalWorkspaceHost` refuses a `sw-ssh://` path before it gets to
+git. The methods of `git/` and `checkpoints/` answer `{ value }`, or `{ bulk: { id, bytes } }` for a result larger
+than 256 KiB. The app reads a bulk file of `~/.shipwarden/host/bulk` with a second `ssh` command (`remoteValue`), so a
+large diff does not block terminal output. The limit is 64 MiB. `REMOTE_PROTOCOL` is 2, and the app also finds the
+daemons of protocol 1 (`MIN_TERMINAL_PROTOCOL`).
+
+`WorkspaceHostRegistry.resolve`
 parses a path with `parseWorkspacePath` (`src/shared/workspace-path.ts`): a local path goes to `LocalWorkspaceHost`
 with the services of today, and a `sw-ssh://<host id>/<path>` URI goes to its `SshWorkspaceHost`. `TerminalRouter`
 knows the host of each session ID. `uriWorktrees` wraps the worktree methods, so the page and the stores keep one key
@@ -1339,9 +1357,19 @@ for each repository and worktree.
   remote worktrees yet".
 - The code host services read the branch and the remote URL of a worktree with `hostGit` (`src/main/git/repo-git.ts`):
   `git/repoCommand` on the host, with an allow list of commands. The GitHub API calls stay on the Mac.
+- The git IPC handlers, the checkpoint IPC, the checkpoint cleanup, the draft prompts, and the overlap check call
+  `hosts.resolve(path).host.changes` or `.checkpoints`. The `CheckpointRecorder` reads only the local sessions, so an
+  agent turn on a host makes no checkpoint yet.
+- Git on a host runs without a terminal. `withHostGitLogin` (`src/main/git/host-git-login.ts`) adds the fix to a login
+  error of push, pull, fetch, or rebase on a host. With agent forwarding on, the app sends its agent key in `hello`,
+  and the daemon runs the requests of that connection with `SSH_AUTH_SOCK` set to the agent link (`gitAgentSocket`).
+- `discard` on a host moves the files to `~/.shipwarden/host/trash`. The daemon removes them after 7 days.
+- `project.repo.clone` with a host calls `cloneRepoOnHost` (`src/main/repo-clone.ts`). It runs
+  `worktrees.clone` on the host and returns a `sw-ssh://` URI. The clone runs in the main process, not through the page
+  bridge, because a clone can take longer than the 5-minute limit of the bridge.
 - `checkRemoteAgent` refuses an agent when the host is not connected, or when the last check did not find the agent.
 - A remote session gets the hook files of the host (`remoteSessionCommand`) and no MCP config. The process list, the
-  stale shell closer, and the checkpoints use only the local sessions.
+  stale shell closer, and the checkpoint recorder use only the local sessions.
 - Tests: unit tests next to the code, and `npm run test:remote` against a Docker sshd host (`test/remote-host/`), with
   and without systemd.
 

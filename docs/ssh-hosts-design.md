@@ -1,7 +1,7 @@
 # Design: remote worktrees on SSH hosts
 
-Plan item 2.4. Status: phase 1 is done (pull requests #348 to #356, and the docs). Phases 2 to 6 are not started. Each phase in
-"Phased delivery" is a separate set of pull requests. The user guide is [remote-hosts.md](remote-hosts.md).
+Plan item 2.4. Status: phase 1 is done (pull requests #348 to #357). Phase 2 is done (pull requests #363 to #367, and
+the docs). Phases 3 to 6 are not started. Each phase in "Phased delivery" is a separate set of pull requests. The user guide is [remote-hosts.md](remote-hosts.md).
 
 ## 1. Summary
 
@@ -703,7 +703,7 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 |---|---|---|---|
 | 0 | This design doc. **Done.** | S | Decisions for review |
 | 1 | **Done.** **Terminal-only remote worktrees.** Settings › Hosts (add, check, remove). The runtime build in CI for linux x64 and arm64. Download, upload, and versions. `swr daemon` with systemd and `setsid`. `SshWorkspaceHost` with `terminals` and `worktrees`. A remote repository in a project. Create and remove worktrees. Agent tabs and shell tabs with hook states. Reconnect and replay. The Docker test job. | L | Yes: agents run on the host, and the user sees their state and output |
-| 2 | **Git.** The `WorkspaceHost` move of `gitChanges`, checkpoints, and the git users in review providers. Changes tab, diffs, commit, push, rebase, branch summaries, and checkpoints for remote worktrees. | L | Yes: review and ship the work of a remote agent |
+| 2 | **Done.** **Git.** The `WorkspaceHost` move of `gitChanges`, checkpoints, and the git users in review providers. Changes tab, diffs, commit, push, rebase, branch summaries, and checkpoints for remote worktrees. | L | Yes: review and ship the work of a remote agent |
 | 3 | **Files.** File explorer, editor (read and write), search, file watch (recursive `fs.watch` on Linux, Node 20 and newer), media files through `files/readRange`. | M | Yes |
 | 4 | **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
 | 5 | **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
@@ -712,7 +712,7 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md) gives the status and the order of the phases at a high level.
 
 Phase 1 is the smallest useful slice. Until the later phases, a remote worktree shows "Not available for remote
-worktrees yet" in the Changes and Files tabs and in the chat view of an agent tab.
+worktrees yet" in the Files tab and in the chat view of an agent tab. In phase 1, the Changes tab showed it too.
 
 ### Phase 1 (done)
 
@@ -734,6 +734,46 @@ Differences from the design above:
 - `WorkspaceHost` has only `terminals` and `worktrees`. The other groups come with their phases.
 - The app has no button to install a runtime package from a file. When the download fails, the user copies the file
   into `<app data>/host-runtime/` with its package name. `HostRuntimeStore.importFile` exists for a later button.
+
+### Phase 2 (done)
+
+Phase 2 shipped in six pull requests:
+
+1. The `changes` and `checkpoints` groups of `WorkspaceHost`, with the local services behind them (#363).
+2. The `git/` and `checkpoints/` methods of the runtime, and the proxies of `SshWorkspaceHost` (#364).
+3. The remote URL and the branch through the host for the code host services and the screenshots (#365).
+4. The Changes tab, the git actions, the checkpoints, and the pull request tabs for remote worktrees (#366).
+5. Clone on the host: the **Clone** dialog and `project.repo.clone` (#367).
+6. The user guide, the architecture notes, and the manual tests.
+
+Differences from the design above:
+
+- The code host services, the review providers, and the screenshots do not get a `git/remoteUrl` method. They get a
+  `RunGit` runner (`src/main/git/repo-git.ts`). On a host, `hostGit` sends each command to `git/repoCommand`, and the
+  daemon runs only the commands of an allow list (`repoCommandError`). A failed read on a host is not cached.
+- The review checkouts, the Review view, `ask_agent` with a repository, and the pull request groups do not move. They
+  use only the clones on the Mac (`ProjectWorktrees.localClone` skips a remote repository).
+- `CheckpointRecorder` reads only the local sessions. So the Checkpoints tab of a remote worktree lists, previews, and
+  rewinds, but an agent turn on a host makes no checkpoint yet.
+- The results of `git/` and `checkpoints/` are `{ value }` or `{ bulk: { id, bytes } }`. A result larger than 256 KiB
+  goes into a 0600 file of `~/.shipwarden/host/bulk`, and the app reads it with a second `ssh` command. The limit for
+  one result is 64 MiB.
+- `REMOTE_PROTOCOL` is 2. The terminal methods did not change, so the app also finds the daemons of protocol 1
+  (`MIN_TERMINAL_PROTOCOL`), and they keep their sessions.
+- The host sends no file events in phase 2. The page reads the status of a remote worktree each 8 seconds, not each 4
+  seconds.
+- `discard` on a host moves the files to `~/.shipwarden/host/trash`, not to the Trash of the Mac. The daemon removes
+  them after 7 days.
+- With agent forwarding on, the app sends its agent key in `hello`. The daemon runs the git requests of that
+  connection with `SSH_AUTH_SOCK` set to the agent link of the key. A login error of git on a host gets the fix in the
+  message (`hostGitErrorMessage`).
+- Clone on the host (open question 4) came in phase 2. `GitWorktreeService.clone` runs `git clone` on the host. The
+  operation runs the clone in the main process, not through the page bridge, because a clone can take longer than the
+  5-minute limit of the bridge.
+- The commit graph and the branches buttons still do not show for a remote repository. A file of the Changes tab does
+  not open in the editor until phase 3.
+- No operation runs commit, push, or rebase, for local or remote worktrees. So phase 2 adds only `project.repo.clone`,
+  and removes the `refuseRemote` guards of the `pr.*`, `review.*`, and `task.pr.link` operations.
 
 ### Test strategy
 
