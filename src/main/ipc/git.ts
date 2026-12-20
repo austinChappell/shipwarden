@@ -1,6 +1,5 @@
 import { ipcMain } from 'electron';
 import { IpcChannels } from '@shared/api';
-import { findPullRequestTemplate } from '../git/git-changes-service';
 import { withHostGitLogin } from '../git/host-git-login';
 import type { HostChanges } from '../hosts/workspace-host';
 import type { Services } from '../services';
@@ -25,9 +24,8 @@ export function registerGitIpc({ projectWorktrees, hosts }: Pick<Services, 'proj
         return withHostGitLogin(host.id, () => run(host.changes, path));
     };
     ipcMain.handle(IpcChannels.gitChanges, async (_event, worktree: string) => call(worktree, (changes, root) => changes.status(root)));
-    ipcMain.handle(
-        IpcChannels.gitPullRequestTemplate,
-        async (_event, worktree: string) => (await findPullRequestTemplate(await projectWorktrees.check(worktree))) ?? null
+    ipcMain.handle(IpcChannels.gitPullRequestTemplate, async (_event, worktree: string) =>
+        call(worktree, (changes, root) => changes.pullRequestTemplate(root))
     );
     ipcMain.handle(IpcChannels.gitStage, async (_event, worktree: string, paths: unknown) =>
         call(worktree, (changes, root) => changes.stage(root, stringsOf(paths)))

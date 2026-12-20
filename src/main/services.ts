@@ -51,7 +51,7 @@ import { hostBuildId, PtyHostClient } from './pty-host/pty-host-client';
 import { ProcessService } from './processes/process-service';
 import { StaleShellCloser } from './terminal/stale-shells';
 import { bundlePathOf, UpdateService } from './updates/update-service';
-import { findPullRequestTemplate, GitChangesService } from './git/git-changes-service';
+import { GitChangesService } from './git/git-changes-service';
 import { CheckpointRecorder } from './git/checkpoint-recorder';
 import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
@@ -914,7 +914,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             pullRequests: {
                 status: worktree => reviewProviders.branchStatus(worktree),
                 create: async (worktree, request) => (await reviewProviders.for(worktree)).createPullRequest(worktree, request),
-                template: worktree => findPullRequestTemplate(worktree),
+                template: async worktree => {
+                    const { host, path } = hosts.resolve(worktree);
+                    return (await host.changes.pullRequestTemplate(path)) ?? undefined;
+                },
                 change: async (worktree, number, change) => (await reviewProviders.for(worktree)).changePullRequest(worktree, number, change),
                 reply: async (worktree, number, commentId, body) => (await reviewProviders.for(worktree)).replyToComment(worktree, number, commentId, body),
                 checks: async (worktree, sha) => (await reviewProviders.for(worktree)).checks(worktree, sha),

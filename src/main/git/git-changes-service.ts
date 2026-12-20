@@ -587,6 +587,14 @@ export class GitChangesService {
     }
 
     /**
+     * Returns the pull request template of a worktree, or null when the worktree has no template. The host reads the
+     * files, so the template of a remote worktree comes from the host.
+     */
+    async pullRequestTemplate(worktree: string): Promise<{ path: string; text: string } | null> {
+        return (await findPullRequestTemplate(worktree)) ?? null;
+    }
+
+    /**
      * Returns the git data of a pull request description draft: the commits and the diff of the branch since it left
      * the default branch of "origin", and the pull request template of the repository.
      */
