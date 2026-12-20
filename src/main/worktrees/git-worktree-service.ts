@@ -21,6 +21,27 @@ const FETCH_TIMEOUT_MS = 20_000;
 /** The time limit for a fetch of all remotes and for a push that deletes a remote branch. */
 const REMOTE_TIMEOUT_MS = 60_000;
 
+/** The time limit for a clone. A large repository needs time. */
+export const CLONE_TIMEOUT_MS = 15 * 60_000;
+
+/** Runs `git clone`. Git must not ask for a password, because no terminal shows. */
+function gitClone(cwd: string, url: string, target: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        execFile(
+            'git',
+            ['clone', '--quiet', url, target],
+            { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: CLONE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+            (error, _stdout, stderr) => {
+                if (error) {
+                    reject(new Error(`git clone failed: ${(stderr || error.message).trim()}`));
+                } else {
+                    resolve();
+                }
+            }
+        );
+    });
+}
+
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
@@ -642,6 +663,32 @@ export class GitWorktreeService {
         } catch {
             return false;
         }
+    }
+
+    /**
+     * Clones a repository to <parentFolder>/<name>. It is a full clone with a checkout of the default branch. The
+     * function makes the parent folder when it does not exist. Git must not ask for a password, because no terminal
+     * shows. On an SSH host, the runtime runs this method, so `git clone` uses the network and the git login of the host.
+     * Returns the folder of the clone. `existed` is true when the folder exists already: the function does not clone
+     * then, and the caller must examine the folder.
+     * Throws an error when the name is not a folder name, or when git fails. A failed clone leaves no folder.
+     */
+    async clone(parentFolder: string, name: string, url: string): Promise<{ path: string; existed: boolean }> {
+        if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+            throw new Error(`"${name}" is not a valid folder name for a clone.`);
+        }
+        if (!path.isAbsolute(parentFolder)) throw new Error(`The folder "${parentFolder}" is not an absolute path.`);
+        const target = path.join(parentFolder, name);
+        if (await this.exists(target)) return { path: target, existed: true };
+        await fs.mkdir(parentFolder, { recursive: true });
+        try {
+            await gitClone(parentFolder, url, target);
+        } catch (error) {
+            // A failed clone can leave a part of the folder. The next try must start from an empty folder.
+            await fs.rm(target, { recursive: true, force: true });
+            throw error;
+        }
+        return { path: target, existed: false };
     }
 
     protected async exists(target: string): Promise<boolean> {

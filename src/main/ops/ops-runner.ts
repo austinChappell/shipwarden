@@ -23,7 +23,7 @@ import type { PullRequestStack, StackPullRequest } from '@shared/pr-stack';
 import type { MergeQueue } from '@shared/merge-queue';
 import type { Plan } from '@shared/plans';
 import type { PrGroup } from '@shared/pr-groups';
-import type { Project } from '@shared/projects';
+import type { HostCloneTarget, Project } from '@shared/projects';
 import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
@@ -114,6 +114,15 @@ export interface OpsService {
     projects(): Promise<Project[]>;
     /** The SSH hosts of Settings › Hosts, with the states of their connections. */
     hosts(): Promise<OpsHost[]>;
+    /** The code folder of Settings › Worktrees. It is undefined when it is not set. */
+    codeFolder(): Promise<string | undefined>;
+    /** A clone of the repository on this Mac that a project has, or undefined. */
+    localClone(repo: RepoRef): Promise<string | undefined>;
+    /**
+     * Clones a repository for a project, as the "Clone" dialog. With `host`, git clone runs on the SSH host. Returns the
+     * folder of the clone: a local path or a `sw-ssh://` URI. It does not add the clone to a project.
+     */
+    cloneRepo(repo: RepoRef, host?: HostCloneTarget): Promise<string>;
     /**
      * The agent that a new session in the repository starts: the agent with the ID, else the agent of the repository.
      * It is undefined when no agent has the ID.

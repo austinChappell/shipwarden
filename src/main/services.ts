@@ -58,6 +58,7 @@ import { GitWorktreeService } from './worktrees/git-worktree-service';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
 import { uriWorktrees } from './hosts/uri-worktrees';
+import { cloneForProject, projectCloneDeps } from './repo-clone';
 import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
 import { hostGit } from './git/repo-git';
 import { TerminalRouter } from './hosts/terminal-router';
@@ -994,6 +995,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                     state: status.connection,
                     ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {})
                 })),
+            codeFolder: async () => (await settings.get()).codeFolder || undefined,
+            localClone: repo => projectWorktrees.localClone(repo),
+            cloneRepo: (repo, host) => cloneForProject(projectCloneDeps({ hosts, projectWorktrees, reviewProviders, settings }), repo, host),
             agentFor: async (repo, agentId) => {
                 const current = await settings.get();
                 return agentId ? current.agents.find(agent => agent.id === agentId) : agentForRepo(current, repo);

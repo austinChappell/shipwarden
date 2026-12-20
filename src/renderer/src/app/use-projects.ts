@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { useQueries, type UseQueryResult } from '@tanstack/react-query';
 import type { BranchSummary, RepoRef } from '@shared/github';
 import type { ViewRoute } from '@shared/nav-history';
-import type { ProjectsState, PullRepoTarget } from '@shared/projects';
+import type { HostCloneTarget, ProjectsState, PullRepoTarget } from '@shared/projects';
 import type { SplitGroups } from '@shared/panes';
 import type { Worktree } from '@shared/worktrees';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
@@ -245,10 +245,10 @@ export function useProjects(options: Options) {
     /**
      * Adds a GitHub repository to a project, with a clone when no project has one. That project becomes active, and
      * the main view stays the same. The clone goes into the code folder. Resolves false when the main process adds no
-     * repository. Throws the error of a failed pull.
+     * repository. Throws the error of a failed pull. With `host`, git clone runs on the SSH host, into its folder.
      */
-    const pullRepo = async (repo: RepoRef, target: PullRepoTarget): Promise<boolean> => {
-        const result = await api.projects.pullRepo(repo, target);
+    const pullRepo = async (repo: RepoRef, target: PullRepoTarget, host?: HostCloneTarget): Promise<boolean> => {
+        const result = await api.projects.pullRepo(repo, target, host);
         if (!result) {
             return false;
         }

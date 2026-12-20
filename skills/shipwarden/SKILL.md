@@ -35,6 +35,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden status` | Shows the app, the current worktree, and the number of agents |
 | `shipwarden project list` | Lists the projects and their repository folders |
 | `shipwarden project repo add <path> [--host <host>] [--project <project>]` | Adds a folder to a project. With `--host`, the folder is on an SSH host of Settings › Hosts |
+| `shipwarden project repo clone <repo> [--host <host> --folder <folder>] [--project <project>]` | Clones a repository and adds it to a project. With `--host`, `git clone` runs on the SSH host into `<folder>/<name>` |
 | `shipwarden worktree list [--all]` | Lists the worktrees of this repository, or of all projects |
 | `shipwarden worktree create <branch> [--repo <path>] [--base <ref>] [--agent <id>] [--prompt <text>] [--wait]` | Creates a worktree. With `--prompt`, an agent starts in it and gets the prompt |
 | `shipwarden worktree create <branch> --task <id> [--connection <name>] [--task-status <status> \| --keep-task-status]` | Creates a worktree for a task and links it. The task moves to the start status of its task manager, to `--task-status`, or keeps its status |

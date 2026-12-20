@@ -97,12 +97,27 @@ system state. Select **Check again** after you run it.
 
 ## Add a repository on a host
 
-The repository must be on the host already. ShipWarden does not clone it in phase 1.
+You can add a folder that is on the host already, or clone a repository on the host.
+
+To add a folder on the host:
 
 1. Open the project in the sidebar.
 2. Select the server button, **Add a folder on an SSH host to this project**, next to the button that adds a local
    repository. The button shows only when Settings › Hosts has a host.
 3. Select the host, and type the absolute path of the folder on the host, for example `/home/me/src/api`.
+
+To clone a repository on the host:
+
+1. Open the project in the sidebar, and select **Clone a repository**.
+2. In **Clone to**, select **SSH host**. This choice shows only when Settings › Hosts has a host.
+3. Select the host and the repository. Type the parent folder on the host, for example `~/src`.
+4. Select **Clone**.
+
+`git clone` runs on the host, so it uses the network and the git login of the host. ShipWarden clones the HTTPS URL of
+the repository. Git cannot ask for a password, so a private repository needs a git login on the host first: a
+credential helper (for example `gh auth setup-git`), or a `url.<base>.insteadOf` rule that changes the URL to SSH. The clone goes to
+`<folder>/<name>`. When that folder has a clone of the same repository already, ShipWarden uses it. The host must be
+connected.
 
 The sidebar shows the repository with a chip of the host. ShipWarden keeps the repository as
 `sw-ssh://<host id>/<path>`, for example `sw-ssh://build-1/home/me/src/api`. The CLI and the MCP tools use this key.
@@ -173,6 +188,7 @@ The `shipwarden` command and the MCP tools work with remote repositories:
 
 ```sh
 shipwarden project repo add /home/me/src/api --host build-1 --project Work
+shipwarden project repo clone acme/web --host build-1 --folder '~/src' --project Work
 shipwarden worktree create fix-login --repo sw-ssh://build-1/home/me/src/api
 shipwarden agent send "Fix the login test" --worktree fix-login --wait
 ```
@@ -197,7 +213,6 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 - **Pull requests stay on the Mac.** The sidebar shows the pull request and the checks of a remote branch, and `pr_*`
   and `review_*` work for a remote worktree. The GitHub API calls use the token of the Mac. The Review view makes its
   copy of a pull request on the Mac, not on the host.
-- **No clone on the host.** Add a folder that exists on the host.
 - **No setup or teardown scripts** for remote worktrees.
 - **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
 - **The usage view** shows only the logins of the Mac.

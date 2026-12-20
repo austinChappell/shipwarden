@@ -57,7 +57,7 @@ import type { ReviewCheckout, ReviewCheckoutStatus } from './review-checkout';
 import type { AppSettings, CommandCheck } from './settings';
 import type { HelpAction } from './onboarding';
 import type { SetupCheckId, SetupCheckResult } from './setup-checks';
-import type { ProjectsState, PullRepoResult, PullRepoTarget } from './projects';
+import type { HostCloneTarget, ProjectsState, PullRepoResult, PullRepoTarget } from './projects';
 import type { ProviderUsage } from './usage';
 import type { UpdateState } from './updates';
 import type { BranchDiff, ChangeContents, ChangeSide, CommitResult, FetchResult, GitChanges, RebaseCheck, RebaseConflictInput, RebaseResult } from './git';
@@ -305,7 +305,8 @@ export interface ShipWardenApi {
          * Adds a GitHub repository to a project and makes that project active. Without a clone in a project, it shows a
          * folder dialog and clones the repository into the selected folder. Returns null when the user cancels.
          */
-        pullRepo(repo: RepoRef, target: PullRepoTarget): Promise<PullRepoResult | null>;
+        /** Clones the repository when needed and adds it to the project. With `host`, git clone runs on the SSH host. */
+        pullRepo(repo: RepoRef, target: PullRepoTarget, host?: HostCloneTarget): Promise<PullRepoResult | null>;
     };
     worktrees: {
         list(repoPath: string): Promise<Worktree[]>;

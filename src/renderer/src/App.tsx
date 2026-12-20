@@ -1832,7 +1832,7 @@ export function App() {
                                 <CloneRepoDialog
                                     projectName={activeProject.name}
                                     onClose={() => setCloneOpen(false)}
-                                    onClone={repo => project.pullRepo(repo, { projectId: activeProject.id })}
+                                    onClone={(repo, host) => project.pullRepo(repo, { projectId: activeProject.id }, host)}
                                 />
                             )}
                             {remoteRepoOpen && activeProject && (

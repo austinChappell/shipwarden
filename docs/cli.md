@@ -33,7 +33,7 @@ one command.
 
 | Group | Commands |
 |---|---|
-| App | `status`, `project list`, `project repo add <folder>` |
+| App | `status`, `project list`, `project repo add <folder>`, `project repo clone <repo>` |
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>`, `worktree task link <task>`, `worktree task unlink` |
 | Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
@@ -98,6 +98,9 @@ shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
 # "worktree list --all" then shows the repository with the state of its host, and no worktrees.
 shipwarden project repo add /home/me/src/api --host build-1 --project Work
 shipwarden worktree create fix-login --repo sw-ssh://build-1/home/me/src/api
+
+# Clone a repository on the host into ~/src/web, and add it to a project. git clone runs on the host.
+shipwarden project repo clone acme/web --host build-1 --folder '~/src' --project Work
 
 # Start an agent in the remote worktree and wait for its turn. The agent runs on the host. The agent commands work as
 # for a local worktree, but the host must be connected, and the check of the host must have found the agent.
@@ -194,6 +197,9 @@ branch, or a name. See [remote-hosts.md](remote-hosts.md).
 
 - `project repo add <path> --host <host>` adds a folder on a host. `<host>` is the ID, the name, or the SSH alias of a
   host of Settings › Hosts. A `sw-ssh://` key without `--host` also works. The folder must exist on the host.
+- `project repo clone <repo> --host <host> --folder <folder>` runs `git clone` on the host, so the clone uses the
+  network and the git login of the host. The clone goes to `<folder>/<name>`. A folder that starts with `~/` is in the
+  home folder on the host. Without `--host`, the clone goes into the code folder on the Mac, as the **Clone** dialog.
 - `worktree create`, `worktree remove`, `agent start`, `agent send`, `agent answer`, and `agent stop` need a connected
   host. Else they fail before the approval and give the state of the host. Wait, and try again.
 - A new remote worktree goes into `~/.shipwarden/worktrees/<repository>` on the host. ShipWarden does not run the

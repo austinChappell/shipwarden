@@ -113,7 +113,7 @@ const api: ShipWardenApi = {
         move: (id, toIndex) => ipcRenderer.invoke(IpcChannels.projectsMove, id, toIndex),
         moveRepo: (id, repo, toIndex) => ipcRenderer.invoke(IpcChannels.projectsMoveRepo, id, repo, toIndex),
         findRepo: repo => ipcRenderer.invoke(IpcChannels.projectsFindRepo, repo),
-        pullRepo: (repo, target) => ipcRenderer.invoke(IpcChannels.projectsPullRepo, repo, target)
+        pullRepo: (repo, target, host) => ipcRenderer.invoke(IpcChannels.projectsPullRepo, repo, target, host)
     },
     worktrees: {
         list: repoPath => ipcRenderer.invoke(IpcChannels.worktreesList, repoPath),

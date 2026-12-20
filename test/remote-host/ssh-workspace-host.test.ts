@@ -10,13 +10,15 @@ import { installRuntime } from '../../src/main/hosts/runtime-install';
 import { shellQuote, SSH_BINARY, sshControlPath, sshEnv, type SshTarget } from '../../src/main/hosts/ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from '../../src/main/hosts/ssh-channel';
 import { SshWorkspaceHost } from '../../src/main/hosts/ssh-workspace-host';
+import type { WorkspaceHosts } from '../../src/main/hosts/workspace-host';
+import { cloneRepoOnHost } from '../../src/main/repo-clone';
 import { dockerAvailable, startDockerHost, type DockerHost } from './docker-host';
 import { loadPackage } from './runtime-package';
 
 /**
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
- * reconnect, and check `replay`. It also runs git and checkpoints on the host. It needs the runtime package (see
+ * reconnect, and check `replay`. It also runs git, checkpoints, and a clone on the host. It needs the runtime package (see
  * runtime-install.test.ts).
  */
 
@@ -246,5 +248,47 @@ describe('SshWorkspaceHost on the plain test host', () => {
         const rewind = await host.checkpoints.rewind(uri, created?.ref ?? '', { reset: false });
         expect(rewind).toMatchObject({ restored: 1, removed: 0, reset: false, checkpoint: { worktree: uri } });
         expect(await sh('cat repo/a.txt')).toBe('three\n');
+    }, 180_000);
+
+    it('clones a repository on the host into a folder of the home folder', async () => {
+        if (host.state !== 'connected') await host.start();
+        const sh = async (script: string): Promise<string> => {
+            const result = await bulk.run(`sh -c ${shellQuote(`set -e; cd /home/tester; ${script}`)}`);
+            if (result.code !== 0) throw new Error(`The script failed: ${result.stderr}`);
+            return result.stdout;
+        };
+        // The test host has no network link to GitHub. A bare repository on the host is the origin.
+        await sh(
+            [
+                'rm -rf seed seed.git clones',
+                'git init -q -b main seed',
+                'cd seed',
+                'echo hello > README.md',
+                'git add README.md',
+                'git -c user.name=tester -c user.email=tester@example.invalid commit -q -m first',
+                'cd ..',
+                'git clone -q --bare seed seed.git'
+            ].join('; ')
+        );
+        const hosts = { local: { id: 'local' }, all: () => [host] } as unknown as WorkspaceHosts;
+        const repo = { owner: 'acme', name: 'web' };
+        const repoFor = async (folder: string) => (folder === 'sw-ssh://docker/home/tester/clones/web' ? repo : null);
+        const cloneUrl = () => '/home/tester/seed.git';
+
+        // The parent folder does not exist yet. The host makes it.
+        const root = await cloneRepoOnHost(hosts, { host: 'docker', folder: '~/clones' }, repo, { repoFor, cloneUrl });
+        expect(root).toBe('sw-ssh://docker/home/tester/clones/web');
+        expect(await sh('cat clones/web/README.md')).toBe('hello\n');
+        expect((await sh('git -C clones/web rev-parse --abbrev-ref HEAD')).trim()).toBe('main');
+
+        // A second clone uses the folder.
+        expect(await cloneRepoOnHost(hosts, { host: 'docker', folder: '/home/tester/clones' }, repo, { repoFor, cloneUrl })).toBe(root);
+
+        // A failed clone leaves no folder.
+        const missing = { owner: 'acme', name: 'missing' };
+        await expect(
+            cloneRepoOnHost(hosts, { host: 'docker', folder: '~/clones' }, missing, { repoFor, cloneUrl: () => '/home/tester/none.git' })
+        ).rejects.toThrow('git clone failed');
+        expect((await sh('ls clones')).trim()).toBe('web');
     }, 180_000);
 });
