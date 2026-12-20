@@ -16,6 +16,8 @@ import { findRequest as makeFindRequest, useCopySelection, type FindRequest } fr
 import { pluralize } from '@shared/format';
 import { EmptyState } from './EmptyState';
 import { Button, ButtonGroup, Count, IconButton, RefreshButton, SkeletonRows } from './ui';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { useOfflineHost } from '../hosts/host-queries';
 
 interface Props {
     worktree: string;
@@ -125,7 +127,10 @@ const FileBody = memo(function FileBody({ change, side, loaded, highlight, diffS
  * ⌘F opens a search bar. The search reads the diff lines of all files and opens the file of each match.
  */
 export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
-    const { changes, error, reload, refreshing } = useGitChanges(worktree);
+    // The editor cannot open a file on an SSH host yet. An offline host keeps its last changes and takes no write.
+    const remote = isRemoteWorkspacePath(worktree);
+    const offline = useOfflineHost(worktree);
+    const { changes, error, reload, refreshing } = useGitChanges(worktree, !!offline);
     const mode = useColorMode();
     const [diffStyle, setDiffStyle] = useState<DiffStyle>(readStyle);
     /** The open state of each file, by entry key. A file without a value uses the default. */
@@ -381,7 +386,7 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
                                             </span>
                                         </button>
                                         <span className="change-actions worktree-changes-actions" onClick={event => event.stopPropagation()}>
-                                            {change.kind !== 'deleted' && (
+                                            {change.kind !== 'deleted' && !remote && (
                                                 <IconButton
                                                     size="sm"
                                                     icon={<FileText size={13} strokeWidth={1.7} />}
@@ -394,7 +399,7 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
                                                     size="sm"
                                                     icon={<Undo2 size={13} strokeWidth={1.8} />}
                                                     label="Discard the changes"
-                                                    disabled={busy}
+                                                    disabled={busy || !!offline}
                                                     onClick={() => void act(() => confirmDiscard(worktree, [change]))}
                                                 />
                                             )}
@@ -403,7 +408,7 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
                                                     size="sm"
                                                     icon={<Minus size={14} strokeWidth={2} />}
                                                     label="Unstage"
-                                                    disabled={busy}
+                                                    disabled={busy || !!offline}
                                                     onClick={() => void act(() => window.shipwarden.git.unstage(worktree, [change.path]))}
                                                 />
                                             ) : (
@@ -411,7 +416,7 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
                                                     size="sm"
                                                     icon={<Plus size={14} strokeWidth={2} />}
                                                     label={group === 'conflict' ? 'Mark as resolved (stage)' : 'Stage'}
-                                                    disabled={busy}
+                                                    disabled={busy || !!offline}
                                                     onClick={() => void act(() => window.shipwarden.git.stage(worktree, [change.path]))}
                                                 />
                                             )}

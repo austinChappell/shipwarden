@@ -105,3 +105,16 @@ export function useOnHostConnected(repos: readonly string[], onConnected: (repos
         if (wanted.length > 0) callback.current(wanted);
     }, [hosts]);
 }
+
+/**
+ * Returns the host of a remote path while that host is not connected: "Connecting", "Reconnecting", or "Offline".
+ * It returns undefined for a local path, for a connected host, and before the host list loads. The git views use it to
+ * keep their last data and to turn off their write buttons.
+ */
+export function useOfflineHost(path: string | undefined): RemoteHostInfo | undefined {
+    const query = useQuery({ queryKey: hostListKey, queryFn: () => api.list(), staleTime: Infinity });
+    const hostOf = useRemoteHostOf();
+    if (!path || !query.data) return undefined;
+    const info = hostOf(path);
+    return info && info.state !== 'connected' ? info : undefined;
+}

@@ -47,11 +47,27 @@ export interface PtyHostServerOptions {
     sessionEnv?(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
     /** More requests, for example `worktrees/list`. Each handler gets the params of the request as arguments. */
     methods?: Readonly<Record<string, (...params: unknown[]) => unknown>>;
+    /**
+     * Runs each request of `methods`. It gets the facts of the app that sent the request. Without this option, the
+     * handler runs directly. The runtime on an SSH host uses it to give git the SSH agent of the app.
+     */
+    runMethod?(context: PtyHostRequestContext, run: () => unknown): unknown;
+}
+
+/** The facts of the app that sent a request of `methods`. */
+export interface PtyHostRequestContext {
+    /** The agent key from the `hello` of the app. Undefined when the app has no agent forwarding. */
+    agentKey?: string;
 }
 
 /** The params of `hello` when the host has a token. */
 export interface PtyHostHelloParams {
     token?: string;
+    /**
+     * The key of the SSH agent link of the app (`agentSocketLink`). The app sends it only when agent forwarding is on.
+     * The requests of `methods` on this connection then get it.
+     */
+    agentKey?: string;
 }
 
 /** Returns true when the two tokens are equal. The time of the check does not depend on the content. */
@@ -165,6 +181,7 @@ export class PtyHostServer {
         // With a token, the app must send a correct `hello` before each other call and before it gets the events.
         let authorized = !this.options.token;
         let helloTimer: ReturnType<typeof setTimeout> | undefined;
+        const context: PtyHostRequestContext = {};
         if (authorized) {
             this.clients.add(connection);
         } else {
@@ -189,6 +206,7 @@ export class PtyHostServer {
             };
 
         connection.onRequest(HostMethods.hello, (params?: PtyHostHelloParams): PtyHostHello => {
+            const agentKey = params?.agentKey;
             if (this.options.token) {
                 if (!sameToken(params?.token, this.options.token())) {
                     // Close the connection after the answer. A wrong token gets no second try on the same connection.
@@ -202,6 +220,8 @@ export class PtyHostServer {
                     this.clients.add(connection);
                 }
             }
+            // A hello without a key (for example a ping) keeps the key of an earlier hello.
+            if (typeof agentKey === 'string' && agentKey) context.agentKey = agentKey;
             return {
                 ...this.options.helloExtra?.(),
                 protocol: PTY_HOST_PROTOCOL,
@@ -268,7 +288,10 @@ export class PtyHostServer {
             // vscode-jsonrpc adds a cancellation token as the last argument. The handler does not get it.
             connection.onRequest(
                 method,
-                guard((...args: unknown[]) => handler(...args.slice(0, -1)))
+                guard((...args: unknown[]) => {
+                    const run = () => handler(...args.slice(0, -1));
+                    return this.options.runMethod ? this.options.runMethod({ ...context }, run) : run();
+                })
             );
         }
 

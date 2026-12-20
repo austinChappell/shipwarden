@@ -295,6 +295,13 @@ describe('GitChangesService', () => {
         expect(input.diff).toContain('+two');
     });
 
+    it('returns the pull request template of the worktree, or null when it has no template', async () => {
+        expect(await git.pullRequestTemplate(repo)).toBeNull();
+        mkdirSync(join(repo, '.github'));
+        writeFileSync(join(repo, '.github', 'pull_request_template.md'), '## Summary\n');
+        expect(await git.pullRequestTemplate(repo)).toEqual({ path: '.github/pull_request_template.md', text: '## Summary' });
+    });
+
     it('counts the changes of the branch since the base, with commits, working changes, and new files', async () => {
         writeFileSync(join(repo, 'a.txt'), 'one\ntwo\n');
         writeFileSync(join(repo, 'old.txt'), 'same\nlines\nhere\n');

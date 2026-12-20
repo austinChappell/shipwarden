@@ -1742,6 +1742,30 @@ describe('remote repositories and worktrees', () => {
         expect(pages).toContainEqual(expect.objectContaining({ action: 'review.run', repo: { owner: 'o', name: 'app' }, number: 7 }));
     });
 
+    it('changes the pull request of a remote worktree and requests a review, as the PR tab does', async () => {
+        const reviewed = { ...pullRequest, author: { login: 'me' }, reviewRequests: [], reviews: [{ author: { login: 'ann' }, state: 'CHANGES_REQUESTED' }] };
+        const { run, approvals, changes } = setup({ remote: true, pullRequest: reviewed as unknown as PullRequest });
+        await run('pr.update', { title: 'Fix login' }, REMOTE_WORKTREE);
+        expect(approvals.at(-1)).toMatchObject({ tool: 'pr.update' });
+        expect(changes.at(-1)).toMatchObject({ kind: 'changed', change: { kind: 'details', title: 'Fix login' } });
+        expect((await run('pr.reviewer.request', {}, REMOTE_WORKTREE)).message).toBe('Requested a review of #7 from ann.');
+        expect(changes.at(-1)).toMatchObject({ kind: 'changed', change: { kind: 'reviewer', reviewer: { login: 'ann' }, add: true } });
+    });
+
+    it('returns the stack of the pull request of a remote worktree', async () => {
+        const { run, approvals } = setup({ remote: true });
+        const result = await run('pr.stack', {}, REMOTE_WORKTREE);
+        expect(result.current).toBe(7);
+        expect(approvals).toEqual([]);
+    });
+
+    it('refuses the pull request operations of a remote worktree while its host is offline', async () => {
+        const { run, approvals, prCalls } = setup({ remote: true, hostState: 'offline' });
+        await expect(run('pr.update', { title: 'Fix login' }, REMOTE_WORKTREE)).rejects.toThrow('The host "Build 1" is offline');
+        expect(approvals).toEqual([]);
+        expect(prCalls).toEqual([]);
+    });
+
     it('links the pull request of the branch of a remote worktree to a task', async () => {
         const { run, approvals } = setup({ remote: true, branchPullRequest: { url: 'https://github.com/o/app/pull/7' } });
         expect((await run('task.pr.link', { task: 't1', connection: 'ClickUp' }, REMOTE_WORKTREE)).message).toBe('Linked o/app#7 to ENG-1: Login.');

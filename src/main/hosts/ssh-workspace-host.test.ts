@@ -253,6 +253,7 @@ describe('the results of the git changes and checkpoint methods', () => {
             log: () => service.log(repo, 'all', 10),
             commitDraftInput: () => service.commitDraftInput(repo, true),
             pullRequestDraftInput: () => service.pullRequestDraftInput(repo),
+            pullRequestTemplate: () => service.pullRequestTemplate(repo),
             worktreeFiles: () => service.worktreeFiles(repo, [{ path: repo, branch: 'feature' } as never]),
             defaultBranch: () => service.defaultBranch(repo),
             repoCommand: () => service.repoCommand(repo, ['remote', 'get-url', 'origin']),

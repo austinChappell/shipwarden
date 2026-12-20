@@ -61,6 +61,7 @@ export const CHANGES_PATHS: PathArgs<HostChanges> = {
     pull: worktree => [worktree],
     commitDraftInput: worktree => [worktree],
     pullRequestDraftInput: worktree => [worktree],
+    pullRequestTemplate: worktree => [worktree],
     worktreeFiles: (repo, worktrees) => [repo, ...worktrees.map(worktree => worktree.path)],
     defaultBranch: worktree => [worktree],
     repoCommand: worktree => [worktree],

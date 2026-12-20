@@ -12,6 +12,8 @@ const STATUS_LETTERS: Record<CheckpointFileStatus, string> = { added: 'A', modif
 
 interface Props {
     worktreePath: string;
+    /** The host of a remote worktree while it is not connected. The list stays, and "Rewind" is off. */
+    offline?: { title: string };
 }
 
 /** The text of the result of a rewind, for example "Rewound 3 files. Removed 1 new file." */
@@ -25,7 +27,7 @@ function resultText(result: RewindResult): string {
         .join(' ');
 }
 
-function CheckpointRow({ checkpoint, onRewind }: { checkpoint: Checkpoint; onRewind(): void }) {
+function CheckpointRow({ checkpoint, onRewind, offline }: { checkpoint: Checkpoint; onRewind(): void; offline?: { title: string } }) {
     const [open, setOpen] = useState(false);
     const title = checkpointTitle(checkpoint);
     const files = checkpoint.files;
@@ -49,7 +51,14 @@ function CheckpointRow({ checkpoint, onRewind }: { checkpoint: Checkpoint; onRew
                 <Age date={new Date(checkpoint.at).toISOString()} plain />
                 <Button
                     size="sm"
-                    title={checkpoint.kind === 'prompt' ? 'Rewind the files to before this prompt' : 'Rewind the files to this checkpoint'}
+                    disabled={!!offline}
+                    title={
+                        offline
+                            ? `${offline.title}. Wait until the host connects.`
+                            : checkpoint.kind === 'prompt'
+                              ? 'Rewind the files to before this prompt'
+                              : 'Rewind the files to this checkpoint'
+                    }
                     onClick={onRewind}
                 >
                     Rewind
@@ -73,7 +82,7 @@ function CheckpointRow({ checkpoint, onRewind }: { checkpoint: Checkpoint; onRew
  * The Checkpoints tab of the right panel. ShipWarden saves the files of the worktree at the start of each agent turn.
  * The tab lists the turns of each agent session, with the prompt and the changed files. "Rewind" restores the files.
  */
-export function CheckpointsPanel({ worktreePath }: Props) {
+export function CheckpointsPanel({ worktreePath, offline }: Props) {
     const query = useCheckpoints(worktreePath);
     const [target, setTarget] = useState<Checkpoint>();
     const [notice, setNotice] = useState<string>();
@@ -91,7 +100,7 @@ export function CheckpointsPanel({ worktreePath }: Props) {
         <div className="processes-panel checkpoints-panel">
             <div className="processes-header">
                 <span className="processes-summary">{query.data?.length ? pluralize(query.data.length, 'checkpoint') : 'No checkpoints'}</span>
-                <RefreshButton size="sm" onRefresh={() => query.refetch()} />
+                <RefreshButton size="sm" disabled={!!offline} onRefresh={() => query.refetch()} />
             </div>
             {query.error && <div className="form-error">{errorText(query.error)}</div>}
             {notice && <p className="panel-note checkpoints-notice">{notice}</p>}
@@ -107,7 +116,7 @@ export function CheckpointsPanel({ worktreePath }: Props) {
                         <span>{group.agent ?? 'Agent'}</span>
                     </div>
                     {group.checkpoints.map(checkpoint => (
-                        <CheckpointRow key={checkpoint.ref} checkpoint={checkpoint} onRewind={() => setTarget(checkpoint)} />
+                        <CheckpointRow key={checkpoint.ref} checkpoint={checkpoint} offline={offline} onRewind={() => setTarget(checkpoint)} />
                     ))}
                 </section>
             ))}
