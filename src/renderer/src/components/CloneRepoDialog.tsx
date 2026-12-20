@@ -68,9 +68,14 @@ export function CloneRepoDialog({ projectName, onClose, onClone }: Props) {
     const ready = !!repo && (onHost ? hostConnected && !!parentOnHost : !!codeFolder.folder);
 
     const submit = async () => {
+        // Enter in a field submits the form, also when the Clone button is off.
         if (busy) return;
         if (!repo) {
             setError(typed ? 'Type a GitHub repository, for example "owner/name" or its address.' : 'Select a repository.');
+            return;
+        }
+        if (onHost && !host) {
+            setError('Select a host.');
             return;
         }
         if (onHost && !(parentOnHost === '~' || parentOnHost.startsWith('~/') || parentOnHost.startsWith('/'))) {

@@ -79,6 +79,31 @@ describe('cloneRepo', () => {
         expect(existsSync(path.join(parent, 'api'))).toBe(false);
     });
 
+    it('leaves no temporary folder after a clone', async () => {
+        await cloneRepo(parent, repo, options());
+        expect(await fs.readdir(parent)).toEqual(['api']);
+    });
+
+    /** A service that does not see the target at the first check, as when another clone makes it while git runs. */
+    class LateTargetService extends GitWorktreeService {
+        private checks = 0;
+        protected override async exists(target: string): Promise<boolean> {
+            return this.checks++ === 0 ? false : super.exists(target);
+        }
+    }
+
+    it('does not remove a folder that another clone makes while git runs', async () => {
+        const other = path.join(parent, 'api');
+        await fs.mkdir(other);
+        writeFileSync(path.join(other, 'keep.txt'), 'only copy');
+        await expect(
+            cloneRepo(parent, repo, { ...options(() => path.join(tmp, 'missing.git')), worktrees: new LateTargetService() })
+        ).rejects.toThrow('git clone failed');
+        await expect(cloneRepo(parent, repo, { ...options(), worktrees: new LateTargetService() })).rejects.toThrow('is not a clone of acme/api');
+        expect(await fs.readFile(path.join(other, 'keep.txt'), 'utf8')).toBe('only copy');
+        expect(await fs.readdir(parent)).toEqual(['api']);
+    });
+
     it('rejects a repository name that is not a folder name', async () => {
         await expect(cloneRepo(parent, { owner: 'acme', name: '..' }, options())).rejects.toThrow('not a valid repository name');
     });
@@ -131,6 +156,17 @@ describe('the clone on an SSH host', () => {
         expect(asked).toEqual(['sw-ssh://build-1/srv/web']);
         await expect(cloneRepoOnHost(hosts, { host: 'build-1', folder: '/srv' }, repo, { repoFor: async () => null })).rejects.toThrow(
             'The folder "/srv/web" exists and is not a clone of acme/web'
+        );
+    });
+
+    it('tells the fix when git on the host cannot log in', async () => {
+        const { hosts } = fakeHosts();
+        const host = hosts.all()[1] as unknown as { worktrees: { clone(): Promise<never> } };
+        host.worktrees.clone = async () => {
+            throw new Error('git clone failed: git@github.com: Permission denied (publickey).');
+        };
+        await expect(cloneRepoOnHost(hosts, { host: 'build-1', folder: '/srv' }, repo, { repoFor: async () => null })).rejects.toThrow(
+            'Turn on agent forwarding for "build-1"'
         );
     });
 

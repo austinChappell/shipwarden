@@ -5,6 +5,7 @@ import { HOST_CONNECTION_STATE_LABELS } from '@shared/hosts';
 import type { HostCloneTarget } from '@shared/projects';
 import { isSafeRepoName } from '@shared/review-checkout';
 import { workspacePath } from '@shared/workspace-path';
+import { withHostGitLogin } from './git/host-git-login';
 import type { HostWorktrees, WorkspaceHosts } from './hosts/workspace-host';
 import { sameRepo } from './ipc/args';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
@@ -71,7 +72,8 @@ export function hostCloneParent(hosts: WorkspaceHosts, target: HostCloneTarget):
 
 /**
  * Clones a repository on an SSH host to <folder>/<name>. `git clone` runs on the host, so it uses the network and the
- * git login of the host. Returns the folder of the clone as a `sw-ssh://` URI.
+ * git login of the host. Returns the folder of the clone as a `sw-ssh://` URI. When git cannot log in to the remote,
+ * the error also tells the fix.
  * Throws an error when the host is not connected, when the folder is not valid, or when the clone fails.
  */
 export async function cloneRepoOnHost(
@@ -81,7 +83,9 @@ export async function cloneRepoOnHost(
     options: Pick<CloneRepoOptions, 'repoFor' | 'cloneUrl'>
 ): Promise<string> {
     const { host, parent } = hostCloneParent(hosts, target);
-    return cloneRepo(parent, repo, { ...options, worktrees: host.worktrees, toApp: folder => workspacePath({ host: host.id, path: folder }) });
+    return withHostGitLogin(host.id, () =>
+        cloneRepo(parent, repo, { ...options, worktrees: host.worktrees, toApp: folder => workspacePath({ host: host.id, path: folder }) })
+    );
 }
 
 /** The parts of the app that `cloneForProject` uses. */

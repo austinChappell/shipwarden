@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'async_hooks';
 import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
@@ -25,31 +24,15 @@ import {
 } from '@shared/git';
 import { worktreeFileList, type WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
+import { gitEnv } from './git-env';
 import { localGit, repoCommandError } from './repo-git';
+
+export { gitAgentSocket, gitEnv } from './git-env';
 
 /** Files larger than this do not show in a diff. */
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 /** The branch diff reads at most this number of untracked files to count their lines. */
 const MAX_UNTRACKED_COUNTS = 1000;
-
-/**
- * Git must never wait for a password on a terminal that does not exist. Git must never open an editor that nobody sees.
- * "true" as the editor keeps the message, for example of a commit in "git rebase --continue".
- */
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
-
-/**
- * The SSH agent socket for the git commands of the current request. The runtime on an SSH host sets it for an app with
- * agent forwarding, so `git push` and `git fetch` over SSH can use the keys of the Mac. On the Mac it is not set, and git
- * gets the environment of the app.
- */
-export const gitAgentSocket = new AsyncLocalStorage<string | undefined>();
-
-/** The environment of a git command: `GIT_ENV`, with the agent socket of the current request when it has one. */
-export function gitEnv(): NodeJS.ProcessEnv {
-    const socket = gitAgentSocket.getStore();
-    return socket ? { ...GIT_ENV, SSH_AUTH_SOCK: socket } : GIT_ENV;
-}
 
 interface RunOptions {
     input?: string;
