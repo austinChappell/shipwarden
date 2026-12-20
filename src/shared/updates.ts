@@ -4,9 +4,25 @@ export const RELEASE_REPO = { owner: 'austinChappell', name: 'shipwarden' } as c
 /** The release asset that describes the update: the version and the checksum of the zip. */
 export const UPDATE_MANIFEST = 'shipwarden-update.json';
 
+/** The systems that have a runtime package for SSH hosts (`docs/ssh-hosts-design.md`, section 4). */
+export const RUNTIME_PLATFORMS = ['linux-x64', 'linux-arm64'] as const;
+
+export type RuntimePlatform = (typeof RUNTIME_PLATFORMS)[number];
+
+/** A runtime package for SSH hosts in a release: `shipwarden-runtime-<version>-<platform>.tar.gz`. */
+export interface RuntimeAsset {
+    name: string;
+    sha256: string;
+    size: number;
+    /** The build ID in the `manifest.json` of the package. */
+    buildId: string;
+}
+
 export interface UpdateManifest {
     version: string;
     zip: { name: string; sha256: string; size: number };
+    /** The runtime packages for SSH hosts. Releases before the SSH hosts have none. */
+    runtime?: Partial<Record<RuntimePlatform, RuntimeAsset>>;
 }
 
 /** A release that is newer than the running app. */
@@ -65,7 +81,27 @@ export function parseManifest(value: unknown): UpdateManifest | undefined {
     if (!raw || typeof raw.version !== 'string' || !parseVersion(raw.version)) return undefined;
     if (!zip || typeof zip.name !== 'string' || !/^[0-9a-f]{64}$/.test(String(zip.sha256)) || typeof zip.size !== 'number' || zip.size <= 0) return undefined;
     if (zip.name.includes('/') || !zip.name.endsWith('.zip')) return undefined;
-    return { version: raw.version, zip: { name: zip.name, sha256: String(zip.sha256), size: zip.size } };
+    const manifest: UpdateManifest = { version: raw.version, zip: { name: zip.name, sha256: String(zip.sha256), size: zip.size } };
+    const runtime = parseRuntimeAssets(raw.runtime, raw.version);
+    if (runtime) manifest.runtime = runtime;
+    return manifest;
+}
+
+/**
+ * Checks the runtime packages of a manifest. A package that is not valid is left out, so a bad entry does not stop the
+ * update of the app. Returns undefined when no package is valid.
+ */
+function parseRuntimeAssets(value: unknown, version: string): UpdateManifest['runtime'] {
+    if (!value || typeof value !== 'object') return undefined;
+    const runtime: NonNullable<UpdateManifest['runtime']> = {};
+    for (const platform of RUNTIME_PLATFORMS) {
+        const raw = (value as Record<string, Partial<RuntimeAsset> | undefined>)[platform];
+        if (!raw || raw.name !== `shipwarden-runtime-${version}-${platform}.tar.gz`) continue;
+        if (!/^[0-9a-f]{64}$/.test(String(raw.sha256)) || !/^[0-9a-f]{64}$/.test(String(raw.buildId))) continue;
+        if (typeof raw.size !== 'number' || raw.size <= 0) continue;
+        runtime[platform] = { name: raw.name, sha256: String(raw.sha256), size: raw.size, buildId: String(raw.buildId) };
+    }
+    return Object.keys(runtime).length > 0 ? runtime : undefined;
 }
 
 export interface ReleaseCommit {

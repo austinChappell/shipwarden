@@ -31,6 +31,35 @@ describe('parseManifest', () => {
     });
 });
 
+describe('parseManifest with runtime packages', () => {
+    const zip = { name: 'ShipWarden-0.2.0-arm64-mac.zip', sha256: 'a'.repeat(64), size: 1000 };
+    const asset = (platform: string) => ({ name: `shipwarden-runtime-0.2.0-${platform}.tar.gz`, sha256: 'b'.repeat(64), size: 5000, buildId: 'c'.repeat(64) });
+
+    it('keeps the valid runtime packages', () => {
+        const manifest = { version: '0.2.0', zip, runtime: { 'linux-x64': asset('linux-x64'), 'linux-arm64': asset('linux-arm64') } };
+        expect(parseManifest(manifest)).toEqual(manifest);
+    });
+
+    it('leaves out a bad runtime package, but keeps the update of the app', () => {
+        const manifest = {
+            version: '0.2.0',
+            zip,
+            runtime: { 'linux-x64': { ...asset('linux-x64'), name: '../x.tar.gz' }, 'linux-arm64': { ...asset('linux-arm64'), buildId: 'nope' } }
+        };
+        expect(parseManifest(manifest)).toEqual({ version: '0.2.0', zip });
+        expect(
+            parseManifest({ version: '0.2.0', zip, runtime: { 'linux-x64': { ...asset('linux-x64'), name: 'shipwarden-runtime-0.1.0-linux-x64.tar.gz' } } })
+        ).toEqual({
+            version: '0.2.0',
+            zip
+        });
+    });
+
+    it('accepts a manifest without runtime packages', () => {
+        expect(parseManifest({ version: '0.2.0', zip })?.runtime).toBeUndefined();
+    });
+});
+
 describe('releaseNotes', () => {
     it('lists the commits without release and merge commits', () => {
         const notes = releaseNotes(

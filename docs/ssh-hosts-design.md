@@ -203,6 +203,7 @@ node-pty 1.1 has prebuilds only for macOS and Windows (`node_modules/node-pty/pr
 - The job also runs a smoke test: it starts `node -e "require('node-pty').spawn('sh', ['-c', 'echo ok'])"`.
 
 The Release workflow attaches the two packages to the GitHub release, with their SHA-256 in `shipwarden-update.json`.
+`scripts/host-runtime/package.sh` and `.github/workflows/host-runtime.yml` do this work. `docs/RELEASING.md` tells how.
 
 ### How the app gets it
 
@@ -210,8 +211,8 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - When the user adds the first host of an architecture, the app downloads the package of its own version from the
   GitHub release. The download uses the CA certificates of Settings › Network (`TrustedCertificates`), because a work
   VPN can inspect TLS. The app checks the SHA-256 and keeps the package in `<app data>/host-runtime/`.
-- A development build (`npm run dev`) builds the bundle locally and uses a node-pty addon from a local cache. See
-  "Open questions".
+- A development build (`npm run dev`) builds the bundle locally and uses a node-pty addon from a local cache.
+  `npm run runtime:pty` builds the addon in Docker one time and keeps it in `~/.cache/shipwarden/host-runtime/pty/`.
 - The host downloads nothing. Many build servers cannot reach GitHub, but SSH from the Mac always works.
 
 ### Where it lives on the host
