@@ -96,9 +96,9 @@ describe('cloneRepo', () => {
         const other = path.join(parent, 'api');
         await fs.mkdir(other);
         writeFileSync(path.join(other, 'keep.txt'), 'only copy');
-        await expect(
-            cloneRepo(parent, repo, { ...options(() => path.join(tmp, 'missing.git')), worktrees: new LateTargetService() })
-        ).rejects.toThrow('git clone failed');
+        await expect(cloneRepo(parent, repo, { ...options(() => path.join(tmp, 'missing.git')), worktrees: new LateTargetService() })).rejects.toThrow(
+            'git clone failed'
+        );
         await expect(cloneRepo(parent, repo, { ...options(), worktrees: new LateTargetService() })).rejects.toThrow('is not a clone of acme/api');
         expect(await fs.readFile(path.join(other, 'keep.txt'), 'utf8')).toBe('only copy');
         expect(await fs.readdir(parent)).toEqual(['api']);
