@@ -8,6 +8,7 @@ import {
     activeStepIndex,
     ciWatchPrompt,
     freeBranchName,
+    hostWait,
     nextStepIndex,
     planReview,
     pullRequestBaseOf,
@@ -33,10 +34,12 @@ import { restackConflictPrompt } from '@shared/rebase-conflict';
 import type { ConnectionInfo, StartStatusResult, Task, TaskLink, TaskSource } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import type { CreatedWorktree, Worktree } from '@shared/worktrees';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { taskBranchName } from '../app/task-branch';
 import { saveTaskLink } from '../app/task-links';
 import { taskManagerKeys } from '../components/task-managers-cache';
 import { gitChanged } from '../git/git-store';
+import { loadHostList } from '../hosts/host-queries';
 import { cachedPullRequest } from '../github/pull-request-cache';
 import { changePullRequest } from '../github/pull-request-mutations';
 import { prependTask, taskQueryKeys } from '../components/tasks/task-view-logic';
@@ -53,6 +56,16 @@ const api = window.shipwarden;
 const TICK_MS = 30_000;
 /** The start of a turn is a little before the prompt. This covers the clocks of the agent and the app. */
 const TURN_MARGIN_MS = 2000;
+
+/**
+ * Returns why the runner cannot use a path on an SSH host now, or undefined. A local path gives undefined. When the host
+ * list does not load, the runner tries the step, and the step gives the error of the host.
+ */
+async function remoteHostWait(path: string, action: 'start' | 'check'): Promise<string | undefined> {
+    if (!isRemoteWorkspacePath(path)) return undefined;
+    const hosts = await loadHostList().catch(() => undefined);
+    return hosts ? hostWait(path, hosts, action) : undefined;
+}
 
 /** The functions of the app that the runner uses. They do not show dialogs or banners. They throw an error with a message. */
 export interface RunnerActions {
@@ -357,6 +370,12 @@ export class PlanRunner {
             if (step.detail !== wait) await this.patchStep(plan.id, step.id, { detail: wait });
             return;
         }
+        // A repository on an SSH host needs a connected host. The step stays pending, and the timer tries again.
+        const waitForHost = await remoteHostWait(repo, 'start');
+        if (waitForHost) {
+            if (step.detail !== waitForHost) await this.patchStep(plan.id, step.id, { detail: waitForHost });
+            return;
+        }
         // In a stack, the step before must push its branch first. The runner tries again at the next tick.
         const waitForStack = stackWait(plan, index);
         if (waitForStack) {
@@ -428,6 +447,13 @@ export class PlanRunner {
         const step = plan.steps[index];
         if (step.status === 'done' || step.status === 'skipped' || !step.repo || !step.worktreePath) return;
         const repo = step.repo;
+        // An offline host gives no worktree list. The step keeps its state, and the timer checks it again after the connect.
+        const waitForHost = await remoteHostWait(step.worktreePath, 'check');
+        if (waitForHost) {
+            if (step.detail !== waitForHost) await this.patchStep(planId, stepId, { detail: waitForHost });
+            return;
+        }
+        // On an SSH host, the list, the head commit, and the changes come from git on the host.
         const worktree = (await api.worktrees.list(repo).catch((): Worktree[] => [])).find(item => item.path === step.worktreePath);
         if (!worktree) {
             await this.fail(plan, step, 'The worktree does not exist anymore. Skip the step, or mark it as done.');
@@ -705,7 +731,7 @@ export class PlanRunner {
     /**
      * Checks the steps with a rebase that waits: a branch that has no rebase in progress and is the same as its
      * upstream was pushed, so the rebase is complete. A conflict that is resolved but not pushed waits for the push.
-     * It runs local git only.
+     * It reads only the status of the worktree, through git on the host of the worktree. It sends no network request.
      */
     private async checkRestacks(): Promise<void> {
         for (const plan of runnablePlans()) {

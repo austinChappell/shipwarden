@@ -2,11 +2,12 @@ import { isAgentMode, type AgentMode } from './agent-modes';
 import type { AgentProgram } from './agent-programs';
 import { shellQuote, type AgentState } from './agents';
 import { fence } from './ask-agent';
+import { HOST_CONNECTION_STATE_LABELS, type HostStatus } from './hosts';
 import { MAX_GROUP_PULL_REQUESTS } from './pr-groups';
 import { fillPullRequestTemplate, taskLinkText } from './pr-template';
 import type { Project } from './projects';
 import type { TaskLink } from './tasks';
-import { isRemoteWorkspacePath, isWorkspacePathKey } from './workspace-path';
+import { isRemoteWorkspacePath, isWorkspacePathKey, remoteHostOf } from './workspace-path';
 
 /**
  * Plans: an idea for a project, broken into steps. An agent reads all repositories of the project and proposes the
@@ -640,8 +641,9 @@ export interface PromptRepo {
 }
 
 /**
- * Keeps the repositories on this Mac. The chat agent reads the folders on this Mac, so phase 1 of remote worktrees
- * gives it no repository on an SSH host (`docs/ssh-hosts-design.md`, section 11).
+ * Keeps the repositories on this Mac. The chat agent runs on this Mac and reads the files of its folders. It cannot read
+ * the files of a repository on an SSH host until phase 3 (files) of remote worktrees, so the chat gets no repository
+ * and no worktree on a host (`docs/ssh-hosts-design.md`, section 11). The steps of a plan can still use such a repository.
  */
 export function localPromptRepos<T extends { path: string }>(repos: readonly T[]): T[] {
     return repos.filter(repo => !isRemoteWorkspacePath(repo.path));
@@ -1039,6 +1041,21 @@ export function pullRequestBaseOf(steps: readonly PlanStep[], index: number, sta
         if (step.repo === repo && step.pr && step.branch && !step.mergedAt) return step.branch;
     }
     return undefined;
+}
+
+/**
+ * Returns why the runner cannot use a repository or worktree on an SSH host now, or undefined. A local path and a path
+ * of a connected host give undefined. `hosts` is the host list of Settings › Hosts. `action` tells what occurs after the
+ * connect: "start" starts the step, and "check" checks the commits of the step.
+ */
+export function hostWait(path: string, hosts: readonly HostStatus[], action: 'start' | 'check'): string | undefined {
+    const id = remoteHostOf(path);
+    if (!id) return undefined;
+    const status = hosts.find(item => item.config.id === id);
+    if (!status) return `The host "${id}" is not in Settings › Hosts. Add the host again, or skip the step.`;
+    if (status.connection === 'connected') return undefined;
+    const next = action === 'start' ? 'The step starts' : 'ShipWarden checks the step';
+    return `Waiting for the host "${status.config.displayName}" to connect (${HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase()}). ${next} when the host is connected.`;
 }
 
 /**

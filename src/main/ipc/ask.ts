@@ -20,6 +20,7 @@ import type { TaskLink } from '@shared/tasks';
 import { reviewAgent } from '@shared/review-agent';
 import { agentForRepo, type AgentDefinition } from '@shared/settings';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { DEFAULT_ASK_TIMEOUT_MS } from '../agents/ask-agent';
 import type { HostChanges } from '../hosts/workspace-host';
 import type { Services } from '../services';
 import { repoRefOf } from './args';
@@ -29,12 +30,18 @@ type AskIpcDependencies = Pick<
     'askRunner' | 'answers' | 'codeAnswers' | 'projectWorktrees' | 'settings' | 'certificates' | 'shellReady' | 'networkReady' | 'hosts' | 'tasks'
 >;
 
+/** The runs on SSH hosts, by the ID of the run. A cancel aborts the run. */
+const hostRuns = new Map<string, AbortController>();
+
 /** Registers the IPC handlers of the "Ask agent" boxes and their saved answers. */
 export function registerAskIpc(deps: AskIpcDependencies): void {
     const { askRunner, answers, codeAnswers } = deps;
     ipcMain.handle(IpcChannels.askRun, (_event, request: AskAgentRequest) => askAgent(deps, request));
     ipcMain.handle(IpcChannels.askDraft, (_event, request: DraftRequest) => draft(deps, request));
-    ipcMain.handle(IpcChannels.askCancel, (_event, id: string) => askRunner.cancel(String(id)));
+    ipcMain.handle(IpcChannels.askCancel, (_event, id: string) => {
+        askRunner.cancel(String(id));
+        hostRuns.get(String(id))?.abort();
+    });
     ipcMain.handle(IpcChannels.askAnswers, (_event, repo: RepoRef, number: number) => answers.list(repoRefOf(repo), Number(number)));
     ipcMain.handle(IpcChannels.askSaveAnswer, (_event, answer: unknown) => answers.save(answer));
     ipcMain.handle(IpcChannels.askCodeAnswers, (_event, worktree: string, path: string) => codeAnswers.list(String(worktree), String(path)));
@@ -137,7 +144,10 @@ export function localFolder(cwd: string): string | undefined {
     return isRemoteWorkspacePath(cwd) ? undefined : cwd;
 }
 
-/** Runs an agent in print mode with the prompt on stdin, and returns its output. Without a folder, the agent runs in an empty temporary folder. */
+/**
+ * Runs an agent in print mode with the prompt on stdin, and returns its output. Without a folder, the agent runs in an
+ * empty temporary folder. In a worktree on an SSH host, the agent runs on that host.
+ */
 async function runPrint(
     deps: AskIpcDependencies,
     id: string,
@@ -151,6 +161,7 @@ async function runPrint(
             `ShipWarden can ask only Claude Code, Codex, Gemini CLI or opencode. The agent "${agent.name}" runs "${agent.command}". Select a different agent in Settings › Agents.`
         );
     }
+    if (cwd && isRemoteWorkspacePath(cwd)) return runOnHost(deps, id, command, prompt, cwd);
     if (!cwd) {
         cwd = join(app.getPath('temp'), 'shipwarden-ask');
         await mkdir(cwd, { recursive: true });
@@ -158,4 +169,18 @@ async function runPrint(
     await deps.networkReady;
     const bundle = deps.certificates.status().bundlePath;
     return deps.askRunner.run(id, { command, prompt, cwd, env: bundle ? { NODE_EXTRA_CA_CERTS: bundle } : {} });
+}
+
+/** Runs an agent in print mode in a worktree on an SSH host. A cancel with the ID of the run stops it. */
+async function runOnHost(deps: AskIpcDependencies, id: string, command: string, prompt: string, worktree: string): Promise<string> {
+    const { host, path } = deps.hosts.resolve(worktree);
+    if (!host.ask) throw new Error(`The host of "${worktree}" cannot run agents in print mode.`);
+    hostRuns.get(id)?.abort();
+    const controller = new AbortController();
+    hostRuns.set(id, controller);
+    try {
+        return await host.ask.run(path, { command, prompt, timeoutMs: DEFAULT_ASK_TIMEOUT_MS, signal: controller.signal });
+    } finally {
+        if (hostRuns.get(id) === controller) hostRuns.delete(id);
+    }
 }

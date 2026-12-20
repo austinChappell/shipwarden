@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { HostConnectionState, HostStatus } from './hosts';
 import {
     activeStepIndex,
     ciWatchPrompt,
@@ -32,6 +33,8 @@ import {
     stepBranch,
     stepBranchTask,
     freeBranchName,
+    hostWait,
+    localPromptRepos,
     stepPrompt,
     stepStatusLabel,
     worktreeBaseOf,
@@ -712,5 +715,42 @@ describe('planFromPullRequests', () => {
 
     it('gives a plan without a title the default title', () => {
         expect(planFromPullRequests('project-1', ' ', [], 5000).title).toBe('New plan');
+    });
+});
+
+describe('steps on an SSH host', () => {
+    const REMOTE_API = 'sw-ssh://build-1/home/me/src/api';
+    const hosts = (connection: HostConnectionState): HostStatus[] =>
+        [{ config: { id: 'build-1', alias: 'build-1', displayName: 'Build 1' }, connection, check: { state: 'unchecked' } }] as unknown as HostStatus[];
+
+    it('stacks a step on the step before it in the same remote repository, and not on a clone of this Mac', () => {
+        const pr = (number: number, base: string) => ({ number, url: `https://github.com/o/api/pull/${number}`, base });
+        const steps = [
+            step({ id: 'r1', repo: REMOTE_API, status: 'done', branch: 'p/1', pr: pr(1, 'main'), worktreePath: `${REMOTE_API}-wt/1` }),
+            step({ id: 'l1', repo: API, status: 'done', branch: 'l/1', pr: pr(2, 'main'), worktreePath: '/wt/l1' }),
+            step({ id: 'r2', repo: REMOTE_API, status: 'pending' })
+        ];
+        expect(stackedOnIndex(steps, 2)).toBe(0);
+        expect(worktreeBaseOf(steps, 2)).toBe('p/1');
+        expect(pullRequestBaseOf(steps, 2)).toBe('p/1');
+        expect(stackWait(plan(steps), 2)).toBeUndefined();
+        const running = steps.map(item => (item.id === 'r1' ? { ...item, status: 'running' as const, pr: undefined } : item));
+        expect(stackWait(plan(running), 2)).toBe('Waiting for step 1 to push its branch.');
+    });
+
+    it('waits for a host that is not connected, and not for a local path or a connected host', () => {
+        expect(hostWait(API, [], 'start')).toBeUndefined();
+        expect(hostWait(REMOTE_API, hosts('connected'), 'start')).toBeUndefined();
+        expect(hostWait(REMOTE_API, hosts('offline'), 'start')).toBe(
+            'Waiting for the host "Build 1" to connect (offline). The step starts when the host is connected.'
+        );
+        expect(hostWait(REMOTE_API, hosts('reconnecting'), 'check')).toBe(
+            'Waiting for the host "Build 1" to connect (reconnecting). ShipWarden checks the step when the host is connected.'
+        );
+        expect(hostWait(REMOTE_API, [], 'start')).toBe('The host "build-1" is not in Settings › Hosts. Add the host again, or skip the step.');
+    });
+
+    it('gives the plan chat only the repositories of this Mac', () => {
+        expect(localPromptRepos([{ path: API }, { path: REMOTE_API }, { path: WEB }])).toEqual([{ path: API }, { path: WEB }]);
     });
 });

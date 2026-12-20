@@ -17,6 +17,11 @@ export function listenForHostChanges(): () => void {
     return api.onChanged(list => queryClient.setQueryData(hostListKey, list));
 }
 
+/** Returns the SSH hosts with their connection states from the cache. The list loads only when the cache has no list. */
+export function loadHostList(): Promise<HostStatus[]> {
+    return queryClient.ensureQueryData({ queryKey: hostListKey, queryFn: () => api.list(), staleTime: Infinity });
+}
+
 /** The SSH hosts with their connection states. The list loads one time. Then the main process sends each change. */
 export function useHostStatuses(): HostStatus[] {
     const query = useQuery({ queryKey: hostListKey, queryFn: () => api.list(), staleTime: Infinity });

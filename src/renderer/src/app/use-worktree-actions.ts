@@ -411,21 +411,36 @@ export function useWorktreeActions(options: Options) {
      * Then the other projects come in their order. Returns undefined when no project has the repository.
      */
     const findRepoPath = async (repo: RepoRef): Promise<{ projectId: string; repoPath: string } | undefined> => {
+        for (const candidate of repoCandidates()) {
+            if (await isCloneOf(candidate.repoPath, repo)) return candidate;
+        }
+        return undefined;
+    };
+
+    /**
+     * Finds all repository folders with the GitHub repository as their "origin" remote, on this Mac and on the SSH
+     * hosts, in the order of `findRepoPath`. A folder is in the result one time, with the first project that has it.
+     */
+    const findRepoPaths = async (repo: RepoRef): Promise<{ projectId: string; repoPath: string }[]> => {
+        const candidates = repoCandidates().filter((candidate, index, list) => list.findIndex(item => item.repoPath === candidate.repoPath) === index);
+        const matches = await Promise.all(candidates.map(candidate => isCloneOf(candidate.repoPath, repo)));
+        return candidates.filter((_candidate, index) => matches[index]);
+    };
+
+    /** The repositories of the projects with their project. The active project comes first. */
+    const repoCandidates = (): { projectId: string; repoPath: string }[] => {
         const active = options.activeProjectId;
         const projects = options.projects?.projects ?? [];
-        const candidates = [
+        return [
             ...(active ? options.repos.map(repoPath => ({ projectId: active, repoPath })) : []),
             ...projects.filter(project => project.id !== active).flatMap(project => project.repos.map(repoPath => ({ projectId: project.id, repoPath })))
         ];
-        for (const candidate of candidates) {
-            const remote = await queryClient
-                .fetchQuery({ queryKey: [...keyRoots.repoOf, candidate.repoPath], queryFn: () => api.github.repoOf(candidate.repoPath) })
-                .catch(() => null);
-            if (sameRepoRef(remote, repo)) {
-                return candidate;
-            }
-        }
-        return undefined;
+    };
+
+    /** True when the "origin" remote of the folder is the repository. The result stays in the cache. */
+    const isCloneOf = async (repoPath: string, repo: RepoRef): Promise<boolean> => {
+        const remote = await queryClient.fetchQuery({ queryKey: [...keyRoots.repoOf, repoPath], queryFn: () => api.github.repoOf(repoPath) }).catch(() => null);
+        return sameRepoRef(remote, repo);
     };
 
     /**
@@ -738,6 +753,7 @@ export function useWorktreeActions(options: Options) {
         createWorktree,
         openPullRequestWorktree,
         findRepoPath,
+        findRepoPaths,
         removeWorktree,
         removeWorktreeQuietly,
         saveScripts,

@@ -50,7 +50,8 @@ import { shellQuote } from './ssh-args';
 import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
 import type { HostAgentFiles } from '../agents/agent-files';
-import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import { askAnswer, askScript, askTimeoutMessage, MAX_ASK_OUTPUT } from '../agents/ask-agent';
+import type { HostAsk, HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /** The time between two `hello` pings on a connected link. */
 export const PING_INTERVAL_MS = 30_000;
@@ -236,6 +237,48 @@ export function unavailableGroup<T>(methods: readonly string[]): T {
     return group as T;
 }
 
+/** The exit code of `timeout` when the time of the command ends. */
+const TIMEOUT_EXIT_CODE = 124;
+/** The extra time of `ssh` after the time of the agent. So `timeout` on the host stops the agent first. */
+const ASK_SSH_MARGIN_MS = 30_000;
+
+/**
+ * Returns the script that runs an agent in print mode in a folder of the host. The agent runs in an interactive login
+ * shell, as on the Mac, so the PATH of the user on the host applies. `timeout` stops the agent on the host when the
+ * time ends. A host without `timeout` runs the agent without it, and the app stops `ssh` after the time.
+ */
+export function hostAskScript(folder: string, command: string, timeoutMs: number): string {
+    const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+    const shell = `"\${SHELL:-/bin/sh}" -l -i -c ${shellQuote(askScript(command))}`;
+    return [
+        `cd -- ${shellQuote(folder)} || exit 1`,
+        `if command -v timeout >/dev/null 2>&1; then exec timeout -k 10 ${seconds} ${shell}; fi`,
+        `exec ${shell}`
+    ].join('\n');
+}
+
+/**
+ * Returns the questions to agents on a host. Each question runs on a second `ssh` process on the same ControlMaster,
+ * with the prompt on stdin. So a long answer does not stop the terminal output of the channel.
+ */
+export function hostAsk(transport: Pick<HostTransport, 'run'>, checkConnected: () => void): HostAsk {
+    return {
+        run: async (folder, { command, prompt, timeoutMs, signal }) => {
+            checkConnected();
+            const result = await transport.run(`sh -c ${shellQuote(hostAskScript(folder, command, timeoutMs))}`, {
+                input: prompt,
+                timeoutMs: timeoutMs + ASK_SSH_MARGIN_MS,
+                maxOutputBytes: MAX_ASK_OUTPUT,
+                ...(signal ? { signal } : {})
+            });
+            if (result.cancelled) throw new Error('The question was cancelled.');
+            if (result.code === TIMEOUT_EXIT_CODE || result.error?.kind === 'timeout') throw new Error(askTimeoutMessage(timeoutMs));
+            if (result.error) throw new Error(result.error.message);
+            return askAnswer(result.code, result.stdout, result.stderr);
+        }
+    };
+}
+
 /** Reads a bulk file of the host. It gets the ID and the size in bytes, and returns the JSON text. */
 export type ReadBulk = (id: string, bytes: number) => Promise<string>;
 
@@ -358,6 +401,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly checkpoints: HostCheckpoints;
     /** The files in the data folders of the agents on the host, for the transcript readers. */
     readonly agentFiles: HostAgentFiles;
+    /** The questions of `ask_agent` to agents in the worktrees of the host. */
+    readonly ask: HostAsk;
     /** The `hello` answer of the daemon on the last connection. */
     hello: RuntimeHello | undefined;
     /** Why the last try failed, or why the link dropped. */
@@ -555,6 +600,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
             },
             watch: (file, onChange) => this.watchAgentFile(file, onChange)
         };
+        this.ask = hostAsk(options.transport, () => {
+            if (this.currentState !== 'connected') throw this.notConnected();
+        });
     }
 
     get state(): HostConnectionState {

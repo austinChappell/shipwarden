@@ -14,7 +14,8 @@ export interface GroupAgentActions {
     promptAgent(worktree: Pick<Worktree, 'path'>, prompt: string, target?: { repoPath?: string }): Promise<TerminalSession>;
     prepareWorktree(repoPath: string, worktree: CreatedWorktree): Promise<void>;
     refreshWorktrees(repo: string): Promise<Worktree[]>;
-    findRepoPath(repo: RepoRef): Promise<{ projectId: string; repoPath: string } | undefined>;
+    /** All clones of the repository in the projects, on this Mac and on the SSH hosts. The first clone is the preferred one. */
+    findRepoPaths(repo: RepoRef): Promise<{ projectId: string; repoPath: string }[]>;
 }
 
 let actions: GroupAgentActions | undefined;
@@ -31,8 +32,9 @@ export interface BatchSendResult {
 }
 
 /**
- * Finds the worktree of the head branch of a pull request. Without one, ShipWarden makes a worktree that tracks the
- * branch on "origin". Throws an error with a message.
+ * Finds the worktree of the head branch of a pull request in each clone of the repository. So the branch of a plan step
+ * on an SSH host goes to its worktree on the host, also when this Mac has a clone too. Without a worktree, ShipWarden
+ * makes a worktree that tracks the branch on "origin" in the first clone. Throws an error with a message.
  */
 async function worktreeOf(
     repo: RepoRef,
@@ -40,11 +42,14 @@ async function worktreeOf(
     crossRepository: boolean | undefined
 ): Promise<{ worktree: Pick<Worktree, 'path'>; repoPath: string }> {
     if (!actions) throw new Error('ShipWarden did not load yet. Try again in a few seconds.');
-    const found = await actions.findRepoPath(repo);
-    if (!found) throw new Error(`No project has a clone of ${repoLabel(repo)}. Add a clone to a project.`);
-    const { repoPath } = found;
-    const existing = (await api.worktrees.list(repoPath)).find(item => item.branch === branch);
-    if (existing) return { worktree: existing, repoPath };
+    const clones = await actions.findRepoPaths(repo);
+    if (clones.length === 0) throw new Error(`No project has a clone of ${repoLabel(repo)}. Add a clone to a project.`);
+    for (const clone of clones) {
+        // A clone on a host that is not connected has no list. The other clones can have the branch.
+        const existing = (await api.worktrees.list(clone.repoPath).catch((): Worktree[] => [])).find(item => item.branch === branch);
+        if (existing) return { worktree: existing, repoPath: clone.repoPath };
+    }
+    const { repoPath } = clones[0];
     if (crossRepository) throw new Error(`The branch ${branch} is in a fork. ShipWarden can make a worktree only from a branch of origin.`);
     const created = await api.worktrees.create({ repoPath, branch, trackRef: `origin/${branch}` });
     await actions.prepareWorktree(repoPath, created);

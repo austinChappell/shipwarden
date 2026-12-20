@@ -712,6 +712,38 @@ after the agent got the error, also when the user approves later.
 These tools run in the app, so they work for remote worktrees after the call sites move to `WorkspaceHost`. They
 read terminal output through `terminals.replay` and write through `terminals.write`, which work for both kinds.
 
+`ask_agent` starts the agent of the other worktree in print mode. For a worktree on a host, the agent must run on that
+host, in the worktree, because the files are there. `WorkspaceHost.ask` (`hostAsk` in
+`src/main/hosts/ssh-workspace-host.ts`) runs it on a second `ssh` process on the same ControlMaster, as the bulk reads
+do:
+
+- The script changes to the worktree and runs the print command in an interactive login shell of the host, so the
+  `PATH` of the user applies. The prompt goes on stdin. The answer is the output after a marker, as on the Mac
+  (`askAnswer` in `src/main/agents/ask-agent.ts`).
+- `timeout` on the host stops the agent at the time limit of the call. `ssh` stops 30 seconds later. When the agent
+  goes away, the signal of the call stops `ssh`.
+- So a question works in the four directions: Mac to Mac, Mac to host, host to Mac, and host to host. The "Ask agent"
+  box and the short description of a branch name (`ask.run` with a worktree) use the same path.
+
+### Plans and PR groups
+
+- A plan step can use a repository on a host. The plan runner uses the same calls as for a local step: the worktree,
+  the start commit, the commits, the changes, the push, and the rebase go to the host through `uriWorktrees` and
+  `host.changes`. The pull request opens from the Mac with the remote URL and the branch that `hostGit` reads on the
+  host. A step stacks on the step before it in the same repository key, so a stack stays on one host.
+- The runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). A pending step
+  stays pending, and a running step keeps its state. The timer tries again each 30 seconds. So an offline host does
+  not make a step fail.
+- A PR group sends its prompts to the worktree of the head branch of each pull request. It looks for the branch in
+  each clone of the repository, on the Mac and on the hosts, so the branch of a step on a host goes to its worktree on
+  the host.
+- The plan chat still gets only the repositories of the Mac (`localPromptRepos`). The chat agent runs on the Mac and
+  reads the files of its folders. It cannot read the files on a host before phase 3. `chat_send` for a project with
+  only remote repositories refuses before the approval, as in phase 1.
+- `plan.step.add` and `plan.step.update` accept the `sw-ssh://` key of a repository. A folder name that two
+  repositories of the project have (for example a clone on the Mac and a clone on a host) gives an error with the full
+  paths. The plan text names the host of a step, for example "api (host build-1)".
+
 ## 8. The abstraction in the app
 
 ### Remote paths

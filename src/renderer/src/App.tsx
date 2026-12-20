@@ -671,7 +671,7 @@ export function App() {
         promptAgent: agents.promptAgent,
         prepareWorktree: agents.prepareWorktree,
         refreshWorktrees: project.refreshWorktrees,
-        findRepoPath: worktreeActions.findRepoPath
+        findRepoPaths: worktreeActions.findRepoPaths
     });
     const plansCount = plans.reduce((count, plan) => count + plan.steps.filter(step => step.status === 'attention' || step.status === 'failed').length, 0);
 
