@@ -692,6 +692,8 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 | 5 | **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
 | 6 | **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
 
+[ssh-hosts-roadmap.md](ssh-hosts-roadmap.md) gives the status and the order of the phases at a high level.
+
 Phase 1 is the smallest useful slice. Until the later phases, a remote worktree shows "Not available for remote
 worktrees yet" in the Changes and Files tabs and in the chat view of an agent tab.
 
