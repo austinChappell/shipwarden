@@ -20,6 +20,7 @@ import {
     createTar,
     packRuntimePackage,
     readRuntimePackage,
+    readRuntimePackageAsync,
     readTar,
     RUNTIME_PTY_FILE,
     runtimePackageName,
@@ -78,7 +79,7 @@ describe('the runtime package reader', () => {
         expect(pkg.files.has('manifest.json')).toBe(false);
     });
 
-    it('refuses a package with a changed file or a wrong build ID', () => {
+    it('refuses a package with a changed file or a wrong build ID', async () => {
         const { manifest } = makePackage();
         const name = runtimePackageName('1.2.3', 'x64');
         const entries = (files: Map<string, RuntimePackageFile>, manifestValue: unknown) =>
@@ -94,6 +95,9 @@ describe('the runtime package reader', () => {
         expect(() => readRuntimePackage(entries(changed, manifest))).toThrow('The SHA-256 of runtime.js');
         expect(() => readRuntimePackage(entries(packageFiles(), { ...manifest, buildId: 'c'.repeat(64) }))).toThrow('build ID');
         expect(() => readRuntimePackage(Buffer.from('not an archive'))).toThrow('not a runtime package');
+        // The async reader does the same checks.
+        await expect(readRuntimePackageAsync(entries(changed, manifest))).rejects.toThrow('The SHA-256 of runtime.js');
+        await expect(readRuntimePackageAsync(Buffer.from('not an archive'))).rejects.toThrow('not a runtime package');
     });
 });
 
@@ -156,6 +160,45 @@ describe('HostRuntimeStore', () => {
         // A second read of the file would fail now, so the next call must use the kept package.
         writeFileSync(first.path, 'not a package');
         expect(await runtimes.get('x64')).toBe(first);
+    });
+
+    it('keeps only the manifest, and reads the full package only for read()', async () => {
+        const { archive, manifest } = makePackage();
+        const runtimes = store(fakeGitHub(archive, manifest.buildId).fetch);
+        const stored = await runtimes.get('x64');
+        expect('files' in stored.package).toBe(false);
+        expect(stored.package.manifest.buildId).toBe(manifest.buildId);
+        const full = await stored.package.read();
+        expect(full.files.get('runtime.js')?.data.toString()).toContain('runtime');
+    });
+
+    it('reads only the checked manifest at the next start of the app', async () => {
+        const { archive, manifest } = makePackage();
+        const first = await store(fakeGitHub(archive, manifest.buildId).fetch).get('x64');
+        // Damage the package, but keep its time. A full read would fail and download again.
+        const { mtime } = statSync(first.path);
+        writeFileSync(first.path, 'not a package');
+        utimesSync(first.path, mtime, mtime);
+        const noDownload = (async () => {
+            throw new Error('The store must not download.');
+        }) as typeof fetch;
+        const next = store(noDownload);
+        expect((await next.get('x64')).package.manifest.buildId).toBe(manifest.buildId);
+
+        // read() finds the damage. Then the next get() checks the full file, removes it, and downloads again.
+        await expect((await next.get('x64')).package.read()).rejects.toThrow('not a runtime package');
+        await expect(next.get('x64')).rejects.toThrow('ShipWarden cannot download the runtime');
+        expect(existsSync(first.path)).toBe(false);
+    });
+
+    it('checks the full package when the package is newer than its manifest', async () => {
+        const { archive, manifest } = makePackage();
+        const first = await store(fakeGitHub(archive, manifest.buildId).fetch).get('x64');
+        writeFileSync(first.path, 'not a package');
+        utimesSync(first.path, new Date(), new Date(Date.now() + 60_000));
+        const github = fakeGitHub(archive, manifest.buildId);
+        expect((await store(github.fetch).get('x64')).package.manifest.buildId).toBe(manifest.buildId);
+        expect(github.urls.length).toBeGreaterThan(0);
     });
 
     it('tries the download again after a failure', async () => {
@@ -329,6 +372,22 @@ describe('installRuntime', { timeout: 20_000 }, () => {
         const token = join(hostRoot(), 'token');
         expect(statSync(token).mode & 0o777).toBe(0o600);
         expect(readFileSync(token, 'utf8')).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('reads the full package of a source only when it sends the build', async () => {
+        const pkg = readRuntimePackage(makePackage().archive);
+        let reads = 0;
+        const source = {
+            manifest: pkg.manifest,
+            read: async () => {
+                reads += 1;
+                return pkg;
+            }
+        };
+        expect(await installRuntime(target, source, ssh)).toMatchObject({ uploaded: true });
+        expect(reads).toBe(1);
+        expect(await installRuntime(target, source, ssh)).toMatchObject({ uploaded: false });
+        expect(reads).toBe(1);
     });
 
     it('sends nothing when the build is on the host, and sends it again when a file is wrong', async () => {

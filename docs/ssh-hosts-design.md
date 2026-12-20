@@ -211,6 +211,10 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - When the user adds the first host of an architecture, the app downloads the package of its own version from the
   GitHub release. The download uses the CA certificates of Settings › Network (`TrustedCertificates`), because a work
   VPN can inspect TLS. The app checks the SHA-256 and keeps the package in `<app data>/host-runtime/`.
+- The app checks the full package one time, and keeps its manifest next to it (`<package>.manifest.json`). A connect
+  compares only the manifest with the host. The app reads the full package (with the Node binary, about 100 MB) only
+  when it sends a build. The unzip and the zip run in the thread pool of Node, so the window and the terminals do not
+  stop.
 - A development build (`npm run dev`, `app.isPackaged` is false) does not download. It uses the package in
   `dist/host-runtime/` of the checkout, so the host gets the runtime code of the checkout. A release does not change
   the version in `package.json`, so a download would get an older runtime. Run `npm run runtime:package -- <x64|arm64>`

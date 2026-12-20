@@ -3,7 +3,8 @@ import { promises as fs } from 'fs';
 import { join } from 'path';
 import { networkErrorDetail } from '@shared/network';
 import { parseManifest, RELEASE_REPO, UPDATE_MANIFEST, type RuntimePlatform } from '@shared/updates';
-import { readRuntimePackage, runtimePackageName, type RuntimeArch, type RuntimePackage } from '../host-runtime/package';
+import { parseRuntimeManifest, readRuntimePackageAsync, runtimePackageName, type RuntimeArch, type RuntimeManifest } from '../host-runtime/package';
+import type { RuntimeSource } from './runtime-install';
 
 const API = 'https://api.github.com';
 
@@ -61,13 +62,18 @@ export interface StoredRuntimePackage {
     /** The path of the `.tar.gz` file in the store, or in `localFolder` for a development build. */
     path: string;
     arch: RuntimeArch;
-    package: RuntimePackage;
+    /** The manifest of the package. `read()` reads the full package only when the app must send it to a host. */
+    package: RuntimeSource;
 }
 
 /**
  * Keeps the runtime packages for SSH hosts in `<app data>/host-runtime/` (`docs/ssh-hosts-design.md`, section 4).
  * The app downloads the package of its own version from the GitHub release, one time for each CPU type. When the
  * download fails, the user can put the package file into the folder. The next check of the host uses it.
+ *
+ * The full package has the Node binary (about 100 MB). So the store does the full check one time, and then it writes
+ * the manifest into `<package>.manifest.json`. The next starts of the app read only that file. The store keeps only
+ * the manifest in memory.
  */
 export class HostRuntimeStore {
     /**
@@ -91,10 +97,9 @@ export class HostRuntimeStore {
     }
 
     /**
-     * Returns the package of a CPU type. The first call reads the file in the store, or it downloads the package. The
-     * next calls return the same package, and do not read or check the file again. The check is synchronous work on
-     * the main process, and a host can connect again many times. With `localFolder`, a new package in that folder
-     * replaces the kept package.
+     * Returns the package of a CPU type. The first call reads the manifest in the store, or it downloads the package.
+     * The next calls return the same package, and do not read the files again, because a host can connect again many
+     * times. With `localFolder`, a new package in that folder replaces the kept package.
      * @throws A `RuntimeDownloadError` when the download fails, or an `Error` when the package is not correct.
      */
     async get(arch: RuntimeArch): Promise<StoredRuntimePackage> {
@@ -121,20 +126,27 @@ export class HostRuntimeStore {
         return loading;
     }
 
-    /** Returns the package of a CPU type when it is in the store and correct. It does not download. */
+    /**
+     * Returns the package of a CPU type when it is in the store and correct. It does not download. When the store has
+     * the checked manifest of the file, it reads only the manifest. Else it checks the full package one time.
+     */
     async stored(arch: RuntimeArch): Promise<StoredRuntimePackage | undefined> {
         const path = this.packagePath(arch);
-        let data: Buffer;
+        const packageTime = await fs.stat(path).then(
+            stat => stat.mtimeMs,
+            () => undefined
+        );
+        if (packageTime === undefined) return undefined;
+        const known = await this.checkedManifest(arch, packageTime);
+        if (known) return this.entry(path, arch, known);
         try {
-            data = await fs.readFile(path);
-        } catch {
-            return undefined;
-        }
-        try {
-            return { path, arch, package: this.check(readRuntimePackage(data), arch) };
+            const pkg = await readRuntimePackageAsync(await fs.readFile(path));
+            this.check(pkg.manifest, arch);
+            await this.write(this.manifestPath(arch), Buffer.from(pkg.manifestText));
+            return this.entry(path, arch, pkg.manifest);
         } catch {
             // A damaged file. The next download replaces it.
-            await fs.rm(path, { force: true });
+            await this.remove(arch);
             return undefined;
         }
     }
@@ -146,17 +158,15 @@ export class HostRuntimeStore {
      */
     async importFile(file: string, arch?: RuntimeArch): Promise<StoredRuntimePackage> {
         const data = await fs.readFile(file);
-        const pkg = readRuntimePackage(data);
+        const pkg = await readRuntimePackageAsync(data);
         const packageArch = pkg.manifest.platform.replace(/^linux-/, '') as RuntimeArch;
         if (arch && packageArch !== arch) {
             throw new Error(
                 `The package is for linux-${packageArch}, but the host needs linux-${arch}. Use ${runtimePackageName(this.options.version, arch)}.tar.gz.`
             );
         }
-        this.check(pkg, packageArch);
-        const path = this.packagePath(packageArch);
-        await this.write(path, data);
-        const stored: StoredRuntimePackage = { path, arch: packageArch, package: pkg };
+        this.check(pkg.manifest, packageArch);
+        const stored = await this.keep(packageArch, data, pkg.manifestText, pkg.manifest);
         this.packages.set(packageArch, Promise.resolve(stored));
         return stored;
     }
@@ -164,6 +174,61 @@ export class HostRuntimeStore {
     /** Returns the path of the package of a CPU type in `localFolder`. */
     private localPath(arch: RuntimeArch): string {
         return join(this.options.localFolder ?? '', `${runtimePackageName(this.options.version, arch)}.tar.gz`);
+    }
+
+    /** Returns the path of the checked manifest of a package in the store. */
+    private manifestPath(arch: RuntimeArch): string {
+        return `${this.packagePath(arch)}.manifest.json`;
+    }
+
+    /**
+     * Returns the checked manifest of the package in the store. It returns undefined when the file is missing, is not
+     * valid, is older than the package, or is not of this app version and CPU type.
+     */
+    private async checkedManifest(arch: RuntimeArch, packageTime: number): Promise<RuntimeManifest | undefined> {
+        const path = this.manifestPath(arch);
+        try {
+            if ((await fs.stat(path)).mtimeMs < packageTime) return undefined;
+            const manifest = parseRuntimeManifest(JSON.parse(await fs.readFile(path, 'utf8')));
+            return manifest ? this.check(manifest, arch) : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /** Writes a checked package and its manifest into the store. */
+    private async keep(arch: RuntimeArch, data: Buffer, manifestText: string, manifest: RuntimeManifest): Promise<StoredRuntimePackage> {
+        const path = this.packagePath(arch);
+        await this.write(path, data);
+        // The manifest comes after the package, so it is not older than the package.
+        await this.write(this.manifestPath(arch), Buffer.from(manifestText));
+        return this.entry(path, arch, manifest);
+    }
+
+    /** Removes the package of a CPU type and its manifest from the store. */
+    private async remove(arch: RuntimeArch): Promise<void> {
+        await fs.rm(this.packagePath(arch), { force: true });
+        await fs.rm(this.manifestPath(arch), { force: true });
+    }
+
+    /** Makes the entry of a checked package. `read()` reads and checks the full package again. */
+    private entry(path: string, arch: RuntimeArch, manifest: RuntimeManifest): StoredRuntimePackage {
+        const read = async () => {
+            try {
+                const pkg = await readRuntimePackageAsync(await fs.readFile(path));
+                if (pkg.manifest.buildId !== manifest.buildId) {
+                    throw new Error(`The runtime package ${path} changed. Check the host again.`);
+                }
+                return pkg;
+            } catch (error) {
+                // The file is missing or damaged. The next call of get() checks the full file again.
+                this.packages.delete(arch);
+                this.localTimes.delete(arch);
+                if (path === this.packagePath(arch)) await fs.rm(this.manifestPath(arch), { force: true });
+                throw error;
+            }
+        };
+        return { path, arch, package: { manifest, read } };
     }
 
     private async load(arch: RuntimeArch): Promise<StoredRuntimePackage> {
@@ -174,20 +239,18 @@ export class HostRuntimeStore {
                     `A development build uses the local runtime package, but ${path} does not exist. Run "npm run runtime:package -- ${arch}", and then check the host again.`
                 );
             });
-            return { path, arch, package: this.check(readRuntimePackage(data), arch) };
+            return this.entry(path, arch, this.check((await readRuntimePackageAsync(data)).manifest, arch));
         }
         const stored = await this.stored(arch);
         if (stored) return stored;
-        const data = await this.download(arch);
-        const pkg = this.check(readRuntimePackage(data), arch);
-        const path = this.packagePath(arch);
-        await this.write(path, data);
-        return { path, arch, package: pkg };
+        const { data, manifest, manifestText } = await this.download(arch);
+        this.check(manifest, arch);
+        return this.keep(arch, data, manifestText, manifest);
     }
 
-    /** Checks that a package is of the app version and of the CPU type. Returns the package. */
-    private check(pkg: RuntimePackage, arch: RuntimeArch): RuntimePackage {
-        const { version, platform } = pkg.manifest;
+    /** Checks that a manifest is of the app version and of the CPU type. Returns the manifest. */
+    private check(manifest: RuntimeManifest, arch: RuntimeArch): RuntimeManifest {
+        const { version, platform } = manifest;
         if (version !== this.options.version) {
             throw new Error(
                 `The package is of ShipWarden ${version}, but this app is ${this.options.version}. Use ${runtimePackageName(this.options.version, arch)}.tar.gz.`
@@ -196,7 +259,7 @@ export class HostRuntimeStore {
         if (platform !== `linux-${arch}`) {
             throw new Error(`The package is for ${platform}, but the host needs linux-${arch}.`);
         }
-        return pkg;
+        return manifest;
     }
 
     /** Writes a file of the store in one step: a temporary file, then a rename. */
@@ -234,7 +297,7 @@ export class HostRuntimeStore {
     }
 
     /** Downloads the package of a CPU type from the release of the app version, and checks its size and SHA-256. */
-    private async download(arch: RuntimeArch): Promise<Buffer> {
+    private async download(arch: RuntimeArch): Promise<{ data: Buffer; manifest: RuntimeManifest; manifestText: string }> {
         const platform: RuntimePlatform = `linux-${arch}`;
         const packageName = `${runtimePackageName(this.options.version, arch)}.tar.gz`;
         const fail = (reason: string) =>
@@ -287,10 +350,11 @@ export class HostRuntimeStore {
             if (received !== expected.size) throw new Error(`The download is incomplete: ${received} of ${expected.size} bytes.`);
             if (hash.digest('hex') !== expected.sha256) throw new Error('The SHA-256 of the download is not correct.');
             const data = Buffer.concat(chunks);
-            if (readRuntimePackage(data).manifest.buildId !== expected.buildId) {
+            const pkg = await readRuntimePackageAsync(data);
+            if (pkg.manifest.buildId !== expected.buildId) {
                 throw new Error(`The build ID of the package is not the build ID in ${UPDATE_MANIFEST}.`);
             }
-            return data;
+            return { data, manifest: pkg.manifest, manifestText: pkg.manifestText };
         } catch (error) {
             throw fail(error instanceof Error ? error.message : String(error));
         }

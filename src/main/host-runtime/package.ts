@@ -6,7 +6,7 @@
  * This file imports only Node modules, because the pack script loads it with the type stripping of Node.
  */
 import { createHash } from 'crypto';
-import { gunzipSync, gzipSync } from 'zlib';
+import { gunzip, gunzipSync, gzipSync } from 'zlib';
 
 /** The CPU types that have a runtime package. The names are the values of `process.arch`. */
 export const RUNTIME_ARCHES = ['x64', 'arm64'] as const;
@@ -216,14 +216,61 @@ export interface RuntimePackage {
 
 /**
  * Reads a runtime package (`.tar.gz`) and checks it: one top folder, a valid manifest, and the SHA-256 of each file.
+ * This function is synchronous. The main process of the app uses `readRuntimePackageAsync`.
  * @throws An `Error` that tells what is wrong with the package.
  */
 export function readRuntimePackage(archive: Buffer): RuntimePackage {
+    let tar: Buffer;
+    try {
+        tar = gunzipSync(archive);
+    } catch (error) {
+        throw notAPackage(error);
+    }
+    const pkg = unpackRuntimePackage(tar);
+    checkRuntimePackage(pkg, new Map([...pkg.files].map(([path, file]) => [path, sha256(file.data)])));
+    return pkg;
+}
+
+/**
+ * Reads and checks a runtime package as `readRuntimePackage` does, but it does not stop the event loop for a long
+ * time. The unzip runs in the thread pool of Node, and the SHA-256 of a large file runs in parts.
+ * @throws An `Error` that tells what is wrong with the package.
+ */
+export async function readRuntimePackageAsync(archive: Buffer): Promise<RuntimePackage> {
+    const tar = await new Promise<Buffer>((resolve, reject) => {
+        gunzip(archive, (error, result) => (error ? reject(notAPackage(error)) : resolve(result)));
+    });
+    const pkg = unpackRuntimePackage(tar);
+    const hashes = new Map<string, string>();
+    for (const [path, file] of pkg.files) hashes.set(path, await sha256InParts(file.data));
+    checkRuntimePackage(pkg, hashes);
+    return pkg;
+}
+
+/** The size of one part of `sha256InParts`. */
+const HASH_PART_BYTES = 4 * 1024 * 1024;
+
+/** Returns the SHA-256 of the data. Between two parts of 4 MB, other work of the event loop can run. */
+async function sha256InParts(data: Buffer): Promise<string> {
+    const hash = createHash('sha256');
+    for (let offset = 0; offset < data.length; offset += HASH_PART_BYTES) {
+        if (offset > 0) await new Promise(resolve => setImmediate(resolve));
+        hash.update(data.subarray(offset, offset + HASH_PART_BYTES));
+    }
+    return hash.digest('hex');
+}
+
+function notAPackage(error: unknown): Error {
+    return new Error(`The file is not a runtime package (.tar.gz): ${error instanceof Error ? error.message : String(error)}`);
+}
+
+/** Reads the files and the manifest of an unzipped package. It does not check the SHA-256 of the files. */
+function unpackRuntimePackage(tar: Buffer): RuntimePackage {
     let entries: TarEntry[];
     try {
-        entries = readTar(gunzipSync(archive));
+        entries = readTar(tar);
     } catch (error) {
-        throw new Error(`The file is not a runtime package (.tar.gz): ${error instanceof Error ? error.message : String(error)}`);
+        throw notAPackage(error);
     }
     const names = new Set(entries.map(entry => entry.path.split('/')[0]));
     const [name] = names;
@@ -246,10 +293,15 @@ export function readRuntimePackage(archive: Buffer): RuntimePackage {
         manifest = undefined;
     }
     if (!manifestFile || !manifest) throw new Error(`The runtime package has no valid ${RUNTIME_MANIFEST_FILE}.`);
+    return { name, manifest, files, manifestText: manifestFile.data.toString('utf8') };
+}
+
+/** Checks the files of a package against its manifest. `hashes` has the SHA-256 of each file. */
+function checkRuntimePackage(pkg: RuntimePackage, hashes: ReadonlyMap<string, string>): void {
+    const { manifest, files } = pkg;
     for (const [path, hash] of Object.entries(manifest.files)) {
-        const file = files.get(path);
-        if (!file) throw new Error(`The runtime package has no ${path}.`);
-        if (sha256(file.data) !== hash) throw new Error(`The SHA-256 of ${path} in the runtime package is not correct.`);
+        if (!files.has(path)) throw new Error(`The runtime package has no ${path}.`);
+        if (hashes.get(path) !== hash) throw new Error(`The SHA-256 of ${path} in the runtime package is not correct.`);
     }
     const pty = manifest.files[RUNTIME_PTY_FILE];
     if (!pty || manifest.buildId !== runtimeBuildId(manifest.files['runtime.js'], pty)) {
@@ -258,7 +310,6 @@ export function readRuntimePackage(archive: Buffer): RuntimePackage {
     for (const path of files.keys()) {
         if (!(path in manifest.files)) throw new Error(`The runtime package has the file ${path}, but ${RUNTIME_MANIFEST_FILE} does not.`);
     }
-    return { name, manifest, files, manifestText: manifestFile.data.toString('utf8') };
 }
 
 export interface PackRuntimeOptions {

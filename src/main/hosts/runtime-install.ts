@@ -1,4 +1,4 @@
-import { gzipSync } from 'zlib';
+import { gzip } from 'zlib';
 import { createTar, parseRuntimeManifest, RUNTIME_MANIFEST_FILE, type RuntimeManifest, type RuntimePackage, type TarEntry } from '../host-runtime/package';
 import { RUNTIME_BUILD_ID_LENGTH } from '../host-runtime/protocol';
 import { shellQuote, type SshTarget } from './ssh-args';
@@ -51,6 +51,21 @@ export interface RuntimeInstallResult {
     uploadedNode: boolean;
     /** The folders of old builds and old Node versions that the install removed, relative to `~/.shipwarden/host`. */
     removed: string[];
+}
+
+/**
+ * A runtime package that the app reads only when it must send it. The compare with the host needs only the manifest.
+ * The full package has the Node binary (about 100 MB), so the app does not keep it in memory.
+ */
+export interface RuntimeSource {
+    manifest: RuntimeManifest;
+    /** Reads the full package and checks it. */
+    read(): Promise<RuntimePackage>;
+}
+
+/** Returns the full package of a source, or the package itself. */
+function readSource(source: RuntimePackage | RuntimeSource): Promise<RuntimePackage> {
+    return 'files' in source ? Promise.resolve(source) : source.read();
 }
 
 /** Returns the short build ID of a manifest. */
@@ -143,9 +158,10 @@ export function isInstalled(state: InstalledState, manifest: RuntimeManifest): b
 
 /**
  * Returns the archive that the app sends: the files of the package without the top folder, and `bin/node` only when
- * the host does not have the Node binary of the Node version.
+ * the host does not have the Node binary of the Node version. The compression runs in the thread pool of Node, so it
+ * does not stop the main process.
  */
-export function uploadArchive(pkg: RuntimePackage, withNode: boolean, mtime: number): Buffer {
+export async function uploadArchive(pkg: RuntimePackage, withNode: boolean, mtime: number): Promise<Buffer> {
     const files = new Map(pkg.files);
     if (!withNode) files.delete('bin/node');
     files.set(RUNTIME_MANIFEST_FILE, { data: Buffer.from(pkg.manifestText), mode: 0o644 });
@@ -159,7 +175,8 @@ export function uploadArchive(pkg: RuntimePackage, withNode: boolean, mtime: num
         ...[...files].map(([path, file]) => ({ path, data: file.data, mode: file.mode }))
     ];
     entries.sort((a, b) => (a.path < b.path ? -1 : 1));
-    return gzipSync(createTar(entries, mtime));
+    const tar = createTar(entries, mtime);
+    return new Promise((resolve, reject) => gzip(tar, (error, result) => (error ? reject(error) : resolve(result))));
 }
 
 /**
@@ -339,7 +356,11 @@ export function removeScript(paths: readonly string[]): string {
  *    are older than 14 days.
  * @throws An `Error` when `ssh` fails or the host refuses a file.
  */
-export async function installRuntime(target: SshTarget, pkg: RuntimePackage, options: InstallRuntimeOptions = {}): Promise<RuntimeInstallResult> {
+export async function installRuntime(
+    target: SshTarget,
+    pkg: RuntimePackage | RuntimeSource,
+    options: InstallRuntimeOptions = {}
+): Promise<RuntimeInstallResult> {
     const { manifest } = pkg;
     const now = options.now ?? Date.now;
     const log = options.log ?? (() => undefined);
@@ -352,7 +373,8 @@ export async function installRuntime(target: SshTarget, pkg: RuntimePackage, opt
     if (!isInstalled(state, manifest)) {
         uploadedNode = state.nodeSum !== manifest.files['bin/node'];
         log(`Sending the runtime ${buildId} to "${target.alias}"${uploadedNode ? ` with Node ${manifest.nodeVersion}` : ''}.`);
-        const archive = uploadArchive(pkg, uploadedNode, Math.floor(now() / 1000));
+        // The app reads the full package only here, when the host does not have the build.
+        const archive = await uploadArchive(await readSource(pkg), uploadedNode, Math.floor(now() / 1000));
         const output = await runOnHost(target, uploadCommand(), 'unpack the runtime', { ...ssh, input: archive, timeoutMs: UPLOAD_TIMEOUT_MS });
         const temporary = output.trim().split('\n').at(-1) ?? '';
         if (!temporary.startsWith('/')) throw new Error(`ShipWarden cannot read the temporary folder on "${target.alias}".`);
