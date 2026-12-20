@@ -130,10 +130,13 @@ on the host can use the SSH keys of your Mac, for example for `git fetch` and `g
 also use your keys while ShipWarden is connected. Turn it on only for a host that you trust. The connection of the host
 starts again when you change the setting.
 
-Each agent and shell tab on the host uses the forwarded agent of the newest connection of ShipWarden. This is also true
-for a tab that is older than that connection. So `git push` over SSH works from a tab, and each agent in a tab can use
-your keys while ShipWarden is connected. When the newest connection does not forward the agent, the tabs have no SSH
-agent. Then use a key on the host, or `gh auth login` and HTTPS.
+Each agent and shell tab on the host uses the forwarded agent of the newest connection of its host in Settings › Hosts.
+This is also true for a tab that is older than that connection. So `git push` over SSH works from a tab, and each agent
+in a tab can use your keys while ShipWarden is connected. When the newest connection of the host does not forward the
+agent, its tabs have no SSH agent. Then use a key on the host, or `gh auth login` and HTTPS.
+
+Each host in Settings › Hosts has its own agent. Two hosts with the same login on a machine (for example `devbox` and
+`me@devbox:22`), or two Macs, do not share their agents. A host with forwarding off never gets the agent of another host.
 
 ### When the Mac sleeps
 
