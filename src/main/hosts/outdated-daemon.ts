@@ -3,6 +3,7 @@ import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { REMOTE_PROTOCOL, RUNTIME_BUILD_ID_LENGTH } from '../host-runtime/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
+import { HostMethods, type PtyHostHello, type PtyHostShutdownParams, type PtyHostShutdownResult } from '../pty-host/protocol';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { shellQuote } from './ssh-args';
 import type { HostChannel } from './ssh-channel';
@@ -63,7 +64,8 @@ export interface OutdatedDaemonOptions {
 /**
  * The link to a daemon of an older build on an SSH host (`docs/ssh-hosts-design.md`, section 4). The daemon keeps its
  * running sessions, and the app shows them with `hostOutdated`. The app makes no new sessions on it. When it has no
- * running session, the app closes the link, and the daemon stops after its idle time.
+ * running session, the app closes the link, and the daemon stops after its idle time. A daemon that another app uses
+ * (for example a second app of another build on the same login) does not stop, because that app is connected.
  */
 export class OutdatedDaemon {
     readonly buildId: string;
@@ -117,6 +119,15 @@ export class OutdatedDaemon {
         return sessions.map(session => ({ ...session, hostOutdated: true }));
     }
 
+    /**
+     * Returns the number of the other apps that are connected to the daemon. It is undefined when the daemon does not
+     * tell it.
+     */
+    async otherApps(): Promise<number | undefined> {
+        const hello = await this.connection.sendRequest<PtyHostHello>(HostMethods.hello, { token: this.options.token });
+        return hello.apps === undefined ? undefined : Math.max(0, hello.apps - 1);
+    }
+
     replay(id: string): Promise<TerminalReplay> {
         return this.client.replay(id);
     }
@@ -139,11 +150,22 @@ export class OutdatedDaemon {
         this.client.resize(id, cols, rows);
     }
 
-    /** Stops the daemon and its sessions. Returns the IDs of the sessions that were running. */
-    async shutdown(): Promise<string[]> {
+    /**
+     * Stops the daemon and its sessions, but only when no other app is connected to it. The sessions of another app must
+     * not stop. Returns the IDs of the sessions that were running, or undefined when the daemon did not stop.
+     */
+    async shutdown(): Promise<string[] | undefined> {
+        // A daemon that does not tell the number of apps can also not refuse the stop. So the app does not stop it.
+        if ((await this.otherApps().catch(() => undefined)) !== 0) return undefined;
+        // The daemon checks again when it gets the call, so an app that connects after the hello is safe.
+        const params: PtyHostShutdownParams = { onlyIfAlone: true };
+        const result = await this.connection.sendRequest<PtyHostShutdownResult | null>(HostMethods.shutdown, params).catch(() => undefined);
+        if (!result?.stopped) {
+            console.log(`[hosts] The runtime of build ${this.buildId} did not stop: ${result?.reason ?? 'no answer.'}`);
+            return undefined;
+        }
         const running = [...this.running];
         this.running.clear();
-        await this.client.shutdownHost().catch(() => undefined);
         this.close();
         return running;
     }

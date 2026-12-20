@@ -281,9 +281,16 @@ sends no events to an app before a correct `hello`, and it closes a connection w
   keeps its running sessions, and the app shows them with `hostOutdated`. It stops when it has no running session.
 - At each connect, `SshWorkspaceHost` lists the `runtime-v<protocol>-*.sock` files in the socket folder of the host.
   For each socket of another build, it runs `swr connect <socket>` of that build (`OutdatedDaemon` in
-  `src/main/hosts/outdated-daemon.ts`). Input, resize, replay, and kill of a session go to the daemon that has it. The
-  app asks a daemon without running sessions to stop. After the last session of a daemon ends, the app closes its link,
-  and the daemon stops after its idle time. "Stop" in an outdated tab stops the old daemons of the SSH hosts too.
+  `src/main/hosts/outdated-daemon.ts`). Input, resize, replay, and kill of a session go to the daemon that has it.
+- Two apps of different builds can use the same host login, for example a release and `npm run dev`. So the app never
+  stops a daemon that another app uses:
+  - The `hello` answer has `apps`, the number of connected apps. The app does not show the sessions of a daemon that
+    another app uses.
+  - A daemon without running sessions gets no `shutdown`. The app only closes its link, and the daemon stops after its
+    idle time when no app is connected.
+  - After the last session of a daemon ends, the app closes its link in the same way.
+  - "Stop" in an outdated tab sends `shutdown` with `onlyIfAlone`. The daemon refuses it while another app is
+    connected. A daemon that does not tell `apps` gets no `shutdown`.
 - The app removes the folders of old builds when no daemon of that build runs and the folder is older than 14 days.
   The time of a folder is the time of its last install. A process of a build has the path of its `runtime.js` in
   `/proc/<pid>/cmdline`, so the app looks there. The app also removes a Node version that no remaining build links to,

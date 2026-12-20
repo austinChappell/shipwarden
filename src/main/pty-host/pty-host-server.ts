@@ -6,7 +6,16 @@ import { agentStateFromHook } from '@shared/agents';
 import type { CreateTerminalOptions } from '@shared/terminal';
 import { HookServer } from '../agents/hook-server';
 import { TerminalManager } from '../terminal/terminal-manager';
-import { HostEvents, HostMethods, PTY_HOST_PROTOCOL, hookSocketPath, type PtyHostCreateParams, type PtyHostHello } from './protocol';
+import {
+    HostEvents,
+    HostMethods,
+    PTY_HOST_PROTOCOL,
+    hookSocketPath,
+    type PtyHostCreateParams,
+    type PtyHostHello,
+    type PtyHostShutdownParams,
+    type PtyHostShutdownResult
+} from './protocol';
 
 export interface PtyHostServerOptions {
     socketPath: string;
@@ -192,7 +201,8 @@ export class PtyHostServer {
                 protocol: PTY_HOST_PROTOCOL,
                 buildId: this.options.buildId,
                 pid: process.pid,
-                liveSessions: this.terminals.liveCount()
+                liveSessions: this.terminals.liveCount(),
+                apps: this.clients.size + this.pending.size
             };
         });
         connection.onRequest(
@@ -223,9 +233,19 @@ export class PtyHostServer {
         );
         connection.onRequest(
             HostMethods.shutdown,
-            guard(() => {
+            guard((params?: PtyHostShutdownParams): PtyHostShutdownResult => {
+                // Without params, vscode-jsonrpc gives the cancellation token here. It has none of these fields.
+                const others = this.clients.size - (this.clients.has(connection) ? 1 : 0) + this.pending.size;
+                if (params?.onlyIfAlone === true && others > 0) {
+                    return { stopped: false, reason: `${others} other apps are connected.` };
+                }
+                const live = this.terminals.liveCount();
+                if (params?.onlyIfNoSessions === true && live > 0) {
+                    return { stopped: false, reason: `${live} sessions are running.` };
+                }
                 // Answer first. Then stop, so the app gets the answer.
-                setTimeout(() => this.options.onIdle(`An app asked the host to stop. ${this.terminals.liveCount()} running sessions stop.`), 50);
+                setTimeout(() => this.options.onIdle(`An app asked the host to stop. ${live} running sessions stop.`), 50);
+                return { stopped: true };
             })
         );
         connection.onNotification(

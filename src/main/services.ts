@@ -246,7 +246,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * so it never delays the agent.
      */
     const checkpoints = new CheckpointRecorder({
-        session: async id => (await terminalSessions()).find(session => session.id === id),
+        // A checkpoint runs git on this Mac, so a worktree on an SSH host gets none. Only the local host: a list of the
+        // SSH hosts at each agent turn is a round trip with no use.
+        session: async id => shellAgents.annotate(await localSessions()).find(session => session.id === id),
         create: createCheckpoint,
         onSaved: cwd => window.send(IpcChannels.checkpointsChanged, cwd)
     });
@@ -362,6 +364,14 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const hostSessions = async () => (await Promise.all(hosts.all().map(host => host.terminals.list()))).flat();
     /** True when the app has a connection to the terminal process of a host. */
     const terminalsConnected = () => hosts.all().some(host => host.terminals.isConnected());
+    /**
+     * The sessions of this Mac. The PIDs of a session on an SSH host are PIDs of the host, so the process table of this
+     * Mac does not have them. Only the local host gets the list: the shell agent scan calls this each 2 seconds, and a
+     * slow SSH host must not delay it.
+     */
+    const localSessions = () => localHost.terminals.list();
+    /** True when the app has a connection to the terminal process of this Mac. */
+    const localConnected = () => localHost.terminals.isConnected();
 
     /** Finds new releases on GitHub and installs them. Only the packaged app installs. */
     const updates = new UpdateService({
@@ -377,11 +387,11 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const gitChanges = new GitChangesService(file => shell.trashItem(file));
 
     /** The processes and ports of the worktrees. */
-    const processes = new ProcessService({ sessions: () => hostSessions(), hostPids: () => ptyHost.hostPids() });
+    const processes = new ProcessService({ sessions: () => localSessions(), hostPids: () => ptyHost.hostPids() });
 
     /** Finds the agents that the user starts in a shell tab, for example with `claude` or `codex`. */
     const shellAgents = new ShellAgents({
-        sessions: () => (terminalsConnected() ? hostSessions() : Promise.resolve([])),
+        sessions: () => (localConnected() ? localSessions() : Promise.resolve([])),
         hostPids: () => ptyHost.hostPids(),
         processTable: () => processes.table(),
         onState: (id, update) => {
@@ -669,9 +679,11 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * ignores SIGHUP, or a background job) continue to run when only the shell stops.
      */
     async function killTerminal(id: string): Promise<void> {
-        const session = (await hostSessions().catch(() => [])).find(item => item.id === id);
+        const host = hosts.ofSession(id);
+        // The PIDs of a session on an SSH host are PIDs of the host. So only a local session gets the process stop.
+        const session = host === localHost ? (await localSessions().catch(() => [])).find(item => item.id === id) : undefined;
         const pids = session?.pid && !session.exited ? await processes.descendantsOf(session.pid).catch(() => []) : [];
-        await hosts.ofSession(id).terminals.kill(id);
+        await host.terminals.kill(id);
         shellAgents.forget(id);
         remote.agentsChanged();
         processes.terminate(pids).catch(error => console.error('[processes] Cannot stop the processes of a terminal:', error));
@@ -680,7 +692,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     /** Closes the shell tabs with no input and no output for 7 days (Settings › Worktrees). */
     const staleShells = new StaleShellCloser({
         enabled: async () => (await settings.get()).worktrees.closeStaleShells,
-        sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
+        // A shell on an SSH host has its processes on the host. This Mac cannot see if they run.
+        sessions: async () => (localConnected() ? shellAgents.annotate(await localSessions()) : []),
         processTable: () => processes.table(),
         close: killTerminal
     });

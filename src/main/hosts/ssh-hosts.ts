@@ -3,7 +3,7 @@ import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import type { SshTarget } from './ssh-args';
 import { sshTransport, type HostTransport } from './ssh-channel';
-import { SshWorkspaceHost, type HostTiming } from './ssh-workspace-host';
+import { SshWorkspaceHost, type HostCarryOver, type HostTiming } from './ssh-workspace-host';
 import type { TerminalRouter } from './terminal-router';
 import { watchNetwork } from './network-watch';
 
@@ -128,8 +128,11 @@ export class SshHosts {
             const key = connectionKey(config);
             const entry = this.hosts.get(config.id);
             if (entry?.key === key) continue;
+            // The new host takes the sessions of the old host. So its first connect sends the exits, the agent states,
+            // and the output that the page missed during the change.
+            const carryOver = entry?.host.handOff();
             entry?.host.dispose();
-            const host = this.create(config);
+            const host = this.create(config, carryOver);
             this.hosts.set(config.id, { host, key });
             void host.start();
         }
@@ -149,7 +152,7 @@ export class SshHosts {
         this.hosts.clear();
     }
 
-    private create(config: HostConfig): SshWorkspaceHost {
+    private create(config: HostConfig, carryOver?: HostCarryOver): SshWorkspaceHost {
         const target: SshTarget = { alias: config.alias, agentForwarding: config.settings.agentForwarding, controlFolder: this.options.controlFolder };
         // A new host (a changed alias or agent forwarding) gets a new cache, so it checks the runtime again.
         const runtime = keepRuntimeFolder(() => this.options.install(target, config));
@@ -161,6 +164,7 @@ export class SshHosts {
             transport,
             events: this.options.events,
             router: this.options.router,
+            ...(carryOver ? { carryOver } : {}),
             ...(this.options.timing ? { timing: this.options.timing } : {}),
             onState: (state, error) => this.options.onState?.(config.id, state, error),
             onSessions: sessions => this.options.onSessions?.(config.id, sessions),

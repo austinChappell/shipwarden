@@ -19,7 +19,7 @@ import { sshControlPath, type SshTarget } from './ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
 import { listSocketsScript, parseSockets } from './outdated-daemon';
-import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostTiming } from './ssh-workspace-host';
+import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostCarryOver, type HostTiming } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
 import type { HostTerminals, HostWorktrees } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
@@ -128,6 +128,8 @@ class FakeLink {
     failOpens = 0;
     /** The build of the daemon that `open` connects to. A test changes it to make a daemon of an older build. */
     build = BUILD;
+    /** The idle time of a new daemon. */
+    idleMs = 60_000;
     /** The reasons of the daemons that stopped. */
     readonly stops: string[] = [];
 
@@ -141,6 +143,7 @@ class FakeLink {
         mkdirSync(paths.root, { recursive: true, mode: 0o700 });
         writeFileSync(paths.token, TOKEN, { mode: 0o600 });
         this.build = BUILD;
+        this.idleMs = 60_000;
     }
 
     cleanup(): void {
@@ -212,7 +215,8 @@ class FakeLink {
                     socketPath,
                     buildId,
                     home: this.home,
-                    idleMs: 60_000,
+                    idleMs: this.idleMs,
+                    startupGraceMs: this.idleMs,
                     onIdle: reason => {
                         this.stops.push(`${buildId}: ${reason}`);
                         server.stop();
@@ -284,7 +288,7 @@ describe('SshWorkspaceHost', () => {
     });
 
     /** `reuse` keeps the home and the daemon of the last host, as an app restart does. */
-    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false) {
+    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
         const host = new SshWorkspaceHost({
@@ -294,6 +298,7 @@ describe('SshWorkspaceHost', () => {
             events,
             timing,
             ...(router ? { router } : {}),
+            ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => recorded.replays.push([id, replay]),
             onState: state => recorded.hostStates.push(state),
             onSessions: sessions => recorded.sessionLists.push(sessions.map(session => session.id))
@@ -398,16 +403,71 @@ describe('SshWorkspaceHost', () => {
         expect((await host.terminals.list()).map(item => item.id)).toEqual([fresh.id]);
     });
 
-    it('stops a daemon of an older build that has no running sessions', async () => {
+    it('closes the link to a daemon of an older build without sessions, so the daemon stops after its idle time', async () => {
         const old = makeHost();
         link.build = OLD_BUILD;
+        link.idleMs = 300;
         await old.host.start();
         old.host.dispose();
         link.build = BUILD;
         const { host, recorded } = makeHost(FAST, undefined, true);
         await host.start();
         expect(recorded.sessionLists).toEqual([[]]);
-        await until(() => link.stops.some(reason => reason.startsWith(OLD_BUILD)));
+        await until(() => link.stops.some(reason => reason === `${OLD_BUILD}: No app is connected and no session runs.`));
+    });
+
+    it('does not show or stop the daemon of another app of another build on the same login', async () => {
+        // App A runs build OLD_BUILD. It stays connected and has a running session.
+        const appA = makeHost();
+        link.build = OLD_BUILD;
+        link.idleMs = 300;
+        await appA.host.start();
+        const session = await appA.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+
+        // App B runs build BUILD.
+        link.build = BUILD;
+        const appB = makeHost(FAST, undefined, true);
+        await appB.host.start();
+        expect(appB.recorded.sessionLists).toEqual([[]]);
+        expect(await appB.host.shutdownOutdated()).toBe(0);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(appA.host.state).toBe('connected');
+        expect(link.stops).toEqual([]);
+        expect((await appA.host.terminals.list()).find(item => item.id === session.id)?.exited).toBe(false);
+    });
+
+    it('refuses "Stop" for an outdated daemon after another app connects to it', async () => {
+        const old = makeHost();
+        link.build = OLD_BUILD;
+        await old.host.start();
+        const session = await old.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        old.host.dispose();
+        link.build = BUILD;
+        const { host, recorded } = makeHost(FAST, undefined, true);
+        await host.start();
+        expect(recorded.sessionLists).toEqual([[session.id]]);
+
+        // The old app starts again and connects to its daemon.
+        link.build = OLD_BUILD;
+        const again = makeHost(FAST, undefined, true);
+        await again.host.start();
+        expect(await host.shutdownOutdated()).toBe(0);
+        expect(recorded.exits).toEqual([]);
+        expect(link.stops).toEqual([]);
+    });
+
+    it('gives a host that replaces another host the missed exits', async () => {
+        const first = makeHost();
+        await first.host.start();
+        const session = await first.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'sleep 0.5; exit 3' }, SHELL_ENV);
+        // SshHosts.sync makes a new host, for example after a change of the alias.
+        const carryOver = first.host.handOff();
+        first.host.dispose();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const { host, recorded } = makeHost(FAST, undefined, true, carryOver);
+        await host.start();
+        expect(recorded.hostStates).toEqual(['reconnecting', 'connected']);
+        expect(recorded.exits).toEqual([[session.id, 3]]);
     });
 
     it('gives the last known sessions when a list does not answer in time', async () => {

@@ -52,6 +52,17 @@ export function retryDelay(failures: number, timing: Pick<HostTiming, 'retryDela
     return timing.retryDelaysMs[failures] ?? timing.steadyRetryMs;
 }
 
+/**
+ * The state that a new host of the same ID takes from the old host, when `SshHosts.sync` replaces it. With it, the first
+ * connect of the new host is a reconnect: the page gets the exits, the agent states, and the output that it missed.
+ */
+export interface HostCarryOver {
+    sessions: TerminalSession[];
+    seqs: [string, number][];
+    outdatedBuilds: [string, string][];
+    everConnected: boolean;
+}
+
 export interface SshWorkspaceHostOptions {
     /** The ID of the host in `hosts.json`. */
     id: string;
@@ -74,6 +85,8 @@ export interface SshWorkspaceHostOptions {
     onState?(state: HostConnectionState, error: string | undefined): void;
     /** Records the host of each session. */
     router?: TerminalRouter;
+    /** The state of the old host that this host replaces. */
+    carryOver?: HostCarryOver;
     /** Only the tests change it. */
     timing?: Partial<HostTiming>;
 }
@@ -214,6 +227,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
             isConnected: () => this.currentState === 'connected'
         };
         this.terminals = options.router ? options.router.track(() => this, terminals) : terminals;
+        const { carryOver } = options;
+        if (carryOver) {
+            this.everConnected = carryOver.everConnected;
+            for (const session of carryOver.sessions) {
+                this.sessions.set(session.id, session);
+                // The tabs send their input to this host now. The old host is disposed.
+                options.router?.record(session.id, this);
+            }
+            carryOver.seqs.forEach(([id, seq]) => this.seqs.set(id, seq));
+            carryOver.outdatedBuilds.forEach(([id, build]) => this.outdatedBuilds.set(id, build));
+        }
         this.worktrees = worktreeProxy((method, params) => this.request(method, params));
     }
 
@@ -254,6 +278,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         await Promise.all(
             daemons.map(async daemon => {
                 const running = await daemon.shutdown();
+                if (!running) return;
                 stopped += running.length;
                 running.forEach(id => this.hostEvents.exit(id, -1));
             })
@@ -269,6 +294,16 @@ export class SshWorkspaceHost implements WorkspaceHost {
         clearTimeout(this.pingTimer);
         this.dropLink();
         this.setState('offline');
+    }
+
+    /** Returns the state that a new host of the same ID takes over. Call it before `dispose`. */
+    handOff(): HostCarryOver {
+        return {
+            sessions: [...this.sessions.values()],
+            seqs: [...this.seqs],
+            outdatedBuilds: [...this.outdatedBuilds],
+            everConnected: this.everConnected
+        };
     }
 
     /** Stops the connection, and closes the client for good. */
@@ -401,8 +436,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 });
                 const listed = await withTimeout(daemon.list(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
                 if (daemon.running.size === 0) {
-                    console.log(`[hosts] Stopping the runtime of build ${socket.buildId} on "${name}". It has no running sessions.`);
-                    await daemon.shutdown();
+                    // Only close the link. Without apps, the daemon stops after its idle time. Another app keeps it.
+                    console.log(`[hosts] The runtime of build ${socket.buildId} on "${name}" has no running sessions. The app disconnects.`);
+                    daemon.close();
+                    continue;
+                }
+                const others = await withTimeout(daemon.otherApps(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
+                if (others !== 0) {
+                    // Another app uses this daemon, for example an app of another build on the same login. Its sessions
+                    // are not outdated, and this app must not stop them.
+                    console.log(`[hosts] Another app uses the runtime of build ${socket.buildId} on "${name}". The app does not show its sessions.`);
+                    daemon.close();
                     continue;
                 }
                 console.log(`[hosts] The runtime of build ${socket.buildId} on "${name}" has ${daemon.running.size} running sessions. It keeps them.`);
