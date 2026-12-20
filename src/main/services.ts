@@ -55,6 +55,9 @@ import { findPullRequestTemplate, GitChangesService } from './git/git-changes-se
 import { CheckpointRecorder } from './git/checkpoint-recorder';
 import { createCheckpoint, pruneCheckpoints } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
+import { HostStore } from './hosts/host-store';
+import { LocalWorkspaceHost } from './hosts/local-workspace-host';
+import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
 import { ProjectWorktrees } from './worktrees/project-worktrees';
 import { SettingsStore } from './settings-store';
 import { SeenStore } from './seen-store';
@@ -122,7 +125,7 @@ export type Services = ReturnType<typeof createServices>;
  */
 export function createServices({ window, mainFolder, onBrowserInput, separateDataFolder = false }: ServiceOptions) {
     const userData = app.getPath('userData');
-    const worktrees = new GitWorktreeService();
+    const localWorktrees = new GitWorktreeService();
     const projects = new ProjectStore(join(userData, 'projects.json'), join(userData, 'state.json'));
     const files = new FileService(file => shell.trashItem(file));
 
@@ -252,7 +255,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * continue to run. The next app run connects to the same host and shows the sessions again.
      */
     const ptyHostScript = join(mainFolder, 'pty-host.js');
-    const terminals = new PtyHostClient({
+    const ptyHost = new PtyHostClient({
         // Each build has its own host. A host of an older build keeps its sessions, and new sessions use this build.
         socketPath: buildSocketPath(ptyHostSocketFolder(userData), hostBuildId(ptyHostScript)),
         olderSocketPaths: [
@@ -292,6 +295,22 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         }
     });
 
+    /**
+     * The machines that have worktrees (`docs/ssh-hosts-design.md`, section 8). A local path goes to the local host,
+     * which uses the PTY host and the worktree service above. The SSH hosts come from `hosts.json` in a later version.
+     */
+    const hostStore = new HostStore(join(userData, 'hosts.json'));
+    const hosts = new WorkspaceHostRegistry(new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees }));
+    /** The worktrees of a repository, from the host of the repository. */
+    const listWorktrees = (repo: string) => {
+        const { host, path } = hosts.resolve(repo);
+        return host.worktrees.list(path);
+    };
+    /** The sessions of all hosts. */
+    const hostSessions = async () => (await Promise.all(hosts.all().map(host => host.terminals.list()))).flat();
+    /** True when the app has a connection to the terminal process of a host. */
+    const terminalsConnected = () => hosts.all().some(host => host.terminals.isConnected());
+
     /** Finds new releases on GitHub and installs them. Only the packaged app installs. */
     const updates = new UpdateService({
         version: app.getVersion(),
@@ -306,12 +325,12 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const gitChanges = new GitChangesService(file => shell.trashItem(file));
 
     /** The processes and ports of the worktrees. */
-    const processes = new ProcessService({ sessions: () => terminals.list(), hostPids: () => terminals.hostPids() });
+    const processes = new ProcessService({ sessions: () => hostSessions(), hostPids: () => ptyHost.hostPids() });
 
     /** Finds the agents that the user starts in a shell tab, for example with `claude` or `codex`. */
     const shellAgents = new ShellAgents({
-        sessions: () => (terminals.isConnected() ? terminals.list() : Promise.resolve([])),
-        hostPids: () => terminals.hostPids(),
+        sessions: () => (terminalsConnected() ? hostSessions() : Promise.resolve([])),
+        hostPids: () => ptyHost.hostPids(),
         processTable: () => processes.table(),
         onState: (id, update) => {
             window.send(IpcChannels.terminalsAgentState, id, update);
@@ -327,7 +346,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     });
 
     /** The sessions of the PTY host, with the agents that the app found in shell tabs. */
-    const terminalSessions = async () => shellAgents.annotate(await terminals.list());
+    const terminalSessions = async () => shellAgents.annotate(await hostSessions());
 
     /** The plan usage of Claude Code and Codex for the status bar. */
     const usage = new UsageService(`ShipWarden/${app.getVersion()}`, list => window.send(IpcChannels.usageChanged, list));
@@ -394,7 +413,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
 
     const remoteSnapshot = new RemoteSnapshotBuilder({
         projects: () => projects.get(),
-        worktrees: async repo => (await worktrees.list(repo)).filter(item => !reviewCheckouts.isInFolder(item.path)),
+        worktrees: async repo => (await listWorktrees(repo)).filter(item => !reviewCheckouts.isInFolder(item.path)),
         settings: () => settings.get(),
         taskLinks: () => tasks.allLinks(),
         pullRequests: repo => reviewProviders.branchSummaries(repo),
@@ -474,7 +493,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             return { sessionId: result.sessionId, worktreePath: result.worktreePath };
         },
         sessions: terminalSessions,
-        worktrees: repo => worktrees.list(repo),
+        worktrees: repo => listWorktrees(repo),
         taskLinks: () => tasks.allLinks()
     });
 
@@ -498,8 +517,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         settings: () => settings.get(),
         tokens: () => slackTokens.get(),
         projects: async () => (await projects.get()).projects,
-        sessions: () => (terminals.isConnected() ? terminalSessions() : Promise.resolve([])),
-        write: (id, data) => terminals.write(id, data),
+        sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
+        write: (id, data) => hosts.ofSession(id).terminals.write(id, data),
         start: request => phoneStarter.start(request),
         threadsFile: join(userData, 'slack-threads.json'),
         api: new SlackApi({ ready: networkReady }),
@@ -520,8 +539,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 snapshot: () => remoteSnapshot.build(),
                 // The size from the page is newer than the size of an older PTY host, which has none.
                 sessions: async () => (await terminalSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
-                replay: id => terminals.replay(id),
-                write: (id, data) => terminals.write(id, data),
+                replay: id => hosts.ofSession(id).terminals.replay(id),
+                write: (id, data) => hosts.ofSession(id).terminals.write(id, data),
                 approvePullRequest: approveForPhone,
                 pendingRuns: pendingRunsForPhone,
                 answerRun: answerRunForPhone,
@@ -577,7 +596,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     /** The worktrees and the repositories of the projects. */
     const projectWorktrees = new ProjectWorktrees({
         projectRepos: async () => (await projects.get()).projects.flatMap(project => project.repos),
-        worktreePaths: async repo => (await worktrees.list(repo)).map(item => item.path),
+        worktreePaths: async repo => (await listWorktrees(repo)).map(item => item.path),
         isReviewCheckout: path => reviewCheckouts.has(path),
         repoFor: root => reviewProviders.repoFor(root)
     });
@@ -598,9 +617,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * ignores SIGHUP, or a background job) continue to run when only the shell stops.
      */
     async function killTerminal(id: string): Promise<void> {
-        const session = (await terminals.list().catch(() => [])).find(item => item.id === id);
+        const session = (await hostSessions().catch(() => [])).find(item => item.id === id);
         const pids = session?.pid && !session.exited ? await processes.descendantsOf(session.pid).catch(() => []) : [];
-        await terminals.kill(id);
+        await hosts.ofSession(id).terminals.kill(id);
         shellAgents.forget(id);
         remote.agentsChanged();
         processes.terminate(pids).catch(error => console.error('[processes] Cannot stop the processes of a terminal:', error));
@@ -609,7 +628,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     /** Closes the shell tabs with no input and no output for 7 days (Settings › Worktrees). */
     const staleShells = new StaleShellCloser({
         enabled: async () => (await settings.get()).worktrees.closeStaleShells,
-        sessions: () => (terminals.isConnected() ? terminalSessions() : Promise.resolve([])),
+        sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
         processTable: () => processes.table(),
         close: killTerminal
     });
@@ -672,7 +691,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         projects: async () => (await projects.get()).projects,
         usage: async () => usage.get(),
         queue: () => queue.get(),
-        sessions: () => (terminals.isConnected() ? terminalSessions() : Promise.resolve([])),
+        sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
         repoOf: worktree => projectWorktrees.repoOf(worktree),
         start: async (start, signal) => {
             const result = await cliPage.request({ action: 'worker.start', ...start }, signal);
@@ -732,7 +751,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             overlap: async caller => {
                 const repo = await projectWorktrees.repoOf(caller);
                 if (!repo) return undefined;
-                const files = await gitChanges.worktreeFiles(repo, await worktrees.list(repo));
+                const files = await gitChanges.worktreeFiles(repo, await listWorktrees(repo));
                 return findOverlaps(files)[caller];
             },
             ask: async (target, prompt, { timeoutMs, signal }) => {
@@ -836,7 +855,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             projects: async () => (await projects.get()).projects,
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),
-            sessions: () => (terminals.isConnected() ? terminalSessions() : Promise.resolve([])),
+            sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
             plans: () => plans.list(),
             groups: () => prGroups.list(),
             automations,
@@ -910,7 +929,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     return {
         automationDrafter,
         window,
-        worktrees,
+        hosts,
+        hostStore,
+        ptyHost,
         projects,
         files,
         fileWatcher,
@@ -922,7 +943,6 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         browserViews,
         reviewProviders,
         tasks,
-        terminals,
         updates,
         gitChanges,
         processes,

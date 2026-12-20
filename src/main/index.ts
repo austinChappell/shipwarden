@@ -63,7 +63,7 @@ const services = createServices({
     onBrowserInput: (id, input) => browserKey(id, input),
     separateDataFolder: !!separateDataFolder
 });
-const { terminals, browserViews, settings, keybindings } = services;
+const { hosts, ptyHost, browserViews, settings, keybindings } = services;
 
 /**
  * Opens a main window. Each window shows its own page, so the user can see one view in a window and another view in a
@@ -152,9 +152,9 @@ function sendShortcut(action: ShortcutAction, window: BrowserWindow | undefined 
 /** Stops all terminal sessions and the PTY host after the user confirms, then quits. */
 function quitAndStop(): Promise<void> {
     return quitAndStopSessions({
-        sessions: async () => (terminals.isConnected() ? terminals.list().catch(() => []) : []),
+        sessions: async () => (hosts.local.terminals.isConnected() ? hosts.local.terminals.list().catch(() => []) : []),
         confirm: request => services.confirm.ask(request),
-        shutdownHost: () => terminals.shutdownHost(),
+        shutdownHost: () => ptyHost.shutdownHost(),
         quit: () => app.quit()
     });
 }
@@ -311,7 +311,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
     // The terminal sessions stay in the PTY host. Only the connection closes.
-    terminals.dispose();
+    ptyHost.dispose();
     void services.remote.stop();
     services.usage.stop();
     services.staleShells.stop();
