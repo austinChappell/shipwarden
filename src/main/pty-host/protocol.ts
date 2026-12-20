@@ -67,6 +67,29 @@ export interface PtyHostHello {
     pid: number;
     /** The number of sessions with a running process. */
     liveSessions: number;
+    /**
+     * The number of apps that are connected to the host, with the app that sends the `hello`. An app that waits for its
+     * `hello` also counts. A host of an older build does not send it.
+     */
+    apps?: number;
+}
+
+/**
+ * The params of `shutdown`. Without params, the host always stops. With a condition, the host stops only when the
+ * condition is true at the time of the call, so a session or an app that comes after a `list` is safe.
+ */
+export interface PtyHostShutdownParams {
+    /** Stop only when no other app is connected. */
+    onlyIfAlone?: boolean;
+    /** Stop only when no session has a running process. */
+    onlyIfNoSessions?: boolean;
+}
+
+/** The answer of `shutdown`. A host of an older build gives no answer, and it always stops. */
+export interface PtyHostShutdownResult {
+    stopped: boolean;
+    /** Why the host did not stop. */
+    reason?: string;
 }
 
 export interface PtyHostCreateParams {

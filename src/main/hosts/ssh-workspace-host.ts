@@ -1,0 +1,657 @@
+import { posix } from 'path';
+import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
+import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
+import { maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
+import { HostMethods } from '../pty-host/protocol';
+import { PtyHostClient } from '../pty-host/pty-host-client';
+import type { TerminalEvents } from '../terminal/terminal-manager';
+import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
+import { shellQuote } from './ssh-args';
+import type { HostChannel, HostTransport } from './ssh-channel';
+import type { TerminalRouter } from './terminal-router';
+import type { HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+
+/** The time between two `hello` pings on a connected link. */
+export const PING_INTERVAL_MS = 30_000;
+/** A ping without an answer in this time means that the link is down. */
+export const PING_TIMEOUT_MS = 10_000;
+/** The waits before the first retries. After them, the host is offline, and the app tries each `STEADY_RETRY_MS`. */
+export const RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 16_000];
+export const STEADY_RETRY_MS = 30_000;
+/** The time for the `hello` and the `list` of a new channel. */
+const ATTACH_TIMEOUT_MS = 30_000;
+/**
+ * The time for a `list` on a connected link. After it, the list gives the last known sessions. So a stalled link does
+ * not stop the callers that also need the local sessions.
+ */
+export const LIST_TIMEOUT_MS = 3000;
+/** A large upload on a VPN can be slow. */
+const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
+export interface HostTiming {
+    pingIntervalMs: number;
+    pingTimeoutMs: number;
+    retryDelaysMs: readonly number[];
+    steadyRetryMs: number;
+    attachTimeoutMs: number;
+    listTimeoutMs: number;
+}
+
+const DEFAULT_TIMING: HostTiming = {
+    pingIntervalMs: PING_INTERVAL_MS,
+    pingTimeoutMs: PING_TIMEOUT_MS,
+    retryDelaysMs: RETRY_DELAYS_MS,
+    steadyRetryMs: STEADY_RETRY_MS,
+    attachTimeoutMs: ATTACH_TIMEOUT_MS,
+    listTimeoutMs: LIST_TIMEOUT_MS
+};
+
+/** Returns the wait before a retry. `failures` is the number of failed tries in a row before this retry. */
+export function retryDelay(failures: number, timing: Pick<HostTiming, 'retryDelaysMs' | 'steadyRetryMs'> = DEFAULT_TIMING): number {
+    return timing.retryDelaysMs[failures] ?? timing.steadyRetryMs;
+}
+
+/**
+ * The state that a new host of the same ID takes from the old host, when `SshHosts.sync` replaces it. With it, the first
+ * connect of the new host is a reconnect: the page gets the exits, the agent states, and the output that it missed.
+ */
+export interface HostCarryOver {
+    sessions: TerminalSession[];
+    seqs: [string, number][];
+    outdatedBuilds: [string, string][];
+    everConnected: boolean;
+}
+
+export interface SshWorkspaceHostOptions {
+    /** The ID of the host in `hosts.json`. */
+    id: string;
+    /** The name of the host in messages. */
+    name: string;
+    transport: HostTransport;
+    /** The events of the sessions of the host. The app gives the same functions as for the local PTY host. */
+    events: TerminalEvents;
+    /**
+     * Called after a reconnect for each session that has output that the app did not get. The tab shows the replay in
+     * place of its screen. It ignores the live chunks with a sequence number that is not larger than `replay.seq`.
+     */
+    replay?(id: string, replay: TerminalReplay): void;
+    /**
+     * Called after each connect, also the first, with all sessions of the host. After an app restart, the page knows
+     * the remote sessions only from this call.
+     */
+    onSessions?(sessions: TerminalSession[]): void;
+    /** Called when the state changes. `error` tells why the last try failed. */
+    onState?(state: HostConnectionState, error: string | undefined): void;
+    /** Records the host of each session. */
+    router?: TerminalRouter;
+    /** The state of the old host that this host replaces. */
+    carryOver?: HostCarryOver;
+    /** Only the tests change it. */
+    timing?: Partial<HostTiming>;
+}
+
+/** Rejects when the promise does not settle in time. */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** JSON has no `undefined` and no functions. A progress callback does not go to the host, and the host gets `null`. */
+function toWire(value: unknown): unknown {
+    return value === undefined || typeof value === 'function' ? null : value;
+}
+
+/**
+ * Returns the worktree methods of a host. A call sends `worktrees/<method>` with the arguments by position.
+ * The runtime runs the same `GitWorktreeService` and has the same allow list (`WORKTREE_METHODS`).
+ * Progress callbacks (the `onStep` of `create` and the `onItem` of `copyIgnored`) do not go to the host.
+ */
+export function worktreeProxy(request: (method: string, params: unknown[]) => Promise<unknown>): HostWorktrees {
+    const proxy: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+    for (const name of WORKTREE_METHODS) {
+        proxy[name] = (...args) => request(worktreeMethod(name), args.map(toWire));
+    }
+    return proxy as unknown as HostWorktrees;
+}
+
+/**
+ * The services of one SSH host (`docs/ssh-hosts-design.md`, sections 5, 6, and 8). The terminals and the worktrees use
+ * one JSON-RPC connection on the stdin and stdout of `ssh host swr connect`. Large data uses a second `ssh` command on
+ * the same ControlMaster.
+ *
+ * The host watches the link: a `hello` ping each 30 seconds must get an answer in 10 seconds. When the link drops,
+ * the host tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. After a reconnect, it calls `list`,
+ * sends the agent states that the app missed (one time for each session), and calls `replay` for each open session.
+ */
+export class SshWorkspaceHost implements WorkspaceHost {
+    readonly id: string;
+    readonly terminals: HostTerminals;
+    readonly worktrees: HostWorktrees;
+    /** The `hello` answer of the daemon on the last connection. */
+    hello: RuntimeHello | undefined;
+    /** Why the last try failed, or why the link dropped. */
+    lastError: string | undefined;
+
+    private currentState: HostConnectionState = 'offline';
+    private readonly hostEvents: TerminalEvents;
+    private readonly timing: HostTiming;
+    private readonly client: PtyHostClient;
+    private channel: HostChannel | undefined;
+    private connection: MessageConnection | undefined;
+    /** True after the client got the connection. The client gets each connection only one time. */
+    private handedOver = false;
+    private token = '';
+    private everConnected = false;
+    private failures = 0;
+    private stopped = true;
+    private connecting: Promise<void> | undefined;
+    private retryTimer: ReturnType<typeof setTimeout> | undefined;
+    private pingTimer: ReturnType<typeof setTimeout> | undefined;
+    /** The last known sessions of the host. The app compares them with the `list` after a reconnect. */
+    private readonly sessions = new Map<string, TerminalSession>();
+    /** The sequence number of the last output chunk that the app got, for each session. */
+    private readonly seqs = new Map<string, number>();
+    /** The links to the daemons of older builds, which keep their running sessions. */
+    private readonly outdated = new Set<OutdatedDaemon>();
+    /** The outdated daemon of each of its sessions. The other sessions are on the daemon of the current build. */
+    private readonly outdatedOwners = new Map<string, OutdatedDaemon>();
+    /** The build of each session of an outdated daemon. It stays when the link drops, so a failed link keeps the sessions. */
+    private readonly outdatedBuilds = new Map<string, string>();
+
+    constructor(private readonly options: SshWorkspaceHostOptions) {
+        this.id = options.id;
+        this.timing = { ...DEFAULT_TIMING, ...options.timing };
+        const { events } = options;
+        // The same functions get the events of the current daemon and of the outdated daemons.
+        const hostEvents: TerminalEvents = {
+            data: (id, data, seq) => {
+                this.seqs.set(id, seq);
+                events.data(id, data, seq);
+            },
+            exit: (id, exitCode) => {
+                const session = this.sessions.get(id);
+                if (session) this.sessions.set(id, { ...session, exited: true, exitCode });
+                this.seqs.delete(id);
+                this.outdatedOwners.delete(id);
+                this.outdatedBuilds.delete(id);
+                options.router?.forget(id);
+                events.exit(id, exitCode);
+            },
+            agentState: (id, update) => {
+                const session = this.sessions.get(id);
+                if (session) {
+                    this.sessions.set(id, { ...session, agentState: update.state, agentMessage: update.message, agentWaitFor: update.waitFor });
+                }
+                events.agentState(id, update);
+            },
+            commandEnd: (id, exitCode) => events.commandEnd?.(id, exitCode)
+        };
+        this.hostEvents = hostEvents;
+        this.client = new PtyHostClient({
+            // The label of the link in the log. The client opens no socket with the connect option.
+            socketPath: `sw-ssh://${options.id}`,
+            hostScript: '',
+            logPath: '',
+            buildId: 'remote',
+            connect: async () => this.handOver(),
+            helloParams: () => ({ token: this.token }),
+            events: hostEvents
+        });
+        const terminals: HostTerminals = {
+            create: async (createOptions, env) => {
+                const session = await this.client.create(createOptions, env);
+                this.sessions.set(session.id, session);
+                return session;
+            },
+            list: () => this.listSessions(),
+            replay: id => this.ownerOf(id).replay(id),
+            kill: async id => {
+                await this.ownerOf(id).kill(id);
+                this.sessions.delete(id);
+                this.seqs.delete(id);
+                this.outdatedOwners.delete(id);
+                this.outdatedBuilds.delete(id);
+            },
+            killWorktree: async worktreePath => {
+                await Promise.all([
+                    this.client.killWorktree(worktreePath),
+                    ...[...this.outdated].map(daemon => daemon.killWorktree(worktreePath).catch(() => undefined))
+                ]);
+            },
+            write: (id, data) => this.ownerOf(id).write(id, data),
+            resize: (id, cols, rows) => this.ownerOf(id).resize(id, cols, rows),
+            isConnected: () => this.currentState === 'connected'
+        };
+        this.terminals = options.router ? options.router.track(() => this, terminals) : terminals;
+        const { carryOver } = options;
+        if (carryOver) {
+            this.everConnected = carryOver.everConnected;
+            for (const session of carryOver.sessions) {
+                this.sessions.set(session.id, session);
+                // The tabs send their input to this host now. The old host is disposed.
+                options.router?.record(session.id, this);
+            }
+            carryOver.seqs.forEach(([id, seq]) => this.seqs.set(id, seq));
+            carryOver.outdatedBuilds.forEach(([id, build]) => this.outdatedBuilds.set(id, build));
+        }
+        this.worktrees = worktreeProxy((method, params) => this.request(method, params));
+    }
+
+    get state(): HostConnectionState {
+        return this.currentState;
+    }
+
+    /**
+     * Returns the last known state of a session. It sends no request. The events, the lists, and the reconcile keep the
+     * state current. Use it for a frequent lookup, for example at each agent state event.
+     */
+    knownSession(id: string): TerminalSession | undefined {
+        return this.sessions.get(id);
+    }
+
+    /** Starts the connection. The host then keeps it and connects again when the link drops. */
+    start(): Promise<void> {
+        if (!this.stopped) return this.connecting ?? Promise.resolve();
+        this.stopped = false;
+        this.failures = 0;
+        this.setState(this.everConnected ? 'reconnecting' : 'connecting');
+        return this.connectNow();
+    }
+
+    /**
+     * Tries again at once, for example after the Mac wakes or when the network changes. A connected host sends a ping,
+     * because the link can be down before `ssh` sees it.
+     */
+    retryNow(): void {
+        if (this.stopped) return;
+        if (this.currentState === 'connected') {
+            void this.ping();
+            return;
+        }
+        this.failures = 0;
+        void this.connectNow();
+    }
+
+    /**
+     * Stops the daemons of older builds and their sessions. The daemon of the current build continues to run.
+     * Returns the number of sessions that stopped.
+     */
+    async shutdownOutdated(): Promise<number> {
+        const daemons = [...this.outdated];
+        let stopped = 0;
+        await Promise.all(
+            daemons.map(async daemon => {
+                const running = await daemon.shutdown();
+                if (!running) return;
+                stopped += running.length;
+                running.forEach(id => this.hostEvents.exit(id, -1));
+            })
+        );
+        return stopped;
+    }
+
+    /** Stops the connection and the retries. The daemon and its sessions continue to run on the host. */
+    stop(): void {
+        this.stopped = true;
+        clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        clearTimeout(this.pingTimer);
+        this.dropLink();
+        this.setState('offline');
+    }
+
+    /** Returns the state that a new host of the same ID takes over. Call it before `dispose`. */
+    handOff(): HostCarryOver {
+        return {
+            sessions: [...this.sessions.values()],
+            seqs: [...this.seqs],
+            outdatedBuilds: [...this.outdatedBuilds],
+            everConnected: this.everConnected
+        };
+    }
+
+    /** Stops the connection, and closes the client for good. */
+    dispose(): void {
+        this.stop();
+        this.client.dispose();
+    }
+
+    /**
+     * Writes a file on the host through a second `ssh` command on the same ControlMaster. So a large file does not stop
+     * the terminal output. The write is atomic: a temporary file, then a rename.
+     * @throws An `Error` when `ssh` fails or the host cannot write the file.
+     */
+    async upload(remotePath: string, data: Buffer | string): Promise<void> {
+        if (!remotePath.startsWith('/')) {
+            throw new Error(`The path "${remotePath}" on the host is not absolute. Use a path that starts with "/".`);
+        }
+        const target = shellQuote(remotePath);
+        const script = `set -e; mkdir -p ${shellQuote(posix.dirname(remotePath))}; tmp=$(mktemp ${target}.XXXXXX); cat > "$tmp"; mv "$tmp" ${target}`;
+        const result = await this.options.transport.run(`sh -c ${shellQuote(script)}`, { input: data, timeoutMs: UPLOAD_TIMEOUT_MS });
+        if (result.error) throw new Error(result.error.message);
+        if (result.code !== 0) {
+            const detail = result.stderr.trim().split('\n').at(-1) ?? '';
+            throw new Error(`ShipWarden cannot write ${remotePath} on "${this.options.name}" (exit code ${result.code}).${detail ? ` ${detail}` : ''}`);
+        }
+    }
+
+    private setState(state: HostConnectionState): void {
+        if (state === this.currentState) return;
+        this.currentState = state;
+        this.options.onState?.(state, state === 'connected' ? undefined : this.lastError);
+    }
+
+    /** The error of a call while the host is not connected. */
+    private notConnected(): Error {
+        const state = HOST_CONNECTION_STATE_LABELS[this.currentState].toLowerCase();
+        const reason = this.lastError ? ` ${this.lastError}` : '';
+        return new Error(`The host "${this.options.name}" is ${state}. Try again when it is connected.${reason}`);
+    }
+
+    /** Gives the new connection to the PTY host client, one time. */
+    private handOver(): MessageConnection {
+        if (!this.connection || this.handedOver) throw this.notConnected();
+        this.handedOver = true;
+        return this.connection;
+    }
+
+    private async request(method: string, params: unknown[]): Promise<unknown> {
+        const connection = this.connection;
+        if (!connection || this.currentState !== 'connected') throw this.notConnected();
+        return connection.sendRequest(method, ParameterStructures.byPosition, ...params);
+    }
+
+    /**
+     * Keeps the sessions of a `list`, and records this host as their host in the router. A normal list only adds and
+     * updates sessions: a list on a link that drops gives no sessions, and that must not clear the sessions that the
+     * reconcile compares. Only the reconcile replaces them. A replace also removes the old router records of this host
+     * ID, for example of a host that `SshHosts.sync` replaced.
+     */
+    private remember(sessions: TerminalSession[], replace = false): TerminalSession[] {
+        const { router } = this.options;
+        if (replace) {
+            this.sessions.clear();
+            router?.forgetHost(this.id);
+        }
+        sessions.forEach(session => {
+            this.sessions.set(session.id, session);
+            router?.record(session.id, this);
+        });
+        return sessions;
+    }
+
+    /**
+     * Returns the sessions of the host. A host that is not connected gives its last known sessions, so the tabs keep
+     * their last screen. A list that fails or does not answer in time also gives them.
+     */
+    private async listSessions(): Promise<TerminalSession[]> {
+        if (this.currentState !== 'connected') return [...this.sessions.values()];
+        try {
+            return this.remember(await withTimeout(this.listAll(), this.timing.listTimeoutMs, 'The host did not answer the list.'));
+        } catch (error) {
+            console.warn(`[hosts] The list of "${this.options.name}" failed: ${error instanceof Error ? error.message : String(error)}`);
+            return [...this.sessions.values()];
+        }
+    }
+
+    /** The sessions of the current daemon and of the outdated daemons. An outdated daemon that fails gives its last known sessions. */
+    private async listAll(): Promise<TerminalSession[]> {
+        const lists = await Promise.all([
+            this.client.list(),
+            ...[...this.outdated].map(daemon =>
+                daemon.list().catch(() => [...this.sessions.values()].filter(session => this.outdatedOwners.get(session.id) === daemon))
+            )
+        ]);
+        return lists.flat();
+    }
+
+    /** Returns the client of the daemon that has the session. */
+    private ownerOf(id: string): Pick<PtyHostClient, 'replay' | 'kill' | 'write' | 'resize'> {
+        const daemon = this.outdatedOwners.get(id);
+        return daemon && !daemon.isClosed ? daemon : this.client;
+    }
+
+    /**
+     * Finds the daemons of older builds on the host (`docs/ssh-hosts-design.md`, section 4). The app keeps a link to each
+     * daemon with running sessions, and returns these sessions with `hostOutdated`. It stops a daemon without running
+     * sessions. An error does not stop the connect: the app then keeps the last known sessions of that daemon.
+     */
+    private async discoverOutdated(hello: RuntimeHello, token: string): Promise<TerminalSession[]> {
+        const { transport, name } = this.options;
+        if (!transport.openBuild) return [];
+        const result = await transport.run(`sh -c ${shellQuote(listSocketsScript(hello.home))}`, { timeoutMs: this.timing.attachTimeoutMs });
+        if (result.error || result.code !== 0) {
+            console.warn(`[hosts] ShipWarden cannot list the runtime sockets on "${name}": ${result.error?.message ?? result.stderr.trim()}`);
+            return [];
+        }
+        const platform = hello.platform.split('-')[0] as NodeJS.Platform;
+        const folder = (uid: number) => runtimeSocketFolder(hello.home, uid, maxSocketPathBytes(platform));
+        const sessions: TerminalSession[] = [];
+        for (const socket of parseSockets(result.stdout, folder, hello.buildId)) {
+            let daemon: OutdatedDaemon | undefined;
+            try {
+                const channel = await transport.openBuild(socket.buildId, socket.socketPath);
+                daemon = new OutdatedDaemon({
+                    buildId: socket.buildId,
+                    channel,
+                    token,
+                    events: this.hostEvents,
+                    onClosed: closed => this.outdated.delete(closed)
+                });
+                const listed = await withTimeout(daemon.list(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
+                if (daemon.running.size === 0) {
+                    // Only close the link. Without apps, the daemon stops after its idle time. Another app keeps it.
+                    console.log(`[hosts] The runtime of build ${socket.buildId} on "${name}" has no running sessions. The app disconnects.`);
+                    daemon.close();
+                    continue;
+                }
+                const others = await withTimeout(daemon.otherApps(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
+                if (others !== 0) {
+                    // Another app uses this daemon, for example an app of another build on the same login. Its sessions
+                    // are not outdated, and this app must not stop them.
+                    console.log(`[hosts] Another app uses the runtime of build ${socket.buildId} on "${name}". The app does not show its sessions.`);
+                    daemon.close();
+                    continue;
+                }
+                console.log(`[hosts] The runtime of build ${socket.buildId} on "${name}" has ${daemon.running.size} running sessions. It keeps them.`);
+                this.outdated.add(daemon);
+                for (const session of listed) {
+                    this.outdatedOwners.set(session.id, daemon);
+                    this.outdatedBuilds.set(session.id, socket.buildId);
+                }
+                sessions.push(...listed);
+            } catch (error) {
+                daemon?.close();
+                // Keep the last known sessions of the daemon. The reconcile then does not report them as ended.
+                sessions.push(...[...this.sessions.values()].filter(session => this.outdatedBuilds.get(session.id) === socket.buildId));
+                console.warn(
+                    `[hosts] No link to the runtime of build ${socket.buildId} on "${name}": ${error instanceof Error ? error.message : String(error)}`
+                );
+            }
+        }
+        return sessions;
+    }
+
+    private connectNow(): Promise<void> {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        this.connecting ??= this.tryConnect().finally(() => {
+            this.connecting = undefined;
+        });
+        return this.connecting;
+    }
+
+    private async tryConnect(): Promise<void> {
+        let channel: HostChannel | undefined;
+        try {
+            // The open can install the runtime, which makes the token file. So the token comes after it.
+            channel = await this.options.transport.open();
+            const token = await this.options.transport.token();
+            if (this.stopped) {
+                channel.close();
+                return;
+            }
+            const opened = channel;
+            this.token = token;
+            this.channel = opened;
+            this.connection = createMessageConnection(new StreamMessageReader(opened.output), new StreamMessageWriter(opened.input));
+            this.handedOver = false;
+            void opened.closed.then(reason => this.onClosed(opened, reason));
+            const connection = this.connection;
+            // The list makes the client take the connection and send `hello` with the token.
+            const sessions = await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.');
+            // A second `hello` gives the facts of the host. It also shows that the link is still up after the list.
+            this.hello = await withTimeout(
+                connection.sendRequest<RuntimeHello>(HostMethods.hello, { token }),
+                this.timing.attachTimeoutMs,
+                'The runtime on the host did not answer.'
+            );
+            if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
+            const outdated = await this.discoverOutdated(this.hello, token);
+            if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
+            const reconnect = this.everConnected;
+            this.everConnected = true;
+            this.failures = 0;
+            this.lastError = undefined;
+            this.setState('connected');
+            this.schedulePing();
+            await this.reconcile([...sessions, ...outdated], reconnect);
+            this.options.onSessions?.([...this.sessions.values()]);
+        } catch (error) {
+            if (this.stopped) return;
+            this.lastError = error instanceof Error ? error.message : String(error);
+            console.warn(`[hosts] ShipWarden cannot connect to "${this.options.name}": ${this.lastError}`);
+            if (channel && this.channel === channel) this.dropLink();
+            else channel?.close();
+            this.scheduleRetry();
+        }
+    }
+
+    /** Closes the channel and the connection, and resets the client. It reports no exits: the host keeps the sessions. */
+    private dropLink(): void {
+        clearTimeout(this.pingTimer);
+        const channel = this.channel;
+        this.channel = undefined;
+        this.connection?.dispose();
+        this.connection = undefined;
+        this.client.reset();
+        channel?.close();
+        // The links to the outdated daemons use the same SSH connection. The next connect finds the daemons again.
+        [...this.outdated].forEach(daemon => daemon.close());
+        this.outdatedOwners.clear();
+    }
+
+    private onClosed(channel: HostChannel, reason: string): void {
+        if (channel !== this.channel) return;
+        this.lastError ??= reason;
+        console.warn(`[hosts] The link to "${this.options.name}" dropped: ${reason}`);
+        this.dropLink();
+        if (this.stopped || this.connecting) {
+            // A try that runs now fails and schedules the retry.
+            return;
+        }
+        this.setState('reconnecting');
+        this.scheduleRetry();
+    }
+
+    private scheduleRetry(): void {
+        if (this.stopped || this.retryTimer) return;
+        const delay = retryDelay(this.failures, this.timing);
+        this.failures += 1;
+        if (this.failures > this.timing.retryDelaysMs.length) {
+            this.setState('offline');
+        } else {
+            this.setState(this.everConnected ? 'reconnecting' : 'connecting');
+        }
+        this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined;
+            void this.connectNow();
+        }, delay);
+    }
+
+    private schedulePing(): void {
+        clearTimeout(this.pingTimer);
+        this.pingTimer = setTimeout(() => void this.ping(), this.timing.pingIntervalMs);
+    }
+
+    /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */
+    private async ping(): Promise<void> {
+        const connection = this.connection;
+        const channel = this.channel;
+        if (!connection || !channel || this.currentState !== 'connected') return;
+        clearTimeout(this.pingTimer);
+        try {
+            await withTimeout(
+                connection.sendRequest(HostMethods.hello, { token: this.token }),
+                this.timing.pingTimeoutMs,
+                `The host did not answer in ${Math.round(this.timing.pingTimeoutMs / 1000)} seconds.`
+            );
+            if (this.channel === channel) this.schedulePing();
+        } catch (error) {
+            if (this.channel !== channel) return;
+            this.lastError = error instanceof Error ? error.message : String(error);
+            // The close of the channel starts the reconnect.
+            channel.close();
+            this.onClosed(channel, this.lastError);
+        }
+    }
+
+    /**
+     * Compares the sessions after a reconnect with the sessions before it. The app gets:
+     * - an exit for each session that ended while the link was down,
+     * - the last agent state of each session whose state changed, one time, so the page shows the notifications that it
+     *   missed (for example a "Waiting for approval" from the night),
+     * - the replay of each open session with output that it did not get.
+     */
+    private async reconcile(sessions: TerminalSession[], reconnect: boolean): Promise<void> {
+        const before = new Map(this.sessions);
+        this.remember(sessions, true);
+        if (!reconnect) return;
+        const { events } = this.options;
+        const now = new Map(sessions.map(session => [session.id, session]));
+        const open: string[] = [];
+        for (const [id, old] of before) {
+            const session = now.get(id);
+            if (!session) {
+                // The daemon restarted, for example after a reboot of the host. The session does not exist now.
+                if (!old.exited) events.exit(id, -1);
+                this.seqs.delete(id);
+                this.options.router?.forget(id);
+                continue;
+            }
+            if (session.exited) {
+                if (!old.exited) events.exit(id, session.exitCode ?? -1);
+                continue;
+            }
+            open.push(id);
+            if (
+                session.agentState &&
+                (session.agentState !== old.agentState || session.agentMessage !== old.agentMessage || session.agentWaitFor !== old.agentWaitFor)
+            ) {
+                events.agentState(id, {
+                    state: session.agentState,
+                    ...(session.agentMessage ? { message: session.agentMessage } : {}),
+                    ...(session.agentWaitFor ? { waitFor: session.agentWaitFor } : {}),
+                    ...(session.agentModel ? { model: session.agentModel } : {}),
+                    ...(session.agentTranscript ? { transcript: session.agentTranscript } : {}),
+                    at: session.agentStateAt ?? Date.now()
+                });
+            }
+        }
+        for (const id of open) {
+            try {
+                const replay = await this.ownerOf(id).replay(id);
+                if (replay.seq > (this.seqs.get(id) ?? -1)) {
+                    this.seqs.set(id, replay.seq);
+                    this.options.replay?.(id, replay);
+                }
+            } catch (error) {
+                console.warn(`[hosts] No replay of ${id} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+    }
+}

@@ -1,3 +1,4 @@
+import type { HostConnectionState } from '@shared/hosts';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { LOCAL_HOST } from '@shared/workspace-path';
 import type { GitWorktreeService } from '../worktrees/git-worktree-service';
@@ -37,7 +38,7 @@ export type HostWorktrees = Remote<GitWorktreeService>;
 export interface WorkspaceHost {
     /** `local` for this Mac. Else the ID of an entry in `hosts.json`. */
     readonly id: typeof LOCAL_HOST | (string & {});
-    readonly state: 'connected' | 'connecting' | 'offline';
+    readonly state: HostConnectionState;
     readonly terminals: HostTerminals;
     readonly worktrees: HostWorktrees;
 }

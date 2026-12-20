@@ -1,11 +1,13 @@
 import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { connect } from 'net';
+import { createMessageConnection, SocketMessageReader, SocketMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { PtyHostClient } from './pty-host-client';
 import { PtyHostServer } from './pty-host-server';
-import { buildSocketPath, ptyHostSocketFolder } from './protocol';
+import { buildSocketPath, ptyHostSocketFolder, type PtyHostHello, type PtyHostShutdownResult } from './protocol';
 
 const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
 
@@ -197,6 +199,38 @@ describe('PTY host', () => {
         await client.shutdownHost();
         await until(() => idle.count === 1);
         expect(client.isConnected()).toBe(false);
+    });
+
+    it('tells the number of apps, and refuses a conditional stop while another app or a session needs the host', async () => {
+        const idle = { count: 0 };
+        const { spawnHost } = setup('build-1', idle);
+        const socketPath = buildSocketPath(folder, 'build-1');
+        spawnHost(socketPath, 'build-1');
+        await until(() => existsSync(socketPath));
+        const open = async (): Promise<MessageConnection> => {
+            const socket = connect(socketPath);
+            await new Promise(resolve => socket.once('connect', resolve));
+            const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
+            connection.listen();
+            return connection;
+        };
+        const app = await open();
+        const other = await open();
+        expect((await app.sendRequest<PtyHostHello>('hello')).apps).toBe(2);
+        const alone = { onlyIfAlone: true, onlyIfNoSessions: true };
+        expect(await app.sendRequest<PtyHostShutdownResult>('shutdown', alone)).toEqual({ stopped: false, reason: '1 other apps are connected.' });
+
+        other.dispose();
+        // The other app is gone after its socket closes.
+        let apps = 2;
+        while (apps > 1) apps = (await app.sendRequest<PtyHostHello>('hello')).apps ?? 0;
+        const session = await app.sendRequest<{ id: string }>('create', { options: { cwd: tmpdir(), title: 'shell', cols: 80, rows: 24 }, env: SHELL_ENV });
+        expect(await app.sendRequest<PtyHostShutdownResult>('shutdown', alone)).toEqual({ stopped: false, reason: '1 sessions are running.' });
+
+        await app.sendRequest('kill', session.id);
+        expect(await app.sendRequest<PtyHostShutdownResult>('shutdown', alone)).toEqual({ stopped: true });
+        await until(() => idle.count === 1);
+        app.dispose();
     });
 
     it('does not start a host only to stop it', async () => {

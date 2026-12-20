@@ -279,6 +279,18 @@ sends no events to an app before a correct `hello`, and it closes a connection w
   3. The app makes the `token` file (mode 0600) when it is missing, and sets the time of the build folder to now.
 - An upgrade follows the PTY host rule. A new app connects to the runtime of its own build. A runtime of an older build
   keeps its running sessions, and the app shows them with `hostOutdated`. It stops when it has no running session.
+- At each connect, `SshWorkspaceHost` lists the `runtime-v<protocol>-*.sock` files in the socket folder of the host.
+  For each socket of another build, it runs `swr connect <socket>` of that build (`OutdatedDaemon` in
+  `src/main/hosts/outdated-daemon.ts`). Input, resize, replay, and kill of a session go to the daemon that has it.
+- Two apps of different builds can use the same host login, for example a release and `npm run dev`. So the app never
+  stops a daemon that another app uses:
+  - The `hello` answer has `apps`, the number of connected apps. The app does not show the sessions of a daemon that
+    another app uses.
+  - A daemon without running sessions gets no `shutdown`. The app only closes its link, and the daemon stops after its
+    idle time when no app is connected.
+  - After the last session of a daemon ends, the app closes its link in the same way.
+  - "Stop" in an outdated tab sends `shutdown` with `onlyIfAlone`. The daemon refuses it while another app is
+    connected. A daemon that does not tell `apps` gets no `shutdown`.
 - The app removes the folders of old builds when no daemon of that build runs and the folder is older than 14 days.
   The time of a folder is the time of its last install. A process of a build has the path of its `runtime.js` in
   `/proc/<pid>/cmdline`, so the app looks there. The app also removes a Node version that no remaining build links to,
@@ -384,6 +396,13 @@ replace `spawnHost`, so this is a small change.
   sequence number, so the tab drops the chunks that it already has. This is the same code as a window reload today.
 - Each remote worktree, tab, and the host row show the state: "Connecting", "Connected", "Reconnecting", or
   "Offline". The tabs of an offline host keep their last screen and do not take input.
+- A host is "Connecting" until its first connection works, and "Reconnecting" after a drop. When the 5 quick retries
+  fail, the host is "Offline", and the app tries again each 30 seconds.
+- `SshWorkspaceHost` (`src/main/hosts/ssh-workspace-host.ts`) does this work. `SshHosts` keeps one for each host of
+  `hosts.json`, and watches the network addresses only while the app has hosts. Electron has no network event in the
+  main process, so the app reads the addresses each 5 seconds.
+- After a reconnect, the host gives the replay of each session with new output to a callback. The tabs use it when the
+  page shows remote sessions (step 9 of the plan).
 
 ## 6. Keep the agents alive on Linux
 
@@ -427,7 +446,9 @@ Mac. tmux adds a dependency and a second terminal emulator in the output path.
 - MCP and CLI calls from agents fail while no app is connected (section 7).
 - The daemon stops only when no app is connected and no session runs, after the idle time of today (10 seconds).
 - Notifications: the runtime cannot send a macOS notification. When the link comes back, the app compares the old and
-  the new states and sends the notifications that it missed, once per session.
+  the new states and sends the notifications that it missed, once per session. It sends the last agent state of each
+  changed session as one agent state event, so the page shows the notification as for a live change. A session that
+  ended while the link was down gets its exit event.
 
 ## 7. Agent hooks, MCP, and the CLI on the host
 
