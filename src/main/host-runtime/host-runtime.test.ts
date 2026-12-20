@@ -12,7 +12,7 @@ import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { connectToDaemon, runBridge } from './bridge';
 import { startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
-import { canUseSystemd, daemonEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
+import { canUseSystemd, daemonEnv, detachedEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
 import { runtimePaths, runtimeSocketFolder, runtimeSocketPath, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
 
 const TOKEN = 'a'.repeat(48);
@@ -168,6 +168,26 @@ describe('the start of the daemon', () => {
         expect(daemonEnv({ PATH: '/bin', SSH_AUTH_SOCK: '/tmp/agent', SHIPWARDEN_WORKTREES_DIR: '/w' })).toEqual({
             PATH: '/bin',
             SHIPWARDEN_WORKTREES_DIR: '/w'
+        });
+    });
+
+    it('gives the detached daemon only the login variables and the variables of the command', () => {
+        const bridgeEnv = {
+            HOME: '/home/a',
+            USER: 'a',
+            LOGNAME: 'a',
+            SHELL: '/bin/bash',
+            PATH: '/old',
+            SSH_AUTH_SOCK: '/tmp/agent',
+            SSH_CONNECTION: '1.2.3.4 22 5.6.7.8 22',
+            SHIPWARDEN_AGENT_KEY: 'key'
+        };
+        expect(detachedEnv(bridgeEnv, daemonEnv({ PATH: '/bin', SSH_AUTH_SOCK: '/tmp/agent' }))).toEqual({
+            HOME: '/home/a',
+            USER: 'a',
+            LOGNAME: 'a',
+            SHELL: '/bin/bash',
+            PATH: '/bin'
         });
     });
 });

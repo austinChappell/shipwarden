@@ -82,6 +82,25 @@ export function daemonEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 /**
+ * The variables of the login that a systemd user unit also gets from the user manager.
+ * The detached daemon gets only these variables of the bridge, plus `command.env`. It does not get `SSH_AUTH_SOCK` or
+ * other variables of one SSH session. Else each later app on the host uses the agent of the first SSH session.
+ */
+const LOGIN_ENV_KEYS = ['HOME', 'USER', 'LOGNAME', 'SHELL'];
+
+/** Returns the environment of the detached daemon. It is the same environment as the environment of the systemd unit. */
+export function detachedEnv(env: NodeJS.ProcessEnv, commandEnv: Record<string, string>): Record<string, string> {
+    const result: Record<string, string> = {};
+    for (const key of LOGIN_ENV_KEYS) {
+        const value = env[key];
+        if (value) {
+            result[key] = value;
+        }
+    }
+    return { ...result, ...commandEnv };
+}
+
+/**
  * Starts the daemon in a new session with `nohup`. The daemon is not in the session of the SSH login,
  * so it gets no SIGHUP when the login ends. (`detached` makes Node call setsid.)
  * @throws An `Error` when the process does not start.
@@ -90,10 +109,11 @@ export function startDetached(command: DaemonCommand, nohup: boolean): Promise<v
     mkdirSync(dirname(command.logPath), { recursive: true });
     const log = openSync(command.logPath, 'a', 0o600);
     const args = [command.script, 'daemon', command.socketPath];
+    const env = detachedEnv(process.env, command.env);
     return new Promise((resolve, reject) => {
         const child = nohup
-            ? spawn('nohup', [command.node, ...args], { detached: true, stdio: ['ignore', log, log], env: { ...process.env, ...command.env } })
-            : spawn(command.node, args, { detached: true, stdio: ['ignore', log, log], env: { ...process.env, ...command.env } });
+            ? spawn('nohup', [command.node, ...args], { detached: true, stdio: ['ignore', log, log], env })
+            : spawn(command.node, args, { detached: true, stdio: ['ignore', log, log], env });
         child.once('spawn', () => {
             closeSync(log);
             child.unref();

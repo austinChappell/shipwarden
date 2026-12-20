@@ -363,6 +363,9 @@ order:
 2. **`setsid` and `nohup`.** When systemd has no user manager, or linger is off, the bridge starts
    `setsid nohup swr daemon <socket> >> <log> 2>&1 < /dev/null &`. The daemon is not in the session of the SSH login,
    so it gets no SIGHUP.
+   - The daemon gets the same environment as the systemd unit: `HOME`, `USER`, `LOGNAME`, and `SHELL` of the login,
+     plus `PATH`, `LANG`, and `SHIPWARDEN_WORKTREES_DIR`. It does not get `SSH_AUTH_SOCK` or other variables of one SSH
+     session. Else each later app on the host uses the agent of the first SSH session.
    - With logind `KillUserProcesses=yes` (the default on some distributions), the end of the last session stops this
      process. The preflight check reads the logind setting and warns: "Agents stop when you log out of the host. Run
      `loginctl enable-linger` on the host to keep them alive."
