@@ -1,13 +1,35 @@
+import { randomBytes } from 'crypto';
 import { mkdirSync } from 'fs';
+import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { userInfo } from 'os';
-import { dirname } from 'path';
+import { basename, dirname, join } from 'path';
 import { hookSettingsPaths, writeAgentHookFiles } from '../agents/hook-files';
 import { shellIntegrationEnv, type ShellIntegration } from '../agents/shell-integration';
 import type { PtyHostHello } from '../pty-host/protocol';
 import { PtyHostServer } from '../pty-host/pty-host-server';
+import { checkpointApi } from '../git/checkpoints';
+import { GitChangesService } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
-import { AGENT_KEY_ENV, agentSocketLink, runtimePaths, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
+import {
+    AGENT_KEY_ENV,
+    agentSocketLink,
+    BULK_FILE_MAX_AGE_MS,
+    CHANGES_METHODS,
+    changesMethod,
+    CHECKPOINT_METHODS,
+    checkpointMethod,
+    MAX_INLINE_RESULT_BYTES,
+    MAX_RESULT_BYTES,
+    runtimePaths,
+    WORKTREE_METHODS,
+    worktreeMethod,
+    type RemoteResult,
+    type RuntimeHello
+} from './protocol';
+
+/** The daemon keeps the files of `git/discard` for this time. */
+const TRASH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface RuntimeDaemonOptions {
     socketPath: string;
@@ -23,6 +45,13 @@ export interface RuntimeDaemonOptions {
     helloTimeoutMs?: number;
     /** The worktree service. Tests can give another one. */
     worktrees?: GitWorktreeService;
+    /** The git changes service. Tests can give another one. */
+    changes?: GitChangesService;
+}
+
+/** JSON has no `undefined`. The handlers change each `null` argument to `undefined`, so the default values apply. */
+function fromWire(params: unknown[]): unknown[] {
+    return params.map(param => (param === null ? undefined : param));
 }
 
 /**
@@ -33,13 +62,112 @@ export function worktreeHandlers(service: GitWorktreeService): Record<string, (.
     const handlers: Record<string, (...params: unknown[]) => unknown> = {};
     for (const name of WORKTREE_METHODS) {
         const method = service[name] as (...params: unknown[]) => unknown;
-        handlers[worktreeMethod(name)] = (...params) =>
-            method.apply(
-                service,
-                params.map(param => (param === null ? undefined : param))
-            );
+        handlers[worktreeMethod(name)] = (...params) => method.apply(service, fromWire(params));
     }
     return handlers;
+}
+
+export interface BulkLimits {
+    /** The largest result on the main channel. */
+    inlineBytes: number;
+    /** The largest result. */
+    maxBytes: number;
+}
+
+const DEFAULT_LIMITS: BulkLimits = { inlineBytes: MAX_INLINE_RESULT_BYTES, maxBytes: MAX_RESULT_BYTES };
+
+/**
+ * The bulk files of the large results (`docs/ssh-hosts-design.md`, section 5). The app reads a bulk file with a second
+ * `ssh` command and then removes it. The store removes the files that are older than `BULK_FILE_MAX_AGE_MS`, for
+ * example after the app lost the link.
+ */
+export class BulkStore {
+    private lastSweep = 0;
+
+    constructor(
+        private readonly folder: string,
+        private readonly limits: BulkLimits = DEFAULT_LIMITS
+    ) {}
+
+    /**
+     * Returns the result for the wire. A small result goes in the answer. A large result goes in a new bulk file.
+     * @throws An `Error` when the JSON of the result is larger than the limit.
+     */
+    async wrap(value: unknown, method: string): Promise<RemoteResult> {
+        if (value === undefined) return {};
+        const json = JSON.stringify(value);
+        const bytes = Buffer.byteLength(json);
+        if (bytes <= this.limits.inlineBytes) return { value };
+        if (bytes > this.limits.maxBytes) {
+            const mb = (count: number) => Math.ceil(count / (1024 * 1024));
+            throw new Error(`The result of ${method} is ${mb(bytes)} MB. The limit for one result is ${mb(this.limits.maxBytes)} MB.`);
+        }
+        await this.sweep();
+        const id = randomBytes(16).toString('hex');
+        await writeFile(join(this.folder, `${id}.json`), json, { mode: 0o600, flag: 'wx' });
+        return { bulk: { id, bytes } };
+    }
+
+    /** Removes the old bulk files. It runs at most one time each minute. */
+    async sweep(now = Date.now()): Promise<void> {
+        if (now - this.lastSweep < 60_000) return;
+        this.lastSweep = now;
+        const names = await readdir(this.folder).catch(() => [] as string[]);
+        await Promise.all(
+            names.map(async name => {
+                const file = join(this.folder, name);
+                const info = await stat(file).catch(() => undefined);
+                if (info && now - info.mtimeMs > BULK_FILE_MAX_AGE_MS) await rm(file, { force: true });
+            })
+        );
+    }
+}
+
+/**
+ * Returns the request handlers of a group whose results can be large (`git/` and `checkpoints/`). Only the methods of
+ * the allow list get a handler. Each handler sends a `RemoteResult`.
+ */
+export function resultHandlers<N extends string>(
+    names: readonly N[],
+    methodName: (name: N) => string,
+    target: Record<N, unknown>,
+    bulk: BulkStore
+): Record<string, (...params: unknown[]) => Promise<RemoteResult>> {
+    const handlers: Record<string, (...params: unknown[]) => Promise<RemoteResult>> = {};
+    for (const name of names) {
+        const method = target[name] as (...params: unknown[]) => unknown;
+        const wire = methodName(name);
+        handlers[wire] = async (...params) => bulk.wrap(await method.apply(target, fromWire(params)), wire);
+    }
+    return handlers;
+}
+
+/**
+ * Returns the trash of the host for `GitChangesService`. A Linux host has no Trash of the desktop, so the function moves
+ * the file to `<folder>/<time>-<random>/<name>`. `pruneTrash` removes these folders after a few days.
+ */
+export function hostTrash(folder: string): (file: string) => Promise<void> {
+    return async file => {
+        const box = join(folder, `${Date.now()}-${randomBytes(4).toString('hex')}`);
+        await mkdir(box, { recursive: true, mode: 0o700 });
+        const target = join(box, basename(file));
+        try {
+            await rename(file, target);
+        } catch (error) {
+            // The file is on another file system. Copy it, and then remove it.
+            if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+            await cp(file, target, { recursive: true });
+            await rm(file, { recursive: true, force: true });
+        }
+    };
+}
+
+/** Removes the folders of the trash that are older than `maxAgeMs`. The name of each folder starts with its time. */
+export async function pruneTrash(folder: string, now = Date.now(), maxAgeMs = TRASH_MAX_AGE_MS): Promise<void> {
+    const names = await readdir(folder).catch(() => [] as string[]);
+    await Promise.all(
+        names.filter(name => now - (Number(name.split('-')[0]) || 0) > maxAgeMs).map(name => rm(join(folder, name), { recursive: true, force: true }))
+    );
 }
 
 /** Returns the login shell of the user, or undefined when the system does not tell it. */
@@ -83,8 +211,8 @@ export function remoteSessionEnv(
 }
 
 /**
- * Starts the daemon of the runtime: the PTY host server, the hook server, and the worktree methods
- * (`docs/ssh-hosts-design.md`, sections 4 and 7). Each app must send the token of the token file in `hello`.
+ * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
+ * and the checkpoint methods (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
  * file is missing or not safe.
  */
@@ -96,6 +224,11 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     // Stop now when the token file is not correct. Else no app can connect.
     readTokenFile(paths.token, uid);
     mkdirSync(paths.agents, { recursive: true });
+    ensurePrivateFolder(paths.bulk, uid);
+    ensurePrivateFolder(paths.trash, uid);
+    const bulk = new BulkStore(paths.bulk);
+    void bulk.sweep();
+    void pruneTrash(paths.trash);
 
     const hookPaths = hookSettingsPaths(paths.agents);
     const shellIntegration: ShellIntegration = { hookSettingsPath: hookPaths.claude, geminiHookSettingsPath: hookPaths.gemini };
@@ -116,7 +249,11 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             shellIntegration
         }),
         sessionEnv: env => remoteSessionEnv(process.env, env, shellIntegration, options.home, key => agentSocketLink(options.socketPath, key)),
-        methods: worktreeHandlers(options.worktrees ?? new GitWorktreeService())
+        methods: {
+            ...worktreeHandlers(options.worktrees ?? new GitWorktreeService()),
+            ...resultHandlers(CHANGES_METHODS, changesMethod, options.changes ?? new GitChangesService(hostTrash(paths.trash)), bulk),
+            ...resultHandlers(CHECKPOINT_METHODS, checkpointMethod, checkpointApi, bulk)
+        }
     });
     await server.start();
     return server;

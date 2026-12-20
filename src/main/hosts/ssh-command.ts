@@ -21,10 +21,27 @@ export interface SshCommandOptions {
     binary?: string;
     /** The environment of `ssh`. The default is the environment of the app with SSH_AUTH_SOCK of the login shell. */
     env?: NodeJS.ProcessEnv;
+    /** The largest output in bytes that the result keeps, for stdout and for stderr. The default is 1 MiB. */
+    maxOutputBytes?: number;
 }
 
-/** The largest output that the app keeps of one short command. */
+/** The largest output that the app keeps of one short command, when the options do not give a limit. */
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/** Keeps the bytes of a stream up to a limit. It decodes the text only at the end, so a character that two chunks share stays correct. */
+function outputBuffer(limit: number): { add(chunk: Buffer): void; text(): string } {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    return {
+        add(chunk) {
+            if (size >= limit) return;
+            const part = chunk.length > limit - size ? chunk.subarray(0, limit - size) : chunk;
+            chunks.push(part);
+            size += part.length;
+        },
+        text: () => Buffer.concat(chunks).toString('utf8')
+    };
+}
 
 /**
  * Runs one short command on a host through the ControlMaster, and returns its output (`docs/ssh-hosts-design.md`,
@@ -35,16 +52,12 @@ export function runSshCommand(target: SshTarget, command: string, options: SshCo
     const env = options.env ?? sshEnv(process.env, loginShellSshAuthSock());
     return new Promise(resolve => {
         const child = spawn(options.binary ?? SSH_BINARY, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
-        let stdout = '';
-        let stderr = '';
+        const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES;
+        const out = outputBuffer(limit);
+        const err = outputBuffer(limit);
         let timedOut = false;
-        const append = (current: string, chunk: Buffer): string => (current.length < MAX_OUTPUT_BYTES ? current + chunk.toString('utf8') : current);
-        child.stdout.on('data', (chunk: Buffer) => {
-            stdout = append(stdout, chunk);
-        });
-        child.stderr.on('data', (chunk: Buffer) => {
-            stderr = append(stderr, chunk);
-        });
+        child.stdout.on('data', (chunk: Buffer) => out.add(chunk));
+        child.stderr.on('data', (chunk: Buffer) => err.add(chunk));
         const timer = setTimeout(() => {
             timedOut = true;
             child.kill('SIGTERM');
@@ -54,6 +67,8 @@ export function runSshCommand(target: SshTarget, command: string, options: SshCo
             if (done) return;
             done = true;
             clearTimeout(timer);
+            const stdout = out.text();
+            const stderr = err.text();
             let error = parseSshError(target.alias, code, stderr);
             if (spawnError) {
                 error = { kind: 'other', message: `ShipWarden cannot run ssh: ${spawnError.message}`, detail: spawnError.message, connectInTerminal: false };

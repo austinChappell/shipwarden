@@ -1,13 +1,29 @@
 import { posix } from 'path';
 import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
+import type { Checkpoint, CheckpointMeta } from '@shared/checkpoints';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
+import type { WorktreeFiles } from '@shared/worktree-overlap';
+import type { Worktree } from '@shared/worktrees';
 import { LOCAL_HOST, parseWorkspacePath, REMOTE_NOT_AVAILABLE, workspacePath } from '@shared/workspace-path';
-import { AGENT_KEY_ENV, maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
+import {
+    AGENT_KEY_ENV,
+    BULK_ID_PATTERN,
+    bulkFilePath,
+    CHANGES_METHODS,
+    changesMethod,
+    CHECKPOINT_METHODS,
+    checkpointMethod,
+    MAX_RESULT_BYTES,
+    maxSocketPathBytes,
+    runtimeSocketFolder,
+    WORKTREE_METHODS,
+    worktreeMethod,
+    type RuntimeHello
+} from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import type { TerminalEvents } from '../terminal/terminal-manager';
-import { CHANGES_PATHS, CHECKPOINT_PATHS } from './local-workspace-host';
 import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import { shellQuote } from './ssh-args';
 import type { HostChannel, HostTransport } from './ssh-channel';
@@ -30,6 +46,8 @@ const ATTACH_TIMEOUT_MS = 30_000;
 export const LIST_TIMEOUT_MS = 3000;
 /** A large upload on a VPN can be slow. */
 const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+/** The time to read one large result on the second `ssh` command. */
+const BULK_TIMEOUT_MS = 2 * 60 * 1000;
 
 export interface HostTiming {
     pingIntervalMs: number;
@@ -137,10 +155,110 @@ export function unavailableGroup<T>(methods: readonly string[]): T {
     return group as T;
 }
 
+/** Reads a bulk file of the host. It gets the ID and the size in bytes, and returns the JSON text. */
+export type ReadBulk = (id: string, bytes: number) => Promise<string>;
+
 /**
- * The services of one SSH host (`docs/ssh-hosts-design.md`, sections 5, 6, and 8). The terminals and the worktrees use
- * one JSON-RPC connection on the stdin and stdout of `ssh host swr connect`. Large data uses a second `ssh` command on
- * the same ControlMaster.
+ * Returns the value of a `RemoteResult` of the runtime. A large result is in a bulk file: `readBulk` reads it with a
+ * second `ssh` command.
+ * @throws An `Error` when the result is not a `RemoteResult`, or when the bulk file is not valid.
+ */
+export async function remoteValue(result: unknown, readBulk: ReadBulk): Promise<unknown> {
+    if (!result || typeof result !== 'object') {
+        throw new Error('The runtime on the host sent a result that is not valid. Install the runtime again.');
+    }
+    if (!('bulk' in result)) return (result as { value?: unknown }).value;
+    const { id, bytes } = (result as { bulk: { id?: unknown; bytes?: unknown } }).bulk ?? {};
+    if (typeof id !== 'string' || !BULK_ID_PATTERN.test(id) || typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes < 0 || bytes > MAX_RESULT_BYTES) {
+        throw new Error('The runtime on the host sent a large result that is not valid. Install the runtime again.');
+    }
+    return JSON.parse(await readBulk(id, bytes)) as unknown;
+}
+
+/** Changes a path of the app to a path on the host, and a path on the host to a `sw-ssh://` path of the app. */
+export interface HostPaths {
+    toHost(path: string): string;
+    toApp(path: string): string;
+}
+
+/**
+ * Returns a group of methods whose results can be large. A call sends `<group>/<method>` with the arguments by position
+ * and gets a `RemoteResult`. `args` and `result` change the paths of one method.
+ */
+function resultGroup<T, N extends string>(
+    names: readonly N[],
+    methodName: (name: N) => string,
+    request: (method: string, params: unknown[]) => Promise<unknown>,
+    readBulk: ReadBulk,
+    args: (name: N, params: unknown[]) => unknown[],
+    result: (name: N, value: unknown) => unknown
+): T {
+    const group: Record<string, (...params: unknown[]) => Promise<unknown>> = {};
+    for (const name of names) {
+        group[name] = async (...params) => result(name, await remoteValue(await request(methodName(name), args(name, params).map(toWire)), readBulk));
+    }
+    return group as T;
+}
+
+/**
+ * Returns the git changes methods of a host. A call sends `git/<method>`. The runtime runs the same `GitChangesService`
+ * and has the same allow list (`CHANGES_METHODS`). The first argument is a worktree or a repository: an app path of this
+ * host or a path on the host. The worktrees of `worktreeFiles` can have either path too. The result of `worktreeFiles`
+ * has `sw-ssh://` paths, as the worktree list of the app.
+ */
+export function changesProxy(request: (method: string, params: unknown[]) => Promise<unknown>, readBulk: ReadBulk, paths: HostPaths): HostChanges {
+    return resultGroup<HostChanges, keyof HostChanges>(
+        CHANGES_METHODS,
+        changesMethod,
+        request,
+        readBulk,
+        (name, params) => {
+            const [first, ...rest] = params;
+            const onHost = [typeof first === 'string' ? paths.toHost(first) : first, ...rest];
+            if (name === 'worktreeFiles' && Array.isArray(onHost[1])) {
+                onHost[1] = (onHost[1] as Worktree[]).map(worktree => ({ ...worktree, path: paths.toHost(worktree.path) }));
+            }
+            return onHost;
+        },
+        (name, value) => (name === 'worktreeFiles' ? (value as WorktreeFiles[]).map(item => ({ ...item, path: paths.toApp(item.path) })) : value)
+    );
+}
+
+/**
+ * Returns the checkpoint methods of a host. A call sends `checkpoints/<method>`. The runtime runs the same checkpoint
+ * functions and has the same allow list (`CHECKPOINT_METHODS`). The worktree of a checkpoint in a result is a
+ * `sw-ssh://` path.
+ */
+export function checkpointProxy(request: (method: string, params: unknown[]) => Promise<unknown>, readBulk: ReadBulk, paths: HostPaths): HostCheckpoints {
+    const meta = <M extends CheckpointMeta>(item: M): M => ({ ...item, worktree: paths.toApp(item.worktree) });
+    return resultGroup<HostCheckpoints, keyof HostCheckpoints>(
+        CHECKPOINT_METHODS,
+        checkpointMethod,
+        request,
+        readBulk,
+        (name, params) => {
+            const onHost = [...params];
+            const pathCount = name === 'removeWorktree' ? 2 : 1;
+            for (let index = 0; index < pathCount; index++) {
+                if (typeof onHost[index] === 'string') onHost[index] = paths.toHost(onHost[index] as string);
+            }
+            return onHost;
+        },
+        (name, value) => {
+            if (name === 'list') return (value as Checkpoint[]).map(meta);
+            if (name === 'rewind') {
+                const rewind = value as { checkpoint: CheckpointMeta };
+                return { ...rewind, checkpoint: meta(rewind.checkpoint) };
+            }
+            return value;
+        }
+    );
+}
+
+/**
+ * The services of one SSH host (`docs/ssh-hosts-design.md`, sections 5, 6, and 8). The terminals, the worktrees, the git
+ * changes, and the checkpoints use one JSON-RPC connection on the stdin and stdout of `ssh host swr connect`. Large data
+ * (uploads, big diffs, and big file contents) uses a second `ssh` command on the same ControlMaster.
  *
  * The host watches the link: a `hello` ping each 30 seconds must get an answer in 10 seconds. When the link drops,
  * the host tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. After a reconnect, it calls `list`,
@@ -153,10 +271,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly id: string;
     readonly terminals: HostTerminals;
     readonly worktrees: HostWorktrees;
-    /** The git changes. The runtime does not run them yet, so each method rejects with `REMOTE_NOT_AVAILABLE`. */
-    readonly changes = unavailableGroup<HostChanges>(Object.keys(CHANGES_PATHS));
-    /** The checkpoints. The runtime does not run them yet, so each method rejects with `REMOTE_NOT_AVAILABLE`. */
-    readonly checkpoints = unavailableGroup<HostCheckpoints>(Object.keys(CHECKPOINT_PATHS));
+    /** The git changes of the worktrees on the host. A large result comes on a second `ssh` command. */
+    readonly changes: HostChanges;
+    /** The checkpoints of the worktrees on the host. */
+    readonly checkpoints: HostCheckpoints;
     /** The `hello` answer of the daemon on the last connection. */
     hello: RuntimeHello | undefined;
     /** Why the last try failed, or why the link dropped. */
@@ -291,7 +409,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
             carryOver.seqs.forEach(([id, seq]) => this.seqs.set(id, seq));
             carryOver.outdatedBuilds.forEach(([id, build]) => this.outdatedBuilds.set(id, build));
         }
-        this.worktrees = worktreeProxy((method, params) => this.request(method, params));
+        const request = (method: string, params: unknown[]) => this.request(method, params);
+        const readBulk: ReadBulk = (id, bytes) => this.readBulk(id, bytes);
+        const paths: HostPaths = { toHost: path => this.toHostPath(path), toApp: path => this.toAppPath(path) };
+        this.worktrees = worktreeProxy(request);
+        this.changes = changesProxy(request, readBulk, paths);
+        this.checkpoints = checkpointProxy(request, readBulk, paths);
     }
 
     get state(): HostConnectionState {
@@ -414,10 +537,41 @@ export class SshWorkspaceHost implements WorkspaceHost {
         };
     }
 
+    /** Returns the `sw-ssh://` path of an absolute path on the host. Another value does not change. */
+    private toAppPath(path: string): string {
+        return path.startsWith('/') ? workspacePath({ host: this.id, path }) : path;
+    }
+
     /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. */
     private toApp(session: TerminalSession): TerminalSession {
-        const uri = (path: string) => (path.startsWith('/') ? workspacePath({ host: this.id, path }) : path);
+        const uri = (path: string) => this.toAppPath(path);
         return { ...session, cwd: uri(session.cwd), ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}) };
+    }
+
+    /**
+     * Reads a large result from its bulk file on the host, with a second `ssh` command on the same ControlMaster. So the
+     * result does not stop the terminal output on the main channel. The command removes the file after the read.
+     * @throws An `Error` when the host is not connected, when `ssh` fails, or when the file is not complete.
+     */
+    private async readBulk(id: string, bytes: number): Promise<string> {
+        const home = this.hello?.home;
+        if (!home || this.currentState !== 'connected') throw this.notConnected();
+        const file = shellQuote(bulkFilePath(home, id));
+        const result = await this.options.transport.run(`sh -c ${shellQuote(`cat ${file} && rm -f ${file}`)}`, {
+            timeoutMs: BULK_TIMEOUT_MS,
+            maxOutputBytes: bytes + 1
+        });
+        if (result.error) throw new Error(result.error.message);
+        if (result.code !== 0) {
+            const detail = result.stderr.trim().split('\n').at(-1) ?? '';
+            throw new Error(
+                `ShipWarden cannot read a large result on "${this.options.name}" (exit code ${result.code}). Try again.${detail ? ` ${detail}` : ''}`
+            );
+        }
+        if (Buffer.byteLength(result.stdout) !== bytes) {
+            throw new Error(`The large result from "${this.options.name}" is not complete. Try again.`);
+        }
+        return result.stdout;
     }
 
     private setState(state: HostConnectionState): void {

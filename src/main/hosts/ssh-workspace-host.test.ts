@@ -9,7 +9,9 @@ import type { AgentUpdate } from '@shared/agents';
 import type { TerminalReplay } from '@shared/terminal';
 import { runBridge } from '../host-runtime/bridge';
 import { startRuntimeDaemon } from '../host-runtime/daemon';
-import { runtimePaths, runtimeSocketPath, WORKTREE_METHODS } from '../host-runtime/protocol';
+import { CHANGES_METHODS, CHECKPOINT_METHODS, runtimePaths, runtimeSocketPath, WORKTREE_METHODS } from '../host-runtime/protocol';
+import { checkpointApi } from '../git/checkpoints';
+import { GitChangesService } from '../git/git-changes-service';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
@@ -19,7 +21,17 @@ import { sshControlPath, type SshTarget } from './ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
 import { listSocketsScript, parseSockets } from './outdated-daemon';
-import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostCarryOver, type HostTiming } from './ssh-workspace-host';
+import {
+    changesProxy,
+    checkpointProxy,
+    remoteValue,
+    retryDelay,
+    SshWorkspaceHost,
+    worktreeProxy,
+    type HostCarryOver,
+    type HostPaths,
+    type HostTiming
+} from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
 import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
@@ -119,6 +131,171 @@ describe('the results of the worktree methods', () => {
     });
 });
 
+/** The paths of a host "h1": the app path `sw-ssh://h1/<path>` and the path on the host. */
+const H1_PATHS: HostPaths = {
+    toHost: path => path.replace(/^sw-ssh:\/\/h1/, ''),
+    toApp: path => (path.startsWith('/') ? `sw-ssh://h1${path}` : path)
+};
+
+describe('the git changes and checkpoint proxies', () => {
+    const noBulk = async () => {
+        throw new Error('No bulk read is expected.');
+    };
+
+    it('sends git/<method> with the paths on the host, and gives sw-ssh paths in the result of worktreeFiles', async () => {
+        const calls: [string, unknown[]][] = [];
+        const changes = changesProxy(
+            async (method, params) => {
+                calls.push([method, params]);
+                if (method === 'git/worktreeFiles') return { value: [{ path: '/home/me/app', files: ['a.ts'] }] };
+                return method === 'git/commit' ? { value: { hash: 'abc', summary: 'x' } } : {};
+            },
+            noBulk,
+            H1_PATHS
+        );
+        expect(Object.keys(changes).sort()).toEqual([...CHANGES_METHODS].sort());
+        expect(await changes.commit('sw-ssh://h1/home/me/app', 'x')).toEqual({ hash: 'abc', summary: 'x' });
+        // A method without a result gives undefined, not null.
+        expect(await changes.stage('/home/me/app', ['a.ts'])).toBeUndefined();
+        expect(await changes.worktreeFiles('sw-ssh://h1/home/me/app', [{ path: 'sw-ssh://h1/home/me/app', branch: 'main' } as never])).toEqual([
+            { path: 'sw-ssh://h1/home/me/app', files: ['a.ts'] }
+        ]);
+        expect(calls).toEqual([
+            ['git/commit', ['/home/me/app', 'x']],
+            ['git/stage', ['/home/me/app', ['a.ts']]],
+            ['git/worktreeFiles', ['/home/me/app', [{ path: '/home/me/app', branch: 'main' }]]]
+        ]);
+    });
+
+    it('sends checkpoints/<method>, and gives the worktree of each checkpoint as a sw-ssh path', async () => {
+        const calls: [string, unknown[]][] = [];
+        const meta = { worktree: '/home/me/app', session: 's1', turn: 1, kind: 'prompt', at: 1 };
+        const checkpoints = checkpointProxy(
+            async (method, params) => {
+                calls.push([method, params]);
+                if (method === 'checkpoints/list') return { value: [{ ...meta, ref: 'r', commit: 'c', files: [] }] };
+                if (method === 'checkpoints/rewind') return { value: { restored: 1, removed: 0, reset: false, checkpoint: meta } };
+                return { value: 2 };
+            },
+            noBulk,
+            H1_PATHS
+        );
+        expect(Object.keys(checkpoints).sort()).toEqual([...CHECKPOINT_METHODS].sort());
+        expect((await checkpoints.list('sw-ssh://h1/home/me/app'))[0].worktree).toBe('sw-ssh://h1/home/me/app');
+        expect((await checkpoints.rewind('/home/me/app', 'r', { reset: false })).checkpoint.worktree).toBe('sw-ssh://h1/home/me/app');
+        expect(await checkpoints.removeWorktree('sw-ssh://h1/home/me', 'sw-ssh://h1/home/me/app')).toBe(2);
+        expect(calls.map(([, params]) => params)).toEqual([['/home/me/app'], ['/home/me/app', 'r', { reset: false }], ['/home/me', '/home/me/app']]);
+    });
+
+    it('reads a large result with readBulk, and refuses a result that is not valid', async () => {
+        const id = 'a'.repeat(32);
+        const reads: [string, number][] = [];
+        const readBulk = async (bulkId: string, bytes: number) => {
+            reads.push([bulkId, bytes]);
+            return '{"original":"a","modified":"b","binary":false}';
+        };
+        expect(await remoteValue({ bulk: { id, bytes: 46 } }, readBulk)).toEqual({ original: 'a', modified: 'b', binary: false });
+        expect(reads).toEqual([[id, 46]]);
+        expect(await remoteValue({ value: null }, readBulk)).toBeNull();
+        await expect(remoteValue(null, readBulk)).rejects.toThrow('not valid');
+        await expect(remoteValue({ bulk: { id: '../x', bytes: 1 } }, readBulk)).rejects.toThrow('not valid');
+        await expect(remoteValue({ bulk: { id, bytes: 1e12 } }, readBulk)).rejects.toThrow('not valid');
+    });
+});
+
+describe('the results of the git changes and checkpoint methods', () => {
+    let folder: string;
+    afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+    it('survive JSON.parse(JSON.stringify(...)) for each method', async () => {
+        folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-json-')));
+        const origin = join(folder, 'origin.git');
+        const repo = join(folder, 'repo');
+        execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+        execFileSync('git', ['clone', '-q', origin, repo]);
+        git(repo, 'config', 'user.name', 't');
+        git(repo, 'config', 'user.email', 't@t');
+        writeFileSync(join(repo, 'a.txt'), 'one\n');
+        git(repo, 'add', 'a.txt');
+        git(repo, 'commit', '-q', '-m', 'first');
+        git(repo, 'push', '-q', 'origin', 'main');
+        git(repo, 'remote', 'set-head', 'origin', 'main');
+        git(repo, 'checkout', '-q', '-b', 'feature');
+        writeFileSync(join(repo, 'a.txt'), 'feature\n');
+        git(repo, 'commit', '-q', '-am', 'feature change');
+        git(repo, 'push', '-q', '-u', 'origin', 'feature');
+        // A commit on main that conflicts with the feature branch, for the rebase methods.
+        const other = join(folder, 'other');
+        execFileSync('git', ['clone', '-q', origin, other]);
+        writeFileSync(join(other, 'a.txt'), 'main\n');
+        git(other, 'commit', '-q', '-am', 'main change');
+        git(other, 'push', '-q', 'origin', 'main');
+        git(repo, 'fetch', '-q');
+        writeFileSync(join(repo, 'new.txt'), 'new\n');
+
+        const service = new GitChangesService(async file => rmSync(file, { recursive: true, force: true }));
+        const head = git(repo, 'rev-parse', 'HEAD').trim();
+        const base = git(repo, 'rev-parse', 'origin/main').trim();
+        const results: Record<string, unknown> = {};
+        // The keys make the list complete: a new method of the service gives a type error here. The calls run in order.
+        const changeCalls: { [K in keyof HostChanges]: () => Promise<unknown> } = {
+            fetch: () => service.fetch(repo, 0),
+            status: () => service.status(repo),
+            stage: () => service.stage(repo, ['new.txt']),
+            unstage: () => service.unstage(repo, ['new.txt']),
+            contents: () => service.contents(repo, 'new.txt', 'unstaged'),
+            branchDiff: () => service.branchDiff(repo),
+            branchContents: () => service.branchContents(repo, 'a.txt', base),
+            blame: () => service.blame(repo, 'a.txt'),
+            fileHistory: () => service.fileHistory(repo, 'a.txt', 10),
+            commitFileContents: () => service.commitFileContents(repo, head, 'a.txt'),
+            lastMessage: () => service.lastMessage(repo),
+            log: () => service.log(repo, 'all', 10),
+            commitDraftInput: () => service.commitDraftInput(repo, true),
+            pullRequestDraftInput: () => service.pullRequestDraftInput(repo),
+            worktreeFiles: () => service.worktreeFiles(repo, [{ path: repo, branch: 'feature' } as never]),
+            defaultBranch: () => service.defaultBranch(repo),
+            discard: () => service.discard(repo, ['new.txt']),
+            commit: () => service.commit(repo, 'empty', true),
+            pull: () => service.pull(repo).catch(error => ({ error: String(error) })),
+            rebaseCheck: () => service.rebaseCheck(repo, 'main'),
+            rebase: () => service.rebase(repo, 'main'),
+            rebaseState: () => service.rebaseState(repo),
+            rebaseConflictInput: () => service.rebaseConflictInput(repo),
+            rebaseContinue: () => service.rebaseContinue(repo).catch(error => ({ error: String(error) })),
+            rebaseAbort: () => service.rebaseAbort(repo),
+            rebaseSkip: async () => {
+                await service.rebase(repo, 'main');
+                return service.rebaseSkip(repo);
+            },
+            pushWithLease: () => service.pushWithLease(repo),
+            push: () => service.push(repo)
+        };
+        for (const [name, call] of Object.entries(changeCalls)) results[`git/${name}`] = await call();
+
+        writeFileSync(join(repo, 'b.txt'), 'b\n');
+        const created = await checkpointApi.create(repo, { session: 's1', kind: 'prompt', prompt: 'hi' });
+        writeFileSync(join(repo, 'b.txt'), 'changed\n');
+        const checkpointCalls: { [K in keyof HostCheckpoints]: () => Promise<unknown> } = {
+            create: async () => created,
+            list: () => checkpointApi.list(repo),
+            preview: () => checkpointApi.preview(repo, created?.ref ?? ''),
+            rewind: () => checkpointApi.rewind(repo, created?.ref ?? '', { reset: false }),
+            removeWorktree: () => checkpointApi.removeWorktree(repo, join(folder, 'gone')),
+            prune: () => checkpointApi.prune(repo)
+        };
+        for (const [name, call] of Object.entries(checkpointCalls)) results[`checkpoints/${name}`] = await call();
+
+        expect(results['checkpoints/create']).toMatchObject({ ref: expect.stringContaining('refs/shipwarden/checkpoints/') });
+        expect(results['git/rebase']).toMatchObject({ status: 'conflict' });
+        for (const [name, result] of Object.entries(results)) {
+            // JSON-RPC sends no value for a method without a result. The runtime sends `{}`, and the app gives undefined.
+            if (result === undefined) continue;
+            expect(JSON.parse(JSON.stringify(result)), name).toEqual(result);
+        }
+    });
+});
+
 /** A fake `ssh host swr connect`: a bridge to a daemon in this process, with streams in place of `ssh`. */
 class FakeLink {
     readonly servers: PtyHostServer[] = [];
@@ -171,7 +348,7 @@ class FakeLink {
             run: async (command, options) => {
                 this.runs.push({ command, ...(options?.input !== undefined ? { input: options.input } : {}) });
                 try {
-                    const stdout = execFileSync('/bin/sh', ['-c', command], { input: options?.input ?? '', encoding: 'utf8' });
+                    const stdout = execFileSync('/bin/sh', ['-c', command], { input: options?.input ?? '', encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
                     return { code: 0, stdout, stderr: '' };
                 } catch (error) {
                     return { code: (error as { status?: number }).status ?? 1, stdout: '', stderr: String((error as { stderr?: unknown }).stderr ?? '') };
@@ -313,6 +490,74 @@ describe('SshWorkspaceHost', () => {
         hosts.push(host);
         return { host, recorded };
     }
+
+    it('runs the git changes and the checkpoints on the host, with the sw-ssh paths of the app', async () => {
+        const { host } = makeHost();
+        const repo = join(link.home, 'repo');
+        mkdirSync(repo);
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        // The commit of the service uses the identity of the repository. A CI machine has no global identity.
+        git(repo, 'config', 'user.name', 't');
+        git(repo, 'config', 'user.email', 't@t');
+        writeFileSync(join(repo, 'a.txt'), 'one\n');
+        await host.start();
+        const uri = `sw-ssh://h1${repo}`;
+
+        expect((await host.changes.status(uri)).unstaged).toEqual([{ path: 'a.txt', kind: 'untracked' }]);
+        await host.changes.stage(uri, ['a.txt']);
+        expect(await host.changes.commit(uri, 'first')).toMatchObject({ summary: 'first' });
+        expect(await host.changes.lastMessage(uri)).toBe('first');
+
+        writeFileSync(join(repo, 'a.txt'), 'two\n');
+        const created = await host.checkpoints.create(uri, { session: 's1', kind: 'prompt' });
+        expect(created?.ref).toContain('refs/shipwarden/checkpoints/');
+        // Nothing changed after the last checkpoint: the method gives undefined, not null.
+        expect(await host.checkpoints.create(uri, { session: 's1', kind: 'prompt' })).toBeUndefined();
+        writeFileSync(join(repo, 'a.txt'), 'three\n');
+        const [listed] = await host.checkpoints.list(uri);
+        expect(listed).toMatchObject({ ref: created?.ref, worktree: uri });
+        const rewind = await host.checkpoints.rewind(uri, created?.ref ?? '', { reset: false });
+        expect(rewind).toMatchObject({ restored: 1, checkpoint: { worktree: uri } });
+        expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('two\n');
+
+        // Two linked worktrees with a change each. The app gives the worktrees with sw-ssh paths.
+        for (const name of ['wt1', 'wt2']) {
+            git(repo, 'worktree', 'add', '-q', '-b', name, join(link.home, name));
+            writeFileSync(join(link.home, name, `${name}.txt`), name);
+        }
+        const worktrees = (await host.worktrees.list(repo)).map(worktree => ({ ...worktree, path: `sw-ssh://h1${worktree.path}` }));
+        const files = await host.changes.worktreeFiles(uri, worktrees);
+        expect(files).toEqual([
+            { path: `sw-ssh://h1${join(link.home, 'wt1')}`, branch: 'wt1', files: ['wt1.txt'] },
+            { path: `sw-ssh://h1${join(link.home, 'wt2')}`, branch: 'wt2', files: ['wt2.txt'] }
+        ]);
+        // A path of another host never goes to this host.
+        await expect(host.changes.status('sw-ssh://other/home/me')).rejects.toThrow('is not on the host "devbox"');
+        // All results came on the main channel.
+        expect(link.runs.filter(run => run.command.includes('/bulk/'))).toEqual([]);
+    });
+
+    it('reads a large result on a second ssh command, and removes its bulk file', async () => {
+        const { host } = makeHost();
+        const repo = join(link.home, 'repo');
+        mkdirSync(repo);
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        const big = `${'0123456789abcdé\n'.repeat(40_000)}`;
+        writeFileSync(join(repo, 'big.txt'), big);
+        await host.start();
+
+        const contents = await host.changes.contents(`sw-ssh://h1${repo}`, 'big.txt', 'unstaged');
+        expect(contents.modified).toBe(big);
+        const reads = link.runs.filter(run => run.command.includes('/bulk/'));
+        expect(reads.length).toBe(1);
+        expect(reads[0].command).toMatch(/cat .*\/\.shipwarden\/host\/bulk\/[0-9a-f]{32}\.json/);
+        expect(readdirSync(runtimePaths(link.home).bulk)).toEqual([]);
+    });
+
+    it('refuses the git changes while the host is not connected', async () => {
+        const { host } = makeHost();
+        await expect(host.changes.status('sw-ssh://h1/home/me/app')).rejects.toThrow('The host "devbox" is offline');
+    });
 
     it('gives a session the SSH agent link only when its host entry forwards the agent', async () => {
         const command = 'echo "agent=[$SSH_AUTH_SOCK]"';
@@ -630,13 +875,19 @@ describe('the daemon sockets of older builds', () => {
             `${run}/runtime-v1-fedcba9876543210.sock`,
             `${run}/runtime-v1-fedcba9876543210.sock`,
             '/tmp/sw-1000-deadbeef/runtime-v1-aaaaaaaaaaaaaaaa.sock',
-            `${run}/runtime-v1-short.sock`
+            `${run}/runtime-v1-short.sock`,
+            `${run}/runtime-v2-1111111111111111.sock`,
+            // A newer protocol is not for this app.
+            `${run}/runtime-v3-2222222222222222.sock`
         ].join('\n');
+        // The daemon of protocol 1 keeps its sessions: protocol 2 changed no terminal method.
         expect(parseSockets(output, () => run, '0123456789abcdef')).toEqual([
-            { buildId: 'fedcba9876543210', socketPath: `${run}/runtime-v1-fedcba9876543210.sock` }
+            { buildId: 'fedcba9876543210', socketPath: `${run}/runtime-v1-fedcba9876543210.sock` },
+            { buildId: '1111111111111111', socketPath: `${run}/runtime-v2-1111111111111111.sock` }
         ]);
         expect(parseSockets('no uid', () => run, '0123456789abcdef')).toEqual([]);
         expect(listSocketsScript("/home/o'neil")).toContain("'/home/o'\\''neil/.shipwarden/host/run'/runtime-v1-*.sock");
+        expect(listSocketsScript('/home/me')).toContain('/home/me/.shipwarden/host/run/runtime-v2-*.sock');
     });
 });
 

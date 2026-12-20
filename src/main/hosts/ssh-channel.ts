@@ -43,7 +43,7 @@ export interface HostTransport {
      * Runs one short command on a second `ssh` process on the same ControlMaster. Large data goes this way, so it does
      * not stop the terminal output of the channel.
      */
-    run(command: string, options?: Pick<SshCommandOptions, 'input' | 'timeoutMs'>): Promise<SshCommandResult>;
+    run(command: string, options?: Pick<SshCommandOptions, 'input' | 'timeoutMs' | 'maxOutputBytes'>): Promise<SshCommandResult>;
 }
 
 export interface SshTransportOptions extends Pick<SshCommandOptions, 'binary' | 'env'> {
