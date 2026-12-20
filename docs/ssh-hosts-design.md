@@ -211,8 +211,9 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - When the user adds the first host of an architecture, the app downloads the package of its own version from the
   GitHub release. The download uses the CA certificates of Settings › Network (`TrustedCertificates`), because a work
   VPN can inspect TLS. The app checks the SHA-256 and keeps the package in `<app data>/host-runtime/`.
-- The app checks the full package one time, and keeps its manifest next to it (`<package>.manifest.json`). A connect
-  compares only the manifest with the host. The app reads the full package (with the Node binary, about 100 MB) only
+- The app checks the full package one time, and keeps a trust record next to it (`<package>.manifest.json`): the
+  SHA-256 and the size of the file, where the trust comes from, and the manifest. A connect compares only the manifest
+  with the host. The app reads the full package (with the Node binary, about 100 MB) only
   when it sends a build. The unzip and the zip run in the thread pool of Node, so the window and the terminals do not
   stop.
 - A development build (`npm run dev`, `app.isPackaged` is false) does not download. It uses the package in
@@ -224,9 +225,19 @@ The Release workflow attaches the two packages to the GitHub release, with their
 - The host downloads nothing. Many build servers cannot reach GitHub, but SSH from the Mac always works.
 - When the download fails, the error names the package file, the release page, and the folder
   `<app data>/host-runtime/`. The user downloads the file in a browser, puts it into that folder, and then checks the
-  host again. The app checks the version, the CPU type, and the SHA-256 of each file against the `manifest.json` of the
-  package. When the file is not correct, the app deletes it and tries the download again. The app has no button to
-  install a package from a file.
+  host again. The app sends the package to each host and runs it as the daemon, so it uses a copied file only when it
+  can trust it:
+  1. The app checks the version, the CPU type, and the SHA-256 of each file against the `manifest.json` of the
+     package. This check finds a damaged file. It does not prove where the file comes from, because a changed package
+     can have a matching manifest.
+  2. The app compares the SHA-256 of the file with `shipwarden-update.json` of the release. When it is another file,
+     the app deletes it and downloads the package of the release.
+  3. When the app cannot reach the release, it shows the SHA-256 and the build ID of the file
+     (`RuntimeUnverifiedError`). The user compares the SHA-256 with the release page, and then confirms the package
+     (`HostRuntimeStore.trust`). The app uses the file only after this confirmation.
+
+  The app has no button to install a package from a file. Settings › Hosts must show the SHA-256 and the confirmation.
+  Until it does, the app cannot use a copied file when it cannot reach GitHub.
 - `HostRuntimeStore` (`src/main/hosts/runtime-store.ts`) does this work.
 
 ### Where it lives on the host

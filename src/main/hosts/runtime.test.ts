@@ -30,7 +30,7 @@ import {
     type RuntimePackageFile
 } from '../host-runtime/package';
 import { installRuntime, parseInspectOutput, parseListing, planCleanup, shortBuildId, type HostListing } from './runtime-install';
-import { HostRuntimeStore, RuntimeDownloadError } from './runtime-store';
+import { HostRuntimeStore, RuntimeDownloadError, RuntimeUnverifiedError } from './runtime-store';
 import type { SshTarget } from './ssh-args';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -175,9 +175,9 @@ describe('HostRuntimeStore', () => {
     it('reads only the checked manifest at the next start of the app', async () => {
         const { archive, manifest } = makePackage();
         const first = await store(fakeGitHub(archive, manifest.buildId).fetch).get('x64');
-        // Damage the package, but keep its time. A full read would fail and download again.
-        const { mtime } = statSync(first.path);
-        writeFileSync(first.path, 'not a package');
+        // Damage the package, but keep its size and its time. A full read would fail and download again.
+        const { mtime, size } = statSync(first.path);
+        writeFileSync(first.path, Buffer.alloc(size, 'x'));
         utimesSync(first.path, mtime, mtime);
         const noDownload = (async () => {
             throw new Error('The store must not download.');
@@ -186,7 +186,7 @@ describe('HostRuntimeStore', () => {
         expect((await next.get('x64')).package.manifest.buildId).toBe(manifest.buildId);
 
         // read() finds the damage. Then the next get() checks the full file, removes it, and downloads again.
-        await expect((await next.get('x64')).package.read()).rejects.toThrow('not a runtime package');
+        await expect((await next.get('x64')).package.read()).rejects.toThrow('changed');
         await expect(next.get('x64')).rejects.toThrow('ShipWarden cannot download the runtime');
         expect(existsSync(first.path)).toBe(false);
     });
@@ -270,9 +270,43 @@ describe('HostRuntimeStore', () => {
         await expect(runtimes.importFile(file)).rejects.toThrow('The package is of ShipWarden 1.2.2, but this app is 1.2.3.');
         writeFileSync(file, makePackage({ arch: 'arm64' }).archive);
         await expect(runtimes.importFile(file, 'x64')).rejects.toThrow('The package is for linux-arm64');
-        const imported = await runtimes.importFile(file);
-        expect(imported.arch).toBe('arm64');
-        expect((await runtimes.get('arm64')).package.manifest.buildId).toBe(imported.package.manifest.buildId);
+        // GitHub does not answer, so the app cannot compare the file with the release. The user must confirm it.
+        const error = await runtimes.importFile(file).catch(caught => caught);
+        expect(error).toBeInstanceOf(RuntimeUnverifiedError);
+        expect(error.sha256).toBe(sha256(readFileSync(file)));
+        expect(error.message).toContain(`The SHA-256 of the file is ${error.sha256}.`);
+        await expect(runtimes.get('arm64')).rejects.toThrow(RuntimeUnverifiedError);
+        await expect(runtimes.trust('arm64', 'f'.repeat(64))).rejects.toThrow('changed after ShipWarden showed its SHA-256');
+        const trusted = await runtimes.trust('arm64', error.sha256);
+        expect(trusted.arch).toBe('arm64');
+        expect((await runtimes.get('arm64')).package.manifest.buildId).toBe(trusted.package.manifest.buildId);
+        // The confirmation stays after a restart of the app.
+        expect((await store(fetchFails).get('arm64')).package.manifest.buildId).toBe(trusted.package.manifest.buildId);
+    });
+
+    const fetchFails = (async () => new Response('', { status: 500 })) as typeof fetch;
+
+    it('accepts a copied file of the release, and does not download it', async () => {
+        const { archive, manifest } = makePackage();
+        mkdirSync(join(folder, 'host-runtime'), { recursive: true });
+        const github = fakeGitHub(archive, manifest.buildId);
+        const runtimes = store(github.fetch);
+        writeFileSync(runtimes.packagePath('x64'), archive);
+        expect((await runtimes.get('x64')).package.manifest.buildId).toBe(manifest.buildId);
+        expect(github.urls).not.toContain('dl/package');
+    });
+
+    it('replaces a copied file that is not the file of the release, also with a matching manifest', async () => {
+        const release = makePackage();
+        // A changed package: its own manifest matches its files, but the release has another SHA-256.
+        const other = makePackage({ runtime: 'console.log("changed");\n' });
+        mkdirSync(join(folder, 'host-runtime'), { recursive: true });
+        const github = fakeGitHub(release.archive, release.manifest.buildId);
+        const runtimes = store(github.fetch);
+        writeFileSync(runtimes.packagePath('x64'), other.archive);
+        expect((await runtimes.get('x64')).package.manifest.buildId).toBe(release.manifest.buildId);
+        expect(github.urls).toContain('dl/package');
+        expect(readFileSync(runtimes.packagePath('x64'))).toEqual(release.archive);
     });
 });
 

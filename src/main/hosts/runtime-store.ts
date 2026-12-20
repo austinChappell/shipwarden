@@ -3,7 +3,14 @@ import { promises as fs } from 'fs';
 import { join } from 'path';
 import { networkErrorDetail } from '@shared/network';
 import { parseManifest, RELEASE_REPO, UPDATE_MANIFEST, type RuntimePlatform } from '@shared/updates';
-import { parseRuntimeManifest, readRuntimePackageAsync, runtimePackageName, type RuntimeArch, type RuntimeManifest } from '../host-runtime/package';
+import {
+    parseRuntimeManifest,
+    readRuntimePackageAsync,
+    runtimePackageName,
+    sha256InParts,
+    type RuntimeArch,
+    type RuntimeManifest
+} from '../host-runtime/package';
 import type { RuntimeSource } from './runtime-install';
 
 const API = 'https://api.github.com';
@@ -30,6 +37,47 @@ export class RuntimeDownloadError extends Error {
         super(message);
         this.name = 'RuntimeDownloadError';
     }
+}
+
+/**
+ * A package file in the store that the app cannot compare with the release, because it cannot reach GitHub. The app
+ * does not send the file to a host until the user confirms its SHA-256 (`HostRuntimeStore.trust`).
+ */
+export class RuntimeUnverifiedError extends Error {
+    constructor(
+        message: string,
+        /** The path of the package file in the store. */
+        readonly path: string,
+        readonly arch: RuntimeArch,
+        /** The SHA-256 of the package file. The user compares it with the release page. */
+        readonly sha256: string,
+        /** The build ID in the manifest of the package. */
+        readonly buildId: string
+    ) {
+        super(message);
+        this.name = 'RuntimeUnverifiedError';
+    }
+}
+
+/** Where the trust of a package in the store comes from. */
+type TrustSource = 'release' | 'user';
+
+/** The trust record of a package in the store: `<package>.manifest.json`. */
+interface TrustRecord {
+    /** The SHA-256 of the `.tar.gz` file. */
+    sha256: string;
+    size: number;
+    /** "release": the SHA-256 is in `shipwarden-update.json` of the release. "user": the user confirmed it. */
+    source: TrustSource;
+    manifest: RuntimeManifest;
+}
+
+/** The entry of a runtime package in `shipwarden-update.json` of a release. */
+interface ReleaseRuntime {
+    name: string;
+    sha256: string;
+    size: number;
+    buildId: string;
 }
 
 export interface HostRuntimeStoreOptions {
@@ -71,9 +119,13 @@ export interface StoredRuntimePackage {
  * The app downloads the package of its own version from the GitHub release, one time for each CPU type. When the
  * download fails, the user can put the package file into the folder. The next check of the host uses it.
  *
- * The full package has the Node binary (about 100 MB). So the store does the full check one time, and then it writes
- * the manifest into `<package>.manifest.json`. The next starts of the app read only that file. The store keeps only
- * the manifest in memory.
+ * The app sends the package to each host and runs it there, so the store uses only a package that it can trust: its
+ * SHA-256 is in `shipwarden-update.json` of the release, or the user confirmed the SHA-256. The manifest in the
+ * package proves only that the package is not damaged, because a changed package can have a matching manifest.
+ *
+ * The full package has the Node binary (about 100 MB). So the store checks the full package one time, and then it
+ * writes a trust record into `<package>.manifest.json`. The next starts of the app read only that file. The store
+ * keeps only the manifest in memory.
  */
 export class HostRuntimeStore {
     /**
@@ -127,34 +179,26 @@ export class HostRuntimeStore {
     }
 
     /**
-     * Returns the package of a CPU type when it is in the store and correct. It does not download. When the store has
-     * the checked manifest of the file, it reads only the manifest. Else it checks the full package one time.
+     * Returns the package of a CPU type when it is in the store and the app can trust it. It does not download the
+     * package. When the store has a trust record of the file, it reads only the record. Else it compares the SHA-256
+     * of the file with the release. It removes a file that is damaged or that is not the file of the release.
+     * @throws A `RuntimeUnverifiedError` when the app cannot reach the release to check the file.
      */
     async stored(arch: RuntimeArch): Promise<StoredRuntimePackage | undefined> {
         const path = this.packagePath(arch);
-        const packageTime = await fs.stat(path).then(
-            stat => stat.mtimeMs,
-            () => undefined
-        );
-        if (packageTime === undefined) return undefined;
-        const known = await this.checkedManifest(arch, packageTime);
-        if (known) return this.entry(path, arch, known);
-        try {
-            const pkg = await readRuntimePackageAsync(await fs.readFile(path));
-            this.check(pkg.manifest, arch);
-            await this.write(this.manifestPath(arch), Buffer.from(pkg.manifestText));
-            return this.entry(path, arch, pkg.manifest);
-        } catch {
-            // A damaged file. The next download replaces it.
-            await this.remove(arch);
-            return undefined;
-        }
+        const stat = await fs.stat(path).catch(() => undefined);
+        if (!stat) return undefined;
+        const record = await this.trustRecord(arch, stat.size, stat.mtimeMs);
+        if (record) return this.entry(path, arch, record.manifest, record.sha256);
+        return this.verify(arch);
     }
 
     /**
      * Copies a package file into the store, for a Mac that cannot download it. No UI action calls it yet. The function
-     * checks the package against its manifest: the version, the CPU type, and the SHA-256 of each file.
-     * @throws An `Error` when the file is not the runtime package of this app version.
+     * checks the package against its manifest: the version, the CPU type, and the SHA-256 of each file. Then it
+     * compares the SHA-256 of the file with the release, as `stored` does.
+     * @throws An `Error` when the file is not the runtime package of this app version or of the release, or a
+     * `RuntimeUnverifiedError` when the app cannot reach the release. Then `trust` accepts the file.
      */
     async importFile(file: string, arch?: RuntimeArch): Promise<StoredRuntimePackage> {
         const data = await fs.readFile(file);
@@ -166,8 +210,28 @@ export class HostRuntimeStore {
             );
         }
         this.check(pkg.manifest, packageArch);
-        const stored = await this.keep(packageArch, data, pkg.manifestText, pkg.manifest);
-        this.packages.set(packageArch, Promise.resolve(stored));
+        await this.remove(packageArch);
+        await this.write(this.packagePath(packageArch), data);
+        const stored = await this.verify(packageArch);
+        if (!stored) throw new Error(`The file is not the runtime package of the release v${this.options.version}. ShipWarden removed it.`);
+        return stored;
+    }
+
+    /**
+     * Accepts the package file in the store after the user confirmed its SHA-256. Call it after a
+     * `RuntimeUnverifiedError`, with the SHA-256 of that error.
+     * @throws An `Error` when the file changed after the app showed the SHA-256, or when the file is not correct.
+     */
+    async trust(arch: RuntimeArch, sha256: string): Promise<StoredRuntimePackage> {
+        const path = this.packagePath(arch);
+        const data = await fs.readFile(path);
+        if ((await sha256InParts(data)) !== sha256) {
+            throw new Error(`The file ${path} changed after ShipWarden showed its SHA-256. Check the host again.`);
+        }
+        const pkg = await readRuntimePackageAsync(data);
+        this.check(pkg.manifest, arch);
+        const stored = await this.record(arch, { sha256, size: data.length, source: 'user', manifest: pkg.manifest });
+        this.packages.set(arch, Promise.resolve(stored));
         return stored;
     }
 
@@ -176,33 +240,74 @@ export class HostRuntimeStore {
         return join(this.options.localFolder ?? '', `${runtimePackageName(this.options.version, arch)}.tar.gz`);
     }
 
-    /** Returns the path of the checked manifest of a package in the store. */
+    /** Returns the path of the trust record of a package in the store. */
     private manifestPath(arch: RuntimeArch): string {
         return `${this.packagePath(arch)}.manifest.json`;
     }
 
     /**
-     * Returns the checked manifest of the package in the store. It returns undefined when the file is missing, is not
-     * valid, is older than the package, or is not of this app version and CPU type.
+     * Returns the trust record of the package in the store. It returns undefined when the record is missing, is not
+     * valid, is older than the package, is of another size, or is not of this app version and CPU type.
      */
-    private async checkedManifest(arch: RuntimeArch, packageTime: number): Promise<RuntimeManifest | undefined> {
+    private async trustRecord(arch: RuntimeArch, size: number, packageTime: number): Promise<TrustRecord | undefined> {
         const path = this.manifestPath(arch);
         try {
             if ((await fs.stat(path)).mtimeMs < packageTime) return undefined;
-            const manifest = parseRuntimeManifest(JSON.parse(await fs.readFile(path, 'utf8')));
-            return manifest ? this.check(manifest, arch) : undefined;
+            const value = JSON.parse(await fs.readFile(path, 'utf8')) as Partial<TrustRecord>;
+            const manifest = parseRuntimeManifest(value.manifest);
+            if (!manifest || typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256) || value.size !== size) return undefined;
+            if (value.source !== 'release' && value.source !== 'user') return undefined;
+            return { sha256: value.sha256, size, source: value.source, manifest: this.check(manifest, arch) };
         } catch {
             return undefined;
         }
     }
 
-    /** Writes a checked package and its manifest into the store. */
-    private async keep(arch: RuntimeArch, data: Buffer, manifestText: string, manifest: RuntimeManifest): Promise<StoredRuntimePackage> {
+    /**
+     * Checks a package file in the store that has no trust record: the full package, and its SHA-256 against the
+     * release. Writes the record when the file is the file of the release. Removes the file when it is damaged or when
+     * it is another file.
+     * @throws A `RuntimeUnverifiedError` when the app cannot reach the release.
+     */
+    private async verify(arch: RuntimeArch): Promise<StoredRuntimePackage | undefined> {
         const path = this.packagePath(arch);
-        await this.write(path, data);
-        // The manifest comes after the package, so it is not older than the package.
-        await this.write(this.manifestPath(arch), Buffer.from(manifestText));
-        return this.entry(path, arch, manifest);
+        let data: Buffer;
+        let manifest: RuntimeManifest;
+        try {
+            data = await fs.readFile(path);
+            manifest = this.check((await readRuntimePackageAsync(data)).manifest, arch);
+        } catch {
+            // A damaged file. The next download replaces it.
+            await this.remove(arch);
+            return undefined;
+        }
+        const sha256 = await sha256InParts(data);
+        let expected: ReleaseRuntime;
+        try {
+            ({ expected } = await this.releaseRuntime(arch));
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new RuntimeUnverifiedError(
+                `ShipWarden cannot check that ${path} is the runtime package of the release v${this.options.version}. ${reason} The SHA-256 of the file is ${sha256}. Compare it with the SHA-256 of ${runtimePackageName(this.options.version, arch)}.tar.gz on ${this.releaseUrl()}, and then confirm the package.`,
+                path,
+                arch,
+                sha256,
+                manifest.buildId
+            );
+        }
+        if (expected.sha256 !== sha256 || expected.buildId !== manifest.buildId) {
+            // Not the file of the release. The download replaces it.
+            await this.remove(arch);
+            return undefined;
+        }
+        return this.record(arch, { sha256, size: data.length, source: 'release', manifest });
+    }
+
+    /** Writes the trust record of the package in the store. */
+    private async record(arch: RuntimeArch, record: TrustRecord): Promise<StoredRuntimePackage> {
+        // The record comes after the package, so it is not older than the package.
+        await this.write(this.manifestPath(arch), Buffer.from(`${JSON.stringify(record, null, 2)}\n`));
+        return this.entry(this.packagePath(arch), arch, record.manifest, record.sha256);
     }
 
     /** Removes the package of a CPU type and its manifest from the store. */
@@ -211,11 +316,18 @@ export class HostRuntimeStore {
         await fs.rm(this.manifestPath(arch), { force: true });
     }
 
-    /** Makes the entry of a checked package. `read()` reads and checks the full package again. */
-    private entry(path: string, arch: RuntimeArch, manifest: RuntimeManifest): StoredRuntimePackage {
+    /**
+     * Makes the entry of a checked package. `read()` reads and checks the full package again. With `sha256` (a package
+     * in the store), it also checks that the file is the file of the trust record.
+     */
+    private entry(path: string, arch: RuntimeArch, manifest: RuntimeManifest, sha256?: string): StoredRuntimePackage {
         const read = async () => {
             try {
-                const pkg = await readRuntimePackageAsync(await fs.readFile(path));
+                const data = await fs.readFile(path);
+                if (sha256 && (await sha256InParts(data)) !== sha256) {
+                    throw new Error(`The runtime package ${path} changed. Check the host again.`);
+                }
+                const pkg = await readRuntimePackageAsync(data);
                 if (pkg.manifest.buildId !== manifest.buildId) {
                     throw new Error(`The runtime package ${path} changed. Check the host again.`);
                 }
@@ -243,9 +355,10 @@ export class HostRuntimeStore {
         }
         const stored = await this.stored(arch);
         if (stored) return stored;
-        const { data, manifest, manifestText } = await this.download(arch);
+        const { data, manifest, sha256 } = await this.download(arch);
         this.check(manifest, arch);
-        return this.keep(arch, data, manifestText, manifest);
+        await this.write(this.packagePath(arch), data);
+        return this.record(arch, { sha256, size: data.length, source: 'release', manifest });
     }
 
     /** Checks that a manifest is of the app version and of the CPU type. Returns the manifest. */
@@ -296,8 +409,33 @@ export class HostRuntimeStore {
         return response;
     }
 
+    /**
+     * Reads `shipwarden-update.json` of the release of the app version. Returns the entry of the package of a CPU type
+     * and the asset of the package.
+     * @throws An `Error` when the app cannot reach the release, or the release has no package for the CPU type.
+     */
+    private async releaseRuntime(arch: RuntimeArch): Promise<{ expected: ReleaseRuntime; download: () => Promise<Response> }> {
+        const platform: RuntimePlatform = `linux-${arch}`;
+        await this.options.ready;
+        const token = await this.options.token();
+        const release = (await (
+            await this.request(`${API}/repos/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases/tags/v${this.options.version}`, 'application/vnd.github+json')
+        ).json()) as { assets?: ReleaseAsset[] };
+        const assets = release.assets ?? [];
+        // With a token, the asset API also works for a private repository. Without it, the public download URL works.
+        const assetUrl = (asset: ReleaseAsset) => (token ? asset.url : asset.browser_download_url);
+        const manifestAsset = assets.find(asset => asset.name === UPDATE_MANIFEST);
+        if (!manifestAsset) throw new Error(`The release v${this.options.version} has no ${UPDATE_MANIFEST}.`);
+        const manifest = parseManifest(await (await this.request(assetUrl(manifestAsset), 'application/octet-stream')).json());
+        const expected = manifest?.runtime?.[platform];
+        if (!expected) throw new Error(`The release v${this.options.version} has no runtime for ${platform}.`);
+        const asset = assets.find(item => item.name === expected.name);
+        if (!asset) throw new Error(`The release v${this.options.version} has no ${expected.name}.`);
+        return { expected, download: () => this.request(assetUrl(asset), 'application/octet-stream') };
+    }
+
     /** Downloads the package of a CPU type from the release of the app version, and checks its size and SHA-256. */
-    private async download(arch: RuntimeArch): Promise<{ data: Buffer; manifest: RuntimeManifest; manifestText: string }> {
+    private async download(arch: RuntimeArch): Promise<{ data: Buffer; manifest: RuntimeManifest; sha256: string }> {
         const platform: RuntimePlatform = `linux-${arch}`;
         const packageName = `${runtimePackageName(this.options.version, arch)}.tar.gz`;
         const fail = (reason: string) =>
@@ -307,27 +445,10 @@ export class HostRuntimeStore {
                 packageName
             );
         try {
-            await this.options.ready;
-            const token = await this.options.token();
-            const release = (await (
-                await this.request(
-                    `${API}/repos/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases/tags/v${this.options.version}`,
-                    'application/vnd.github+json'
-                )
-            ).json()) as { assets?: ReleaseAsset[] };
-            const assets = release.assets ?? [];
-            // With a token, the asset API also works for a private repository. Without it, the public download URL works.
-            const assetUrl = (asset: ReleaseAsset) => (token ? asset.url : asset.browser_download_url);
-            const manifestAsset = assets.find(asset => asset.name === UPDATE_MANIFEST);
-            if (!manifestAsset) throw new Error(`The release v${this.options.version} has no ${UPDATE_MANIFEST}.`);
-            const manifest = parseManifest(await (await this.request(assetUrl(manifestAsset), 'application/octet-stream')).json());
-            const expected = manifest?.runtime?.[platform];
-            if (!expected) throw new Error(`The release v${this.options.version} has no runtime for ${platform}.`);
-            const asset = assets.find(item => item.name === expected.name);
-            if (!asset) throw new Error(`The release v${this.options.version} has no ${expected.name}.`);
+            const { expected, download } = await this.releaseRuntime(arch);
             if (expected.size > MAX_PACKAGE_BYTES) throw new Error(`The package is larger than ${MAX_PACKAGE_BYTES} bytes.`);
 
-            const response = await this.request(assetUrl(asset), 'application/octet-stream');
+            const response = await download();
             if (!response.body) throw new Error('GitHub sent no file.');
             const hash = createHash('sha256');
             const chunks: Buffer[] = [];
@@ -354,7 +475,7 @@ export class HostRuntimeStore {
             if (pkg.manifest.buildId !== expected.buildId) {
                 throw new Error(`The build ID of the package is not the build ID in ${UPDATE_MANIFEST}.`);
             }
-            return { data, manifest: pkg.manifest, manifestText: pkg.manifestText };
+            return { data, manifest: pkg.manifest, sha256: expected.sha256 };
         } catch (error) {
             throw fail(error instanceof Error ? error.message : String(error));
         }

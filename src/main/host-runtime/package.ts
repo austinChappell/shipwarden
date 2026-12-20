@@ -250,8 +250,8 @@ export async function readRuntimePackageAsync(archive: Buffer): Promise<RuntimeP
 /** The size of one part of `sha256InParts`. */
 const HASH_PART_BYTES = 4 * 1024 * 1024;
 
-/** Returns the SHA-256 of the data. Between two parts of 4 MB, other work of the event loop can run. */
-async function sha256InParts(data: Buffer): Promise<string> {
+/** Returns the SHA-256 of the data as hex. Between two parts of 4 MB, other work of the event loop can run. */
+export async function sha256InParts(data: Buffer): Promise<string> {
     const hash = createHash('sha256');
     for (let offset = 0; offset < data.length; offset += HASH_PART_BYTES) {
         if (offset > 0) await new Promise(resolve => setImmediate(resolve));
