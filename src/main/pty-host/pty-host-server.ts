@@ -64,6 +64,11 @@ export interface PtyHostServerOptions {
      * handler runs directly. The runtime on an SSH host uses it to give git the SSH agent of the app.
      */
     runMethod?(context: PtyHostRequestContext, run: () => unknown): unknown;
+    /**
+     * More requests whose handler needs the connection of the app, for example a watch that sends events to that app
+     * only. Each handler gets the connection first, then the params of the request.
+     */
+    appMethods?: Readonly<Record<string, (app: MessageConnection, ...params: unknown[]) => unknown>>;
 }
 
 /** The facts of the app that sent a request of `methods`. */
@@ -343,6 +348,12 @@ export class PtyHostServer {
                     const run = () => handler(...args.slice(0, -1));
                     return this.options.runMethod ? this.options.runMethod({ ...context }, run) : run();
                 })
+            );
+        }
+        for (const [method, handler] of Object.entries(this.options.appMethods ?? {})) {
+            connection.onRequest(
+                method,
+                guard((...args: unknown[]) => handler(connection, ...args.slice(0, -1)))
             );
         }
 

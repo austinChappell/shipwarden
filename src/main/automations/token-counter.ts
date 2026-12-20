@@ -1,8 +1,8 @@
-import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { transcriptAgentOf } from '@shared/agents';
 import { cacheReadTokens, countedTokens, type TokenCount } from '@shared/automations';
+import { agentDataRoots, isInsideRoots, localAgentFiles, noAgentFileHosts, type AgentFileHosts, type AgentFileIo } from '../agents/agent-files';
 
 /** One response of the model in a transcript. */
 interface Response {
@@ -92,22 +92,33 @@ export class TokenCounter {
     /** The last read of each file. A new read of a file starts after the last read, so two reads do not mix the same bytes. */
     private readonly reads = new Map<string, Promise<FileState>>();
 
-    constructor(private readonly allowedRoots: readonly string[] = [...claudeDataRoots(), ...codexDataRoots()]) {}
+    /**
+     * @param allowedRoots The data folders of this Mac.
+     * @param hosts Finds the host of a `sw-ssh://` transcript. The counter then reads the file on the host.
+     */
+    constructor(
+        private readonly allowedRoots: readonly string[] = [...claudeDataRoots(), ...codexDataRoots()],
+        private readonly hosts: AgentFileHosts = noAgentFileHosts
+    ) {}
 
     /**
      * Returns the tokens and the cache reads of the responses in the time from `from` to `to` (milliseconds, `to` is
      * open). The count adds the transcripts of the subagents of the session (`<session>/subagents/*.jsonl`).
      */
     async count(file: string, from: number, to?: number): Promise<TokenCount> {
-        const resolved = path.resolve(file);
-        if (!resolved.endsWith('.jsonl') || !this.allowedRoots.some(root => resolved.startsWith(`${root}${path.sep}`))) {
+        const remote = this.hosts(file);
+        const io = remote?.files ?? localAgentFiles;
+        const roots = remote ? [...remote.roots.claude, ...remote.roots.codex] : this.allowedRoots;
+        const resolved = path.resolve(remote?.path ?? file);
+        if (!resolved.endsWith('.jsonl') || !isInsideRoots(resolved, roots)) {
             throw new Error('The transcript is not in the Claude Code or Codex data folder.');
         }
         // Codex has no subagent folder next to a session file.
-        const files = transcriptAgentOf(resolved) === 'codex' ? [resolved] : [resolved, ...(await subagentFiles(resolved))];
+        const files = transcriptAgentOf(resolved) === 'codex' ? [resolved] : [resolved, ...(await subagentFiles(io, resolved))];
         const total: TokenCount = { tokens: 0, cacheReads: 0 };
         for (const item of files) {
-            for (const response of (await this.read(item)).responses.values()) {
+            // The state of a file on a host has the sw-ssh:// path, so two hosts never share a state.
+            for (const response of (await this.read(io, remote ? remote.toApp(item) : item, item)).responses.values()) {
                 if (response.at >= from && (to === undefined || response.at < to)) {
                     total.tokens += response.tokens;
                     total.cacheReads += response.cacheReads;
@@ -117,60 +128,45 @@ export class TokenCounter {
         return total;
     }
 
-    private read(file: string): Promise<FileState> {
-        const last = this.reads.get(file) ?? Promise.resolve(undefined);
-        const next = last.catch(() => undefined).then(() => this.readNew(file));
-        this.reads.set(file, next);
+    private read(io: AgentFileIo, key: string, file: string): Promise<FileState> {
+        const last = this.reads.get(key) ?? Promise.resolve(undefined);
+        const next = last.catch(() => undefined).then(() => this.readNew(io, key, file));
+        this.reads.set(key, next);
         return next;
     }
 
-    private async readNew(file: string): Promise<FileState> {
-        let state = this.files.get(file);
-        const size = await fs.stat(file).then(
-            stat => stat.size,
-            () => 0
-        );
+    private async readNew(io: AgentFileIo, key: string, file: string): Promise<FileState> {
+        let state = this.files.get(key);
+        const size = (await io.stat(file))?.size ?? 0;
         if (!state || size < state.offset) {
             // A new file, or a file that is shorter than before (rewritten): read it from the start.
             state = { offset: 0, rest: '', responses: new Map() };
-            this.files.set(file, state);
+            this.files.set(key, state);
         }
         if (size > state.offset) {
-            const handle = await fs.open(file, 'r');
-            try {
-                const buffer = Buffer.alloc(size - state.offset);
-                await handle.read(buffer, 0, buffer.length, state.offset);
-                state.offset = size;
-                const lines = (state.rest + buffer.toString('utf8')).split('\n');
-                state.rest = lines.pop() ?? '';
-                if (transcriptAgentOf(file) === 'codex') addCodexResponses(state, lines);
-                else addResponses(state.responses, lines);
-            } finally {
-                await handle.close();
-            }
+            const buffer = await io.readRange(file, state.offset, size - state.offset);
+            state.offset += buffer.length;
+            const lines = (state.rest + buffer.toString('utf8')).split('\n');
+            state.rest = lines.pop() ?? '';
+            if (transcriptAgentOf(file) === 'codex') addCodexResponses(state, lines);
+            else addResponses(state.responses, lines);
         }
         return state;
     }
 }
 
 /** The transcripts of the subagents of a session, if any. */
-async function subagentFiles(file: string): Promise<string[]> {
+async function subagentFiles(io: AgentFileIo, file: string): Promise<string[]> {
     const folder = path.join(file.slice(0, -'.jsonl'.length), 'subagents');
-    try {
-        return (await fs.readdir(folder)).filter(name => name.endsWith('.jsonl')).map(name => path.join(folder, name));
-    } catch {
-        return [];
-    }
+    return (await io.list(folder)).filter(entry => entry.name.endsWith('.jsonl')).map(entry => path.join(folder, entry.name));
 }
 
 /** The Claude Code data folders: ~/.claude, and CLAUDE_CONFIG_DIR when it is set. */
 export function claudeDataRoots(): string[] {
-    const roots = [path.join(os.homedir(), '.claude')];
-    if (process.env.CLAUDE_CONFIG_DIR) roots.push(path.resolve(process.env.CLAUDE_CONFIG_DIR));
-    return roots;
+    return agentDataRoots(os.homedir(), process.env).claude;
 }
 
 /** The Codex data folder: CODEX_HOME when it is set, else ~/.codex. Codex writes its session files below it. */
 export function codexDataRoots(): string[] {
-    return [process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : path.join(os.homedir(), '.codex')];
+    return agentDataRoots(os.homedir(), process.env).codex;
 }

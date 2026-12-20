@@ -798,10 +798,33 @@ interface WorkspaceHosts {
 | checkpoint functions | `….checkpoints.*` | 3 |
 | `execFile('git', …)` in project store, review checkouts, screenshots, and five review providers | `….changes` or a new `git/remoteUrl` method | 13 files |
 | `shipwarden-file:` protocol handler | `files/readRange` for a remote root | 1 |
-| Transcript readers (`transcript-reader`, `transcript-watcher`, `transcript-index`, token counter, pinned and recent sessions) | `files/readRange` and `files/watch` on the agent folders of the host | about 8 files, phase 5 |
+| Transcript readers (`transcript-reader`, `transcript-watcher`, `transcript-index`, token counter, pinned and recent sessions) | `agentFiles/*` on the agent folders of the host | about 8 files, phase 5 |
 
 Most changes are mechanical: one more lookup before the call. A local path resolves to `LocalWorkspaceHost`, so each
 phase can move a group without a change for local users.
+
+### The transcript readers (phase 5)
+
+Phase 3 is not done, so the transcript readers do not use the `files/` group. They use a small `agentFiles/` group
+(`AgentFilesService` in `src/main/host-runtime/agent-files.ts`):
+
+- `agentFiles/stat`, `agentFiles/readRange` (base64), `agentFiles/list` (the items with their sizes and times), and
+  `agentFiles/copy` (atomic, only `.jsonl` files, for session resume). `readRange` and `list` give a `RemoteResult`, so
+  a large read goes through a bulk file. One read has at most 8 MiB.
+- `agentFiles/watch` and `agentFiles/unwatch` watch a transcript with the same `TranscriptWatcher` as the Mac. The
+  runtime sends `agentFiles/changed` only to the app that watches the file, and stops the watches of an app when its
+  connection closes. `SshWorkspaceHost` sends the watches again after a reconnect.
+- The allow list is the data folders of the agents on the host: `~/.claude`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME` or
+  `~/.codex`. The `hello` answer gives them (`agentRoots`). A path outside these folders gets an error, also through a
+  symbolic link. The methods are new in protocol 2 and change no other method.
+- The transcript of a remote session is a `sw-ssh://` path: `SshWorkspaceHost` changes the `transcript` of each agent
+  state and the `agentTranscript` of each session. So the chat, the token counter, the stats, the search index, and
+  the pins find the host of the file with `agentFileHostsOf` (`src/main/agents/agent-files.ts`). A local path reads the
+  files of the Mac as before.
+- The scan of the search index reads only the Mac. A remote transcript comes into the index at its agent state changes
+  and its watch events. The recent sessions list the connected hosts too.
+- A session resumes only on its own machine: a session on a host in a worktree on the same host, and a session of the
+  Mac in a local worktree. A pin of a remote session gets no backup copy on the Mac.
 
 ## 9. Credentials for agents on the host
 
@@ -857,7 +880,8 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md) gives the status and the order of the phases at a high level.
 
 Phase 1 is the smallest useful slice. Until the later phases, a remote worktree shows "Not available for remote
-worktrees yet" in the Files tab and in the chat view of an agent tab. In phase 1, the Changes tab showed it too.
+worktrees yet" in the Files tab. The Changes tab (until phase 2) and the chat view of an agent tab (until phase 5) showed
+it too.
 
 ### Phase 1 (done)
 

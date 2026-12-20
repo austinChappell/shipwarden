@@ -1,6 +1,7 @@
 import type { HostConnectionState } from '@shared/hosts';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { LOCAL_HOST } from '@shared/workspace-path';
+import type { HostAgentFiles } from '../agents/agent-files';
 import type { CheckpointApi } from '../git/checkpoints';
 import type { GitChangesService } from '../git/git-changes-service';
 import type { GitWorktreeService } from '../worktrees/git-worktree-service';
@@ -53,6 +54,12 @@ export interface WorkspaceHost {
     readonly worktrees: HostWorktrees;
     readonly changes: HostChanges;
     readonly checkpoints: HostCheckpoints;
+    /**
+     * The files in the data folders of the agents of an SSH host: the transcripts of the chat, the token counter, the
+     * search index, and the pinned and the recent sessions. The local host has none: the readers read the files of
+     * this Mac directly.
+     */
+    readonly agentFiles?: HostAgentFiles;
 }
 
 /** All hosts of the app. */

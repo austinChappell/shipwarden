@@ -40,6 +40,7 @@ import { QueueStore } from './queue/queue-store';
 import { StatsRecorder } from './stats/stats-recorder';
 import { StatsStore } from './stats/stats-store';
 import { TokenCounter } from './automations/token-counter';
+import { agentFileHostsOf, remoteAgentFileHosts, type AgentFileHosts } from './agents/agent-files';
 import { PinnedSessions } from './agents/pinned-sessions';
 import { RecentSessions } from './agents/recent-sessions';
 import { TranscriptIndex } from './agents/transcript-index';
@@ -254,7 +255,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     const statsStore = new StatsStore(join(userData, 'agent-stats.jsonl'));
     void statsStore.prune();
-    const statsTokens = new TokenCounter();
+    /** Finds the host of a `sw-ssh://` transcript. The transcript readers then read the file on the host. */
+    const agentFileHosts: AgentFileHosts = file => agentFileHostsOf(hosts)(file);
+    const statsTokens = new TokenCounter(undefined, agentFileHosts);
     const stats = new StatsRecorder({
         store: statsStore,
         // Each agent state event calls this. A local session needs no request to the SSH hosts, and a remote session uses
@@ -276,7 +279,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * The search index of the Claude Code transcripts (Agents view). It reads the new lines of a transcript at each agent
      * state change and at each change that the chat watch sees. A scan finds the other transcripts.
      */
-    const transcriptIndex = new TranscriptIndex({ file: join(userData, 'transcript-index.db') });
+    const transcriptIndex = new TranscriptIndex({ file: join(userData, 'transcript-index.db'), hosts: agentFileHosts });
 
     /**
      * Saves a git checkpoint of the worktree at each agent turn (Checkpoints tab). The work runs after the hook answered,
@@ -812,6 +815,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     pinnedSessions = new PinnedSessions({
         file: join(userData, 'pinned-sessions.json'),
+        hosts: agentFileHosts,
         onChanged: state => window.send(IpcChannels.pinsChanged, state),
         ask: async (pin, prompt) => {
             await shellReady;
@@ -1182,7 +1186,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         checkpoints,
         pruneOldCheckpoints,
         pinnedSessions,
-        recentSessions: new RecentSessions(),
+        recentSessions: new RecentSessions({ hosts: agentFileHosts, remoteHosts: () => remoteAgentFileHosts(hosts) }),
+        agentFileHosts,
         transcriptIndex,
         confirm,
         mcp,

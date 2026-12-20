@@ -9,8 +9,8 @@ import { loadGhosttySettings } from '../terminal/ghostty-loader';
 import type { Services } from '../services';
 import { onlyStrings, terminalCommand } from './args';
 import { ScreenMirror } from '../remote/screen-mirror';
-import { chatTranscriptRoots, readTranscript } from '../agents/transcript-reader';
-import { TranscriptWatcher } from '../agents/transcript-watcher';
+import { chatTranscriptRoots, readChatTranscript } from '../agents/transcript-reader';
+import { ChatTranscriptWatcher } from '../agents/transcript-watcher';
 import { checkRemoteAgent, remoteSessionCommand } from '../hosts/remote-sessions';
 
 type TerminalIpcDependencies = Pick<
@@ -31,6 +31,7 @@ type TerminalIpcDependencies = Pick<
     | 'mcp'
     | 'opencodeVersions'
     | 'hostAgents'
+    | 'agentFileHosts'
 >;
 
 /**
@@ -121,22 +122,27 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
             mirror.dispose();
         }
     });
+    // A sw-ssh:// transcript is a file of an agent on an SSH host. The runtime of the host reads it.
     ipcMain.handle(IpcChannels.terminalsReadTranscript, (_event, file: unknown, offset: unknown) =>
-        readTranscript(String(file), typeof offset === 'number' && Number.isFinite(offset) ? offset : -1, chatTranscriptRoots())
+        readChatTranscript(String(file), typeof offset === 'number' && Number.isFinite(offset) ? offset : -1, deps.agentFileHosts)
     );
     // The watches of the chats. Each window has its own page, so each page has its own list of watches. A reload or a
     // close of a page ends its chats without a stop, so these events stop the watches of that page only.
     // The search index reads the new lines of each changed transcript too.
-    const transcripts = new TranscriptWatcher(file => {
-        deps.window.send(IpcChannels.terminalsTranscriptChanged, file);
-        deps.transcriptIndex.update(file);
-    }, chatTranscriptRoots());
+    const transcripts = new ChatTranscriptWatcher(
+        file => {
+            deps.window.send(IpcChannels.terminalsTranscriptChanged, file);
+            deps.transcriptIndex.update(file);
+        },
+        chatTranscriptRoots(),
+        deps.agentFileHosts
+    );
     const pageWatches = new Map<Electron.WebContents, string[]>();
     const stopPageWatches = (page: Electron.WebContents) => {
         pageWatches.get(page)?.forEach(file => transcripts.stop(file));
         pageWatches.set(page, []);
     };
-    ipcMain.handle(IpcChannels.terminalsWatchTranscript, (event, file: unknown) => {
+    ipcMain.handle(IpcChannels.terminalsWatchTranscript, async (event, file: unknown) => {
         const page = event.sender;
         if (!pageWatches.has(page)) {
             pageWatches.set(page, []);
@@ -146,7 +152,7 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
                 pageWatches.delete(page);
             });
         }
-        transcripts.start(String(file));
+        await transcripts.start(String(file));
         pageWatches.get(page)?.push(String(file));
     });
     ipcMain.on(IpcChannels.terminalsUnwatchTranscript, (event, file: unknown) => {

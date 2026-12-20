@@ -295,7 +295,7 @@ Automations and factories use only repositories on the Mac. `automation create`,
 
 ## Limits
 
-- **No files.** The Files tab and the chat view of an agent tab show "Not available for remote worktrees yet". A file
+- **No files.** The Files tab shows "Not available for remote worktrees yet". A file
   in the Changes tab does not open in the editor. Files come in phase 3, and language servers in phase 4.
 - **No commit graph and no branches buttons** for a remote repository.
 - **No new checkpoints.** The Checkpoints tab works, but an agent turn on a host does not save a checkpoint yet.

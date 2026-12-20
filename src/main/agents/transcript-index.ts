@@ -16,7 +16,9 @@ import {
     type TranscriptSearchQuery,
     type TranscriptSearchResult
 } from '@shared/transcript-search';
+import { isRemoteWorkspacePath, remoteHostOf, workspacePath } from '@shared/workspace-path';
 import { claudeDataRoots } from '../automations/token-counter';
+import { localAgentFiles, noAgentFileHosts, type AgentFileHosts, type AgentFileIo } from './agent-files';
 import { readTranscript, transcriptPath } from './transcript-reader';
 
 /** The version of the tables. A different version in the file removes the index, and the index reads all transcripts again. */
@@ -38,6 +40,15 @@ export interface TranscriptIndexOptions {
     /** The SQLite file of the index. */
     file: string;
     roots?: () => readonly string[];
+    /** Finds the host of a `sw-ssh://` transcript. The index then reads the file on the host. */
+    hosts?: AgentFileHosts;
+}
+
+/** The place of a transcript: the reader of its machine, its path there, and the Claude Code data folders there. */
+interface IndexTarget {
+    io: AgentFileIo;
+    path: string;
+    roots: readonly string[];
 }
 
 interface FileRow {
@@ -89,10 +100,13 @@ function parseSummary(value: string | undefined): TranscriptSummary {
  * - The index holds the user prompts, the agent text, and the file paths of the tool calls. It does not hold tool output.
  * - It reads only the new lines of a changed transcript. It keeps the byte offset of each transcript.
  * - It reads one transcript at a time, in small parts, so that the main process stays free for other work.
+ * - A scan finds only the transcripts of this Mac. A transcript of an agent on an SSH host comes in with `update`, and
+ *   the index reads it on the host. Its path is the `sw-ssh://` path.
  */
 export class TranscriptIndex {
     private readonly file: string;
     private readonly roots: () => readonly string[];
+    private readonly hosts: AgentFileHosts;
     private db: DatabaseSync | undefined;
     private statements: Statements | undefined;
     private opening: Promise<void> | undefined;
@@ -108,6 +122,7 @@ export class TranscriptIndex {
     constructor(options: TranscriptIndexOptions) {
         this.file = options.file;
         this.roots = options.roots ?? claudeDataRoots;
+        this.hosts = options.hosts ?? noAgentFileHosts;
     }
 
     /** Starts the scans: the first scan after a short delay, then a scan at a fixed interval. */
@@ -134,14 +149,17 @@ export class TranscriptIndex {
     /** Reads the new lines of one transcript soon. A path that is not a Claude Code transcript does nothing. */
     update(file: string | undefined): void {
         if (!file || this.closed) return;
-        let resolved: string;
+        let key: string;
         try {
-            resolved = transcriptPath(file, this.roots());
+            const target = this.target(file);
+            const resolved = transcriptPath(target.path, target.roots);
+            // A file on a host keeps its sw-ssh:// path in the index.
+            key = isRemoteWorkspacePath(file) ? file : resolved;
         } catch {
             return;
         }
-        if (!sessionIdOf(resolved)) return;
-        this.enqueue([resolved]);
+        if (!sessionIdOf(key)) return;
+        this.enqueue([key]);
     }
 
     /** Resolves when the index has read all transcripts in its queue. */
@@ -190,7 +208,10 @@ export class TranscriptIndex {
                 if (existing.transcript === row.path) existing.matches++;
                 continue;
             }
-            const session = recentSessionOf(parseSummary(row.summary), { transcript: row.path, sessionId: row.session_id, updatedAt: row.updated_at });
+            const found = recentSessionOf(parseSummary(row.summary), { transcript: row.path, sessionId: row.session_id, updatedAt: row.updated_at });
+            // The folder of a session on a host is a path on the host. The app knows it as a sw-ssh:// path.
+            const host = remoteHostOf(row.path);
+            const session = found && host ? { ...found, cwd: workspacePath({ host, path: found.cwd }) } : found;
             if (!session || !inFolders(session.cwd, folders)) continue;
             bySession.set(row.session_id, {
                 ...session,
@@ -225,7 +246,12 @@ export class TranscriptIndex {
         await this.open();
         if (!this.db) return;
         const db = this.db;
-        const known = new Map((db.prepare('SELECT path, size, mtime FROM files').all() as unknown as FileRow[]).map(row => [row.path, row]));
+        // The scan finds only local transcripts. The transcripts of the hosts stay.
+        const known = new Map(
+            (db.prepare('SELECT path, size, mtime FROM files').all() as unknown as FileRow[])
+                .filter(row => !isRemoteWorkspacePath(row.path))
+                .map(row => [row.path, row])
+        );
         const found: { path: string; mtimeMs: number }[] = [];
         for (const root of this.roots()) {
             const projects = path.join(root, 'projects');
@@ -294,9 +320,11 @@ export class TranscriptIndex {
 
     /** Reads the new lines of a transcript into the index. A transcript that got shorter is read again from the start. */
     private async indexFile(file: string): Promise<void> {
-        const stat = await fs.stat(file).catch(() => undefined);
+        const target = this.target(file);
+        // A local stat gives undefined for a missing file. A host that is not connected throws, so its rows stay.
+        const stat = await target.io.stat(target.path);
         if (this.closed) return;
-        if (!stat?.isFile()) {
+        if (!stat?.isFile) {
             this.removeFile(file);
             return;
         }
@@ -318,7 +346,7 @@ export class TranscriptIndex {
             summary = {};
         }
         while (offset < stat.size && !this.closed) {
-            const chunk = await readTranscript(file, offset, this.roots(), CHUNK_BYTES);
+            const chunk = await readTranscript(target.path, offset, target.roots, CHUNK_BYTES, target.io);
             if (this.closed) return;
             if (chunk.truncated) {
                 // The file got shorter during the read. The next update reads it again from the start.
@@ -355,6 +383,16 @@ export class TranscriptIndex {
             db.exec('ROLLBACK');
             throw error;
         }
+    }
+
+    /**
+     * Returns the reader, the path, and the data folders of a transcript. A `sw-ssh://` path is a file on its host.
+     * @throws An `Error` when the host of the path is not known or was never connected.
+     */
+    private target(file: string): IndexTarget {
+        const remote = this.hosts(file);
+        if (remote) return { io: remote.files, path: remote.path, roots: remote.roots.claude };
+        return { io: localAgentFiles, path: file, roots: this.roots() };
     }
 
     private removeFile(file: string): void {

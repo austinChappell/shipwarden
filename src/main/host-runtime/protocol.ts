@@ -162,6 +162,8 @@ export interface RuntimeHello extends PtyHostHello {
     home: string;
     /** The hook settings files and the shell integration on the host, for the environment of new sessions. */
     shellIntegration: ShellIntegration;
+    /** The data folders of the agents on the host. The agent files group reads only the files in these folders. */
+    agentRoots: AgentFileRoots;
 }
 
 /** The params of the `hello` request to the runtime. */
@@ -361,3 +363,61 @@ export interface RuntimeMcpConfig {
 
 /** The pattern of the name of an MCP config file on the host: 32 hex characters and `.json`. */
 export const MCP_CONFIG_FILE_PATTERN = /^[0-9a-f]{32}\.json$/;
+
+/**
+ * The methods of the agent files group (`docs/ssh-hosts-design.md`, section 8). The transcript readers of the app read
+ * the files of the agents on the host with them: the chat, the token counter, the search index, and the pinned and the
+ * recent sessions. The runtime reads only the files in the data folders of the agents (`AgentFileRoots`). Phase 3 adds
+ * the full `files/` group. The methods are new in protocol 2 and change no other method, so the protocol number stays
+ * the same.
+ */
+export const AgentFileMethods = {
+    /** The param is a file or a folder. The result is an `AgentFileStat`, or null when the path does not exist. */
+    stat: 'agentFiles/stat',
+    /**
+     * The params are a file, the first byte, and the number of bytes. The result is a `RemoteResult` with the bytes as
+     * base64. A read after the end of the file gives fewer bytes.
+     */
+    readRange: 'agentFiles/readRange',
+    /** The param is a folder. The result is a `RemoteResult` with an `AgentFileEntry` array. A missing folder gives []. */
+    list: 'agentFiles/list',
+    /**
+     * The params are the source file and the target file. The runtime makes the folder of the target and copies the file
+     * atomically. Session resume uses it.
+     */
+    copy: 'agentFiles/copy',
+    /** The param is a transcript file. The app then gets an `agentFiles/changed` notification at each change of the file. */
+    watch: 'agentFiles/watch',
+    /** The param is a transcript file. It stops one `watch` of the app. */
+    unwatch: 'agentFiles/unwatch'
+} as const;
+
+/** The notification of the runtime when a watched transcript changes. The params are `AgentFileChangedParams`. */
+export const AGENT_FILE_CHANGED = 'agentFiles/changed';
+
+/** The params of `agentFiles/changed`. */
+export interface AgentFileChangedParams {
+    /** The path of the file on the host, as the app gave it to `agentFiles/watch`. */
+    file: string;
+}
+
+/** The size, the time, and the type of a file or a folder in an agent data folder. */
+export interface AgentFileStat {
+    size: number;
+    mtimeMs: number;
+    isFile: boolean;
+    isDirectory: boolean;
+}
+
+/** One item of a folder in an agent data folder. */
+export interface AgentFileEntry extends AgentFileStat {
+    name: string;
+}
+
+/** The data folders of the agents on a machine. The agent files group reads only the files in these folders. */
+export interface AgentFileRoots {
+    /** `~/.claude`, and `CLAUDE_CONFIG_DIR` when it is set. */
+    claude: string[];
+    /** `CODEX_HOME` when it is set, else `~/.codex`. */
+    codex: string[];
+}

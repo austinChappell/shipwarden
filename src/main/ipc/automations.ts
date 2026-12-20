@@ -25,8 +25,9 @@ export function registerAutomationIpc({
     networkReady,
     engineOwnership,
     push,
-    automationDrafter
-}: Pick<Services, 'automations' | 'window' | 'networkReady' | 'engineOwnership' | 'push' | 'automationDrafter'>): void {
+    automationDrafter,
+    agentFileHosts
+}: Pick<Services, 'automations' | 'window' | 'networkReady' | 'engineOwnership' | 'push' | 'automationDrafter' | 'agentFileHosts'>): void {
     ipcMain.handle(IpcChannels.automationsList, () => automations.list());
     ipcMain.handle(IpcChannels.automationsSave, (_event, automation: unknown, previousId: unknown) => automations.save(automation, optionalString(previousId)));
     ipcMain.handle(IpcChannels.automationsRemove, (_event, id: unknown) => automations.remove(String(id)));
@@ -86,7 +87,7 @@ export function registerAutomationIpc({
         return true;
     });
     ipcMain.handle(IpcChannels.automationsReadClipboard, async () => (await clipboard.readText()).slice(0, MAX_IMPORT_BYTES));
-    const tokens = new TokenCounter();
+    const tokens = new TokenCounter(undefined, agentFileHosts);
     ipcMain.handle(IpcChannels.automationsCountTokens, (_event, transcript: unknown, from: unknown, to: unknown) =>
         tokens.count(String(transcript), Number(from), typeof to === 'number' ? to : undefined)
     );

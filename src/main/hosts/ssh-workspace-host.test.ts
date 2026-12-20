@@ -1035,6 +1035,53 @@ describe('SshWorkspaceHost', () => {
         expect(Date.now() - started).toBeLessThan(2000);
     });
 
+    it('reads, lists, copies, and watches the agent transcripts on the host, and gives the transcript as a sw-ssh path', async () => {
+        const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [300, 200] });
+        await host.start();
+        const folder = join(link.home, '.claude', 'projects', '-home-me-app');
+        mkdirSync(folder, { recursive: true });
+        const transcript = join(folder, '11111111-2222-3333-4444-555555555555.jsonl');
+        writeFileSync(transcript, '{"a":1}\n{"b":"é"}\n');
+        expect(host.agentFiles.roots().claude).toContain(join(link.home, '.claude'));
+        expect(await host.agentFiles.stat(transcript)).toMatchObject({ size: statSync(transcript).size, isFile: true, isDirectory: false });
+        expect(await host.agentFiles.stat(join(folder, 'missing.jsonl'))).toBeUndefined();
+        expect((await host.agentFiles.readRange(transcript, 8, 100)).toString('utf8')).toBe('{"b":"é"}\n');
+        expect((await host.agentFiles.list(folder)).map(entry => entry.name)).toEqual([posix.basename(transcript)]);
+        const copy = join(link.home, '.claude', 'projects', '-other', 'copy.jsonl');
+        await host.agentFiles.copy(transcript, copy);
+        expect(readFileSync(copy, 'utf8')).toBe(readFileSync(transcript, 'utf8'));
+        // The runtime reads only the data folders of the agents, also through a symbolic link.
+        await expect(host.agentFiles.stat(join(link.home, 'secret.txt'))).rejects.toThrow('is not in an agent data folder');
+        execFileSync('ln', ['-s', link.home, join(link.home, '.claude', 'escape')]);
+        await expect(host.agentFiles.readRange(join(link.home, '.claude', 'escape', '.shipwarden', 'host', 'token'), 0, 10)).rejects.toThrow('symbolic link');
+        await expect(host.agentFiles.copy(transcript, join(link.home, '.claude', 'x.sh'))).rejects.toThrow('Only a transcript');
+
+        // A watch gets the changes, and the host watches the file again after a reconnect.
+        let changes = 0;
+        const stop = await host.agentFiles.watch(transcript, () => changes++);
+        writeFileSync(transcript, '{"c":3}\n', { flag: 'a' });
+        await until(() => changes > 0);
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        await until(() => host.state === 'connected');
+        const seen = changes;
+        writeFileSync(transcript, '{"d":4}\n', { flag: 'a' });
+        await until(() => changes > seen);
+        stop();
+        await expect(host.agentFiles.watch(join(link.home, 'other.jsonl'), () => undefined)).rejects.toThrow('is not in an agent data folder');
+
+        // The transcript of a hook is a path on the host. The app gets its sw-ssh path, in the event and in the list.
+        const hook =
+            'curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+            `-d '{"prompt":"hi","transcript_path":"${transcript}"}' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; exec sleep 30`;
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: hook }, SHELL_ENV);
+        await until(() => recorded.states.some(([id]) => id === session.id));
+        const uri = `sw-ssh://h1${transcript}`;
+        expect(recorded.states.find(([id]) => id === session.id)?.[1].transcript).toBe(uri);
+        expect(host.knownSession(session.id)?.agentTranscript).toBe(uri);
+        expect((await host.terminals.list()).find(item => item.id === session.id)?.agentTranscript).toBe(uri);
+    });
+
     it('gives sw-ssh:// paths to the app and the paths on the host to the runtime', async () => {
         const { host, recorded } = makeHost();
         await host.start();
