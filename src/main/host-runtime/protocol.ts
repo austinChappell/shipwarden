@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { posix } from 'path';
-import type { HostWorktrees } from '../hosts/workspace-host';
+import type { HostChanges, HostCheckpoints, HostWorktrees } from '../hosts/workspace-host';
 import type { ShellIntegration } from '../agents/shell-integration';
 import type { PtyHostHello } from '../pty-host/protocol';
 
@@ -8,7 +8,13 @@ import type { PtyHostHello } from '../pty-host/protocol';
  * The version of the protocol between the app and the runtime on an SSH host (`docs/ssh-hosts-design.md`, section 4).
  * Change it when a change breaks old runtimes or old apps. Each version has its own socket.
  */
-export const REMOTE_PROTOCOL = 1;
+export const REMOTE_PROTOCOL = 2;
+
+/**
+ * The oldest protocol with the same terminal methods. The app keeps the sessions of the daemons of older builds from this
+ * protocol on. Version 2 added the `git/` and `checkpoints/` groups, and changed no terminal method.
+ */
+export const MIN_TERMINAL_PROTOCOL = 1;
 
 /** The number of hex characters of a runtime build ID. A short ID keeps the socket path below the limit. */
 export const RUNTIME_BUILD_ID_LENGTH = 16;
@@ -49,6 +55,101 @@ export function worktreeMethod(name: keyof HostWorktrees): string {
     return `${WORKTREE_METHOD_PREFIX}${name}`;
 }
 
+/** The prefix of the methods of the git changes group. */
+export const CHANGES_METHOD_PREFIX = 'git/';
+
+/**
+ * All public methods of `GitChangesService`. The type makes the list complete: a new public method of the class gives
+ * a type error here until the list has it.
+ */
+const CHANGES_METHOD_SET: Record<keyof HostChanges, true> = {
+    fetch: true,
+    status: true,
+    rebaseState: true,
+    stage: true,
+    unstage: true,
+    contents: true,
+    branchDiff: true,
+    branchContents: true,
+    blame: true,
+    fileHistory: true,
+    commitFileContents: true,
+    commit: true,
+    log: true,
+    lastMessage: true,
+    discard: true,
+    pull: true,
+    commitDraftInput: true,
+    pullRequestDraftInput: true,
+    worktreeFiles: true,
+    defaultBranch: true,
+    rebase: true,
+    rebaseCheck: true,
+    rebaseContinue: true,
+    rebaseSkip: true,
+    rebaseAbort: true,
+    rebaseConflictInput: true,
+    pushWithLease: true,
+    push: true
+};
+
+/** The allow list of the git changes methods that the runtime runs. The app and the runtime use the same list. */
+export const CHANGES_METHODS = Object.keys(CHANGES_METHOD_SET) as readonly (keyof HostChanges)[];
+
+/** Returns the protocol name of a git changes method, for example `git/status`. */
+export function changesMethod(name: keyof HostChanges): string {
+    return `${CHANGES_METHOD_PREFIX}${name}`;
+}
+
+/** The prefix of the methods of the checkpoints group. */
+export const CHECKPOINT_METHOD_PREFIX = 'checkpoints/';
+
+/** All functions of `checkpointApi`. The type makes the list complete. */
+const CHECKPOINT_METHOD_SET: Record<keyof HostCheckpoints, true> = {
+    create: true,
+    list: true,
+    preview: true,
+    rewind: true,
+    removeWorktree: true,
+    prune: true
+};
+
+/** The allow list of the checkpoint methods that the runtime runs. The app and the runtime use the same list. */
+export const CHECKPOINT_METHODS = Object.keys(CHECKPOINT_METHOD_SET) as readonly (keyof HostCheckpoints)[];
+
+/** Returns the protocol name of a checkpoint method, for example `checkpoints/list`. */
+export function checkpointMethod(name: keyof HostCheckpoints): string {
+    return `${CHECKPOINT_METHOD_PREFIX}${name}`;
+}
+
+/**
+ * The largest result in bytes of JSON that the daemon sends on the main channel. A larger result (a big diff or the
+ * contents of a big file) goes in a bulk file, and the app reads it with a second `ssh` command. So a large result does
+ * not stop the terminal output.
+ */
+export const MAX_INLINE_RESULT_BYTES = 256 * 1024;
+
+/** The largest result in bytes of JSON of one method. The daemon refuses a larger result. */
+export const MAX_RESULT_BYTES = 64 * 1024 * 1024;
+
+/** The daemon removes a bulk file that the app did not read in this time. */
+export const BULK_FILE_MAX_AGE_MS = 10 * 60 * 1000;
+
+/** The pattern of the ID of a bulk file: 32 hex characters. */
+export const BULK_ID_PATTERN = /^[0-9a-f]{32}$/;
+
+/**
+ * The result of a method of the `git/` and `checkpoints/` groups:
+ * - `{ value }`: the result. A method without a result sends `{}`. So `undefined` and `null` stay different.
+ * - `{ bulk }`: the result is in the bulk file `<bulk folder>/<id>.json`, with `bytes` bytes of JSON.
+ */
+export type RemoteResult = { value?: unknown } | { bulk: { id: string; bytes: number } };
+
+/** Returns the bulk file of an ID on the host. */
+export function bulkFilePath(home: string, id: string): string {
+    return posix.join(runtimePaths(home).bulk, `${id}.json`);
+}
+
 /** The `hello` answer of the runtime. It has the fields of the PTY host and more. */
 export interface RuntimeHello extends PtyHostHello {
     /** The system and the CPU of the host, for example `linux-x64`. */
@@ -74,6 +175,10 @@ export interface RuntimePaths {
     /** The hook settings files and the shell integration. */
     agents: string;
     logs: string;
+    /** The large results of methods, until the app reads them. Mode 0700. */
+    bulk: string;
+    /** The files that `git/discard` removes. The host has no Trash, so the daemon keeps them here for a few days. */
+    trash: string;
     /** The file with the token that each app sends in `hello`. Mode 0600. */
     token: string;
 }
@@ -86,6 +191,8 @@ export function runtimePaths(home: string): RuntimePaths {
         run: posix.join(root, 'run'),
         agents: posix.join(root, 'agents'),
         logs: posix.join(root, 'logs'),
+        bulk: posix.join(root, 'bulk'),
+        trash: posix.join(root, 'trash'),
         token: posix.join(root, 'token')
     };
 }

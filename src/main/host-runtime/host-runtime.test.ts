@@ -11,6 +11,7 @@ import {
     rmSync,
     statSync,
     symlinkSync,
+    utimesSync,
     writeFileSync
 } from 'fs';
 import { tmpdir } from 'os';
@@ -18,15 +19,31 @@ import { connect, createServer } from 'net';
 import { basename, join, posix } from 'path';
 import { PassThrough } from 'stream';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
+import { checkpointApi } from '../git/checkpoints';
+import { GitChangesService } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { connectToDaemon, runBridge, updateAgentLink } from './bridge';
-import { startRuntimeDaemon } from './daemon';
+import { BulkStore, hostTrash, pruneTrash, resultHandlers, startCleanupTimer, startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
 import { canUseSystemd, daemonEnv, detachedEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
-import { agentSocketLink, runtimePaths, runtimeSocketFolder, runtimeSocketPath, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from './protocol';
+import {
+    agentSocketLink,
+    BULK_FILE_MAX_AGE_MS,
+    CHANGES_METHODS,
+    changesMethod,
+    CHECKPOINT_METHODS,
+    checkpointMethod,
+    runtimePaths,
+    runtimeSocketFolder,
+    runtimeSocketPath,
+    WORKTREE_METHODS,
+    worktreeMethod,
+    type RemoteResult,
+    type RuntimeHello
+} from './protocol';
 
 const TOKEN = 'a'.repeat(48);
 const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
@@ -46,7 +63,7 @@ function until(test: () => boolean, timeout = 5000): Promise<void> {
 describe('the socket folder', () => {
     it('uses ~/.shipwarden/host/run when the path is short', () => {
         expect(runtimeSocketFolder('/home/dev', 1000, 107)).toBe('/home/dev/.shipwarden/host/run');
-        expect(runtimeSocketPath('/home/dev', 1000, '0123456789abcdef', 107)).toBe('/home/dev/.shipwarden/host/run/runtime-v1-0123456789abcdef.sock');
+        expect(runtimeSocketPath('/home/dev', 1000, '0123456789abcdef', 107)).toBe('/home/dev/.shipwarden/host/run/runtime-v2-0123456789abcdef.sock');
     });
 
     it('uses a folder in /tmp when the path is longer than the limit', () => {
@@ -68,19 +85,114 @@ describe('the socket folder', () => {
     });
 });
 
-describe('the worktree allow list', () => {
+/** Returns the public methods of a class. `file` is the source file of the class, which tells the private methods. */
+function publicMethods(prototype: object, file: string): string[] {
+    const source = readFileSync(join(__dirname, file), 'utf8');
+    const hidden = new Set([...source.matchAll(/^ {4}(?:private|protected) (?:async )?(\w+)\(/gm)].map(match => match[1]));
+    return Object.getOwnPropertyNames(prototype)
+        .filter(name => name !== 'constructor' && typeof Object.getOwnPropertyDescriptor(prototype, name)?.value === 'function')
+        .filter(name => !hidden.has(name))
+        .sort();
+}
+
+describe('the allow lists of the method groups', () => {
     it('has each public method of GitWorktreeService, and no other method', () => {
-        const source = readFileSync(join(__dirname, '../worktrees/git-worktree-service.ts'), 'utf8');
-        const hidden = new Set([...source.matchAll(/^ {4}(?:private|protected) (?:async )?(\w+)\(/gm)].map(match => match[1]));
-        const methods = Object.getOwnPropertyNames(GitWorktreeService.prototype).filter(
-            name => name !== 'constructor' && typeof Object.getOwnPropertyDescriptor(GitWorktreeService.prototype, name)?.value === 'function'
-        );
-        const publicMethods = methods.filter(name => !hidden.has(name));
-        expect([...WORKTREE_METHODS].sort()).toEqual(publicMethods.sort());
+        expect([...WORKTREE_METHODS].sort()).toEqual(publicMethods(GitWorktreeService.prototype, '../worktrees/git-worktree-service.ts'));
+    });
+
+    it('has each public method of GitChangesService, and no other method', () => {
+        expect([...CHANGES_METHODS].sort()).toEqual(publicMethods(GitChangesService.prototype, '../git/git-changes-service.ts'));
+    });
+
+    it('has each function of checkpointApi, and no other function', () => {
+        expect([...CHECKPOINT_METHODS].sort()).toEqual(Object.keys(checkpointApi).sort());
     });
 
     it('gives each method the prefix of its group', () => {
         expect(worktreeMethod('list')).toBe('worktrees/list');
+        expect(changesMethod('status')).toBe('git/status');
+        expect(checkpointMethod('rewind')).toBe('checkpoints/rewind');
+    });
+});
+
+describe('the large results', () => {
+    let folder: string;
+    beforeEach(() => {
+        folder = realpathSync(mkdtempSync(join(tmpdir(), 'swr-bulk-')));
+    });
+    afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+    it('sends a small result in the answer, and writes a large result to a bulk file with mode 0600', async () => {
+        const store = new BulkStore(folder, { inlineBytes: 20, maxBytes: 100 });
+        expect(await store.wrap(undefined, 'git/stage')).toEqual({});
+        expect(await store.wrap(null, 'git/blame')).toEqual({ value: null });
+        expect(await store.wrap({ a: 1 }, 'git/status')).toEqual({ value: { a: 1 } });
+        const large = { text: 'x'.repeat(40) };
+        const result = (await store.wrap(large, 'git/contents')) as Extract<RemoteResult, { bulk: unknown }>;
+        expect(result.bulk.id).toMatch(/^[0-9a-f]{32}$/);
+        const file = join(folder, `${result.bulk.id}.json`);
+        expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(large);
+        expect(result.bulk.bytes).toBe(statSync(file).size);
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+        await expect(store.wrap({ text: 'x'.repeat(200) }, 'git/contents')).rejects.toThrow('The limit for one result is');
+    });
+
+    it('removes the bulk files that the app did not read in time', async () => {
+        const store = new BulkStore(folder);
+        writeFileSync(join(folder, 'old.json'), '1');
+        writeFileSync(join(folder, 'new.json'), '2');
+        const old = (Date.now() - BULK_FILE_MAX_AGE_MS - 60_000) / 1000;
+        utimesSync(join(folder, 'old.json'), old, old);
+        await store.sweep();
+        expect(readdirSync(folder)).toEqual(['new.json']);
+    });
+
+    it('gives each handler of the allow list a RemoteResult, and the default values for null arguments', async () => {
+        const calls: unknown[][] = [];
+        const target = {
+            one: async (...args: unknown[]) => {
+                calls.push(args);
+                return 'ok';
+            },
+            hidden: async () => 'no'
+        };
+        const handlers = resultHandlers(['one'] as const, name => `g/${name}`, target, new BulkStore(folder));
+        expect(Object.keys(handlers)).toEqual(['g/one']);
+        expect(await handlers['g/one']('/a', null)).toEqual({ value: 'ok' });
+        expect(calls).toEqual([['/a', undefined]]);
+    });
+
+    it('moves a discarded file to the trash of the host, and removes old trash folders', async () => {
+        const file = join(folder, 'gone.txt');
+        writeFileSync(file, 'x');
+        const trash = join(folder, 'trash');
+        await hostTrash(trash)(file);
+        expect(existsSync(file)).toBe(false);
+        const [box] = readdirSync(trash);
+        expect(readFileSync(join(trash, box, 'gone.txt'), 'utf8')).toBe('x');
+        mkdirSync(join(trash, `${Date.now() - 8 * 24 * 60 * 60 * 1000}-old`));
+        await pruneTrash(trash);
+        expect(readdirSync(trash)).toEqual([box]);
+    });
+
+    it('removes old bulk files and old trash folders on a timer, while the daemon runs', async () => {
+        const bulk = join(folder, 'bulk');
+        const trash = join(folder, 'trash');
+        mkdirSync(bulk);
+        mkdirSync(trash);
+        writeFileSync(join(bulk, 'old.json'), '1');
+        const old = (Date.now() - BULK_FILE_MAX_AGE_MS - 60_000) / 1000;
+        utimesSync(join(bulk, 'old.json'), old, old);
+        mkdirSync(join(trash, `${Date.now() - 8 * 24 * 60 * 60 * 1000}-old`));
+        const stop = startCleanupTimer(new BulkStore(bulk), trash, 10);
+        try {
+            await vi.waitFor(() => {
+                expect(readdirSync(bulk)).toEqual([]);
+                expect(readdirSync(trash)).toEqual([]);
+            });
+        } finally {
+            stop();
+        }
     });
 });
 
@@ -419,6 +531,32 @@ describe('the daemon and the bridge', () => {
         expect(branches.local).toContain('main');
         // A protected method of the class is not in the allow list.
         await expect(app.connection.sendRequest('worktrees/git', repo, ['status'])).rejects.toThrow();
+    });
+
+    it('runs the git changes and the checkpoint methods of the allow list, and no other method', async () => {
+        const { starts } = setup();
+        const repo = join(home, 'repo');
+        mkdirSync(repo);
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        // The commit of the service uses the identity of the repository. A CI machine has no global identity.
+        execFileSync('git', ['-C', repo, 'config', 'user.name', 't']);
+        execFileSync('git', ['-C', repo, 'config', 'user.email', 't@t']);
+        writeFileSync(join(repo, 'a.txt'), 'one\n');
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        const status = await app.connection.sendRequest<RemoteResult>(changesMethod('status'), repo);
+        expect(status).toMatchObject({ value: { unborn: true, unstaged: [{ path: 'a.txt', kind: 'untracked' }] } });
+        expect(await app.connection.sendRequest(changesMethod('stage'), repo, ['a.txt'])).toEqual({});
+        expect(await app.connection.sendRequest(changesMethod('commit'), repo, 'first', null)).toMatchObject({ value: { summary: 'first' } });
+        const created = await app.connection.sendRequest<RemoteResult>(checkpointMethod('create'), repo, { session: 's1', kind: 'prompt' });
+        expect(created).toMatchObject({ value: { ref: 'refs/shipwarden/checkpoints/s1/000001' } });
+        expect(await app.connection.sendRequest(checkpointMethod('list'), repo)).toMatchObject({ value: [{ ref: 'refs/shipwarden/checkpoints/s1/000001' }] });
+        // The private methods of the class and the helpers of the checkpoints are not in the allow list.
+        await expect(app.connection.sendRequest('git/readWorking', repo, 'a.txt')).rejects.toThrow();
+        await expect(app.connection.sendRequest('checkpoints/snapshot', repo)).rejects.toThrow();
+        // The daemon makes the private folders of the bulk files and the trash.
+        expect(statSync(runtimePaths(home).bulk).mode & 0o777).toBe(0o700);
+        expect(statSync(runtimePaths(home).trash).mode & 0o777).toBe(0o700);
     });
 
     it('runs terminals with the hook server of the daemon', async () => {

@@ -280,7 +280,9 @@ sends no events to an app before a correct `hello`, and it closes a connection w
 - An upgrade follows the PTY host rule. A new app connects to the runtime of its own build. A runtime of an older build
   keeps its running sessions, and the app shows them with `hostOutdated`. It stops when it has no running session.
 - At each connect, `SshWorkspaceHost` lists the `runtime-v<protocol>-*.sock` files in the socket folder of the host.
-  For each socket of another build, it runs `swr connect <socket>` of that build (`OutdatedDaemon` in
+  The list has each protocol from `MIN_TERMINAL_PROTOCOL` to `REMOTE_PROTOCOL`, because these protocols have the same
+  terminal methods. Protocol 2 added the `git/` and `checkpoints/` groups. So a daemon of protocol 1 keeps its running
+  sessions after an upgrade. For each socket of another build, it runs `swr connect <socket>` of that build (`OutdatedDaemon` in
   `src/main/hosts/outdated-daemon.ts`). Input, resize, replay, and kill of a session go to the daemon that has it.
 - Two apps of different builds can use the same host login, for example a release and `npm run dev`. So the app never
   stops a daemon that another app uses:
@@ -350,6 +352,12 @@ so the daemon sees the same socket protocol as a local PTY host.
 Large transfers (the runtime package, files that the user drops in, a large file read) use a second, short `ssh`
 command on the same ControlMaster. So they do not block terminal output.
 
+The methods of the `git/` and `checkpoints/` groups answer with `{ value }`. A method without a result answers `{}`, so
+`undefined` and `null` stay different. When the JSON of a result is larger than 256 KiB (a big diff or the contents of
+a big file), the daemon writes it to a 0600 file in `~/.shipwarden/host/bulk` and answers `{ bulk: { id, bytes } }`.
+The app reads the file with a second `ssh` command (`cat` and then `rm`) and checks the size. The limit for one result
+is 64 MiB. The daemon refuses a larger result, and it removes a bulk file that the app did not read in 10 minutes.
+
 ### Reuse of the PTY host protocol
 
 `PtyHostServer` and `PtyHostClient` speak the same methods over a Unix socket today. The runtime keeps these methods
@@ -360,7 +368,7 @@ without change and adds new groups with a prefix:
 | (none) | `hello`, `create`, `list`, `replay`, `kill`, `killWorktree`, `shutdown`, `write`, `resize` (today) |
 | `worktrees/` | `list`, `create`, `remove`, `branches`, `copyIgnored`, … (the `GitWorktreeService` methods) |
 | `git/` | `status`, `contents`, `branchDiff`, `commit`, `push`, `rebase`, … (the `GitChangesService` methods) |
-| `checkpoints/` | `create`, `list`, `previewRewind`, `rewind` |
+| `checkpoints/` | `create`, `list`, `preview`, `rewind`, `removeWorktree`, `prune` (the functions of `checkpointApi`) |
 | `files/` | `listDirectory`, `readFile`, `writeFile`, `searchContents`, `watch`, `unwatch`, `readRange`, … |
 | `lsp/` | `start`, `send`, `stop`, and the event `lsp/message` |
 | `relay/` | events from the runtime to the app: `mcp`, `cli` (section 7) |

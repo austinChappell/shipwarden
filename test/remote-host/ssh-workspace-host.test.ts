@@ -7,7 +7,7 @@ import type { HostConnectionState } from '@shared/hosts';
 import type { TerminalReplay } from '@shared/terminal';
 import { runPreflight } from '../../src/main/hosts/preflight';
 import { installRuntime } from '../../src/main/hosts/runtime-install';
-import { SSH_BINARY, sshControlPath, sshEnv, type SshTarget } from '../../src/main/hosts/ssh-args';
+import { shellQuote, SSH_BINARY, sshControlPath, sshEnv, type SshTarget } from '../../src/main/hosts/ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from '../../src/main/hosts/ssh-channel';
 import { SshWorkspaceHost } from '../../src/main/hosts/ssh-workspace-host';
 import { dockerAvailable, startDockerHost, type DockerHost } from './docker-host';
@@ -16,7 +16,8 @@ import { loadPackage } from './runtime-package';
 /**
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
- * reconnect, and check `replay`. It needs the runtime package (see runtime-install.test.ts).
+ * reconnect, and check `replay`. It also runs git and checkpoints on the host. It needs the runtime package (see
+ * runtime-install.test.ts).
  */
 
 const run = promisify(execFile);
@@ -44,6 +45,7 @@ describe('SshWorkspaceHost on the plain test host', () => {
     let docker: DockerHost;
     let target: SshTarget;
     let host: SshWorkspaceHost;
+    let bulk: HostTransport;
     const channels: HostChannel[] = [];
     const data: Record<string, string> = {};
     const states: [string, AgentUpdate][] = [];
@@ -65,6 +67,7 @@ describe('SshWorkspaceHost on the plain test host', () => {
         if (!arch) throw new Error(`The test host has no runtime architecture: ${JSON.stringify(preflight)}`);
         const pkg = await loadPackage(arch);
         const ssh = sshTransport(target, { env, runtimeFolder: async () => (await installRuntime(target, pkg, { env })).folder });
+        bulk = ssh;
         // The test keeps each channel, so it can kill its ssh process.
         const transport: HostTransport = {
             ...ssh,
@@ -183,5 +186,65 @@ describe('SshWorkspaceHost on the plain test host', () => {
         expect(Math.max(...replayed)).toBeGreaterThan(shown + 5);
         expect(exits.filter(([id]) => id === session.id)).toEqual([]);
         await host.terminals.kill(session.id);
+    }, 180_000);
+
+    it('runs git and checkpoints on the host: status, diff, commit, branch diff, a checkpoint, and a rewind', async () => {
+        if (host.state !== 'connected') await host.start();
+        /** Runs a script on the host and returns its output. */
+        const sh = async (script: string): Promise<string> => {
+            const result = await bulk.run(`sh -c ${shellQuote(`set -e; cd /home/tester; ${script}`)}`);
+            if (result.code !== 0) throw new Error(`The script failed: ${result.stderr}`);
+            return result.stdout;
+        };
+        await sh(
+            [
+                'rm -rf origin.git repo',
+                'git init -q --bare -b main origin.git',
+                'git clone -q origin.git repo 2>/dev/null',
+                'cd repo',
+                'git config user.name tester',
+                'git config user.email tester@example.invalid',
+                'echo one > a.txt',
+                'git add a.txt',
+                'git commit -q -m first',
+                'git push -q origin main',
+                'git remote set-head origin main',
+                'git checkout -q -b feature',
+                'echo two > a.txt',
+                // A file larger than the limit of the main channel. Its contents come on a second ssh command.
+                "head -c 400000 /dev/zero | tr '\\0' x > big.txt"
+            ].join('; ')
+        );
+        const uri = 'sw-ssh://docker/home/tester/repo';
+
+        const status = await host.changes.status(uri);
+        expect(status.branch).toBe('feature');
+        expect(status.unstaged).toEqual(
+            expect.arrayContaining([
+                { path: 'a.txt', kind: 'modified' },
+                { path: 'big.txt', kind: 'untracked' }
+            ])
+        );
+        expect(await host.changes.contents(uri, 'a.txt', 'unstaged')).toEqual({ original: 'one\n', modified: 'two\n', binary: false });
+        const big = await host.changes.contents(uri, 'big.txt', 'unstaged');
+        expect(big.modified).toBe('x'.repeat(400_000));
+        // The command removed the bulk file after the read.
+        expect((await sh('ls -A .shipwarden/host/bulk')).trim()).toBe('');
+
+        await host.changes.stage(uri, ['a.txt', 'big.txt']);
+        expect(await host.changes.commit(uri, 'feature work')).toMatchObject({ summary: 'feature work' });
+        const diff = await host.changes.branchDiff(uri);
+        expect(diff.base).toMatch(/^[0-9a-f]{40}$/);
+        expect(diff.files.map(file => file.path).sort()).toEqual(['a.txt', 'big.txt']);
+
+        await sh('echo three > repo/a.txt');
+        const created = await host.checkpoints.create(uri, { session: 'remote-test', kind: 'prompt', prompt: 'hi' });
+        expect(created?.ref).toContain('refs/shipwarden/checkpoints/');
+        await sh('echo four > repo/a.txt');
+        const [listed] = await host.checkpoints.list(uri);
+        expect(listed).toMatchObject({ ref: created?.ref, worktree: uri, files: [{ path: 'a.txt', status: 'modified' }] });
+        const rewind = await host.checkpoints.rewind(uri, created?.ref ?? '', { reset: false });
+        expect(rewind).toMatchObject({ restored: 1, removed: 0, reset: false, checkpoint: { worktree: uri } });
+        expect(await sh('cat repo/a.txt')).toBe('three\n');
     }, 180_000);
 });

@@ -1,31 +1,33 @@
 import { posix } from 'path';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
-import { REMOTE_PROTOCOL, RUNTIME_BUILD_ID_LENGTH } from '../host-runtime/protocol';
+import { MIN_TERMINAL_PROTOCOL, REMOTE_PROTOCOL, RUNTIME_BUILD_ID_LENGTH } from '../host-runtime/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import { HostMethods, type PtyHostHello, type PtyHostShutdownParams, type PtyHostShutdownResult } from '../pty-host/protocol';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { shellQuote } from './ssh-args';
 import type { HostChannel } from './ssh-channel';
 
-const SOCKET_NAME = new RegExp(`^runtime-v${REMOTE_PROTOCOL}-([0-9a-f]{${RUNTIME_BUILD_ID_LENGTH}})\\.sock$`);
+const SOCKET_NAME = new RegExp(`^runtime-v(\\d+)-([0-9a-f]{${RUNTIME_BUILD_ID_LENGTH}})\\.sock$`);
+
+/** The protocols with the same terminal methods, from `MIN_TERMINAL_PROTOCOL` to `REMOTE_PROTOCOL`. */
+const TERMINAL_PROTOCOLS = Array.from({ length: REMOTE_PROTOCOL - MIN_TERMINAL_PROTOCOL + 1 }, (_, index) => MIN_TERMINAL_PROTOCOL + index);
 
 /**
  * The script that lists the daemon sockets of all builds on the host. The first line is the user ID. The sockets are in
- * `~/.shipwarden/host/run`, or in `/tmp/sw-<uid>-<hash>` when that path is too long (`runtimeSocketFolder`).
+ * `~/.shipwarden/host/run`, or in `/tmp/sw-<uid>-<hash>` when that path is too long (`runtimeSocketFolder`). The list
+ * has the sockets of each protocol with the same terminal methods. So a daemon of an older protocol keeps its sessions.
  */
 export function listSocketsScript(home: string): string {
-    const name = `runtime-v${REMOTE_PROTOCOL}-*.sock`;
-    return [
-        'id -u',
-        `for f in ${shellQuote(`${home}/.shipwarden/host/run`)}/${name} /tmp/sw-"$(id -u)"-*/${name}; do`,
-        '  if [ -S "$f" ]; then printf "%s\\n" "$f"; fi',
-        'done',
-        'true'
-    ].join('\n');
+    const run = shellQuote(`${home}/.shipwarden/host/run`);
+    const globs = TERMINAL_PROTOCOLS.flatMap(version => {
+        const name = `runtime-v${version}-*.sock`;
+        return [`${run}/${name}`, `/tmp/sw-"$(id -u)"-*/${name}`];
+    });
+    return ['id -u', `for f in ${globs.join(' ')}; do`, '  if [ -S "$f" ]; then printf "%s\\n" "$f"; fi', 'done', 'true'].join('\n');
 }
 
-/** A daemon socket of the same protocol. */
+/** A daemon socket of a protocol with the same terminal methods. */
 export interface DaemonSocket {
     buildId: string;
     socketPath: string;
@@ -43,7 +45,10 @@ export function parseSockets(output: string, folder: (uid: number) => string, cu
     const sockets: DaemonSocket[] = [];
     for (const line of lines) {
         const socketPath = line.trim();
-        const buildId = SOCKET_NAME.exec(posix.basename(socketPath))?.[1];
+        const match = SOCKET_NAME.exec(posix.basename(socketPath));
+        const version = Number(match?.[1]);
+        const buildId = match?.[2];
+        if (version < MIN_TERMINAL_PROTOCOL || version > REMOTE_PROTOCOL) continue;
         if (!buildId || buildId === currentBuild || posix.dirname(socketPath) !== expected) continue;
         if (!sockets.some(item => item.socketPath === socketPath)) sockets.push({ buildId, socketPath });
     }
