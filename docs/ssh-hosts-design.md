@@ -947,7 +947,7 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 | 2 | **Done.** **Git.** The `WorkspaceHost` move of `gitChanges`, checkpoints, and the git users in review providers. Changes tab, diffs, commit, push, rebase, branch summaries, and checkpoints for remote worktrees. | L | Yes: review and ship the work of a remote agent |
 | 3 | **Files.** File explorer, editor (read and write), search, file watch (recursive `fs.watch` on Linux, Node 20 and newer), media files through `files/readRange`. | M | Yes |
 | 4 | **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
-| 5 | **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
+| 5 | **Done.** **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
 | 6 | **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
 
 [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md) gives the status and the order of the phases at a high level.
@@ -1016,6 +1016,45 @@ Differences from the design above:
   not open in the editor until phase 3.
 - No operation runs commit, push, or rebase, for local or remote worktrees. So phase 2 adds only `project.repo.clone`,
   and removes the `refuseRemote` guards of the `pr.*`, `review.*`, and `task.pr.link` operations.
+
+### Phase 5 (done)
+
+Phase 5 came before phases 3 and 4. It shipped in six pull requests:
+
+1. The relay from the runtime to the app: `relay-<buildId>.sock`, `relay/mcp`, and `relay/cli` (#369).
+2. The MCP tools for agents on a host: `swr mcp`, `McpTokens.issueStdio`, and `mcp/writeConfig` (#370).
+3. The `shipwarden` CLI on a host: `swr cli`, `cli.json` on the host, and `CliHost.relay` (#371).
+4. The chat view and the transcript readers: the `agentFiles/` group (#372).
+5. Plans and PR groups on remote repositories, and `ask_agent` on a host (#373).
+6. The user guide, the architecture notes, and the manual tests.
+
+Differences from the design above:
+
+- The worktree key of an MCP token and the `cwd` of a relayed CLI request are the `sw-ssh://` path of the worktree, not a
+  separate remote worktree ID. The approvals then use the same key as the rest of the app.
+- `McpTokens.issue` did not get a `content` function. `McpTokens.issueStdio` is a separate method, and the runtime writes
+  the file (`mcp/writeConfig`). Only Claude Code and Gemini CLI get a file. Codex and opencode give
+  `SHIPWARDEN_MCP_TOKEN` from the environment of the session to `swr mcp`. `mcp/removeConfig` runs when the agent
+  exits, and the runtime removes the files that are older than 30 days.
+- The relay sends each request to the newest connected app. This is a part of the answer to open question 9 (multiple
+  Macs). The outdated daemons get the relay handlers too.
+- The daemon writes `cli.json` each time an app connects, not only at its start. It also writes the script
+  `~/.shipwarden/host/bin/shipwarden`, and each new session gets that folder at the start of its `PATH`.
+- When the link drops during a relayed call, the app also stops the call. So a write tool that waits for an approval
+  makes no change after the agent got the error.
+- The transcript readers do not wait for the `files/` group of phase 3. They use the `agentFiles/` group with an allow
+  list of the agent data folders. `REMOTE_PROTOCOL` stays 2, because the new methods change no other method.
+- The scan of the transcript search index reads only the Mac. A remote transcript comes into the index from its agent
+  states and its watch events. A pin of a remote session gets no backup copy on the Mac. A session resumes only on its
+  own machine.
+- `ask_agent` needed more than the move to `WorkspaceHost`: `WorkspaceHost.ask` runs the print command on a second
+  `ssh` process on the host of the target worktree.
+- The PR groups now find the clones on the hosts. The Review view, the review checkouts, and `ask_agent` with only a
+  repository still use the clones on the Mac.
+- The plan chat still reads only the repositories of the Mac (`localPromptRepos`). It waits for phase 3.
+- The browser tools use the browser of the app on the Mac. A server on `localhost` of the host is not reachable from
+  that browser. Port forwarding is not in a phase yet.
+- An agent tab that started before phase 5 has no MCP config. It must start again to get the tools.
 
 ### Test strategy
 

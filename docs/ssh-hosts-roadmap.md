@@ -15,8 +15,8 @@ connection. The Mac does not need a fast link or a strong CPU.
 |---|---|---|---|
 | 1 | Terminal-only remote worktrees | Done (#348 to #357) | L |
 | 2 | Git | Done (#363 to #367, and the docs) | L |
-| 5 | Agent tools | Next | M |
-| 3 | Files | Later | M |
+| 5 | Agent tools | Done (#369 to #373, and the docs) | M |
+| 3 | Files | Next | M |
 | 4 | LSP | Later | M |
 | 6 | Background work | Later | M |
 
@@ -47,7 +47,7 @@ With phase 2, the user can review and ship the work of a remote agent from the a
 Differences from the plan: an agent turn on a host does not make a checkpoint yet. The Review view, `ask_agent` with a
 repository, and the PR groups still need a clone on the Mac. The details are in section 11 of the design.
 
-### Phase 5: agent tools
+### Phase 5: agent tools (done)
 
 - The ShipWarden MCP tools for agents on the host, through a stdio shim and a relay to the app.
 - The `shipwarden` CLI on the host, through the same relay.
@@ -55,6 +55,11 @@ repository, and the PR groups still need a clone on the Mac. The details are in 
 
 With phase 5, remote agents can watch their pull requests, report results, and ask other agents. Plans can run steps
 on a remote repository.
+
+Differences from the plan: the transcript readers use a small `agentFiles/` group of the runtime, not the `files/`
+group of phase 3. The relay goes to the newest connected app. The plan chat, the Review view, and `ask_agent` with only
+a repository still use the clones on the Mac. The browser tools cannot reach a server on the host. The details are in
+section 11 of the design.
 
 ### Phase 3: files
 
@@ -102,12 +107,24 @@ Test phase 2 on a real host:
 
 The checklist is in the pull request of phase 2 step 6.
 
+## Before phase 3
+
+Test phase 5 on a real host:
+
+- An agent on the host that calls `watch_pull_request`.
+- A write tool that waits for an approval.
+- A link that drops during an approval.
+- A plan with a step on the host.
+
+The checklist is in the pull request of phase 5 step 6.
+
 ## After the phases
 
 These items are not in a phase yet:
 
 - **macOS hosts**, for example a Mac mini. They need the launchd code and a separate `cli.json` path.
 - **Usage of the logins on the host** in the usage view.
+- **Port forwarding**, so the browser tools reach a server that an agent starts on the host.
 - **Teams.** Each SSH user gets a separate runtime today. A shared server for a team needs more work: a headless core
   outside the page, users, sign-in, approvals for each user, and rules for two people who edit the same plan.
   "Multiple Macs" (open question 9 of the design) is the first part of this question.

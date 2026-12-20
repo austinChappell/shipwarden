@@ -4,10 +4,11 @@ A repository can live on a Linux machine that you reach with SSH, for example a 
 the worktrees on that machine and runs the agents and the shells there. The tabs, the agent states, and the
 notifications work as for a local worktree. The agents continue to run when your Mac sleeps or when ShipWarden quits.
 
-Phases 1 and 2 of remote worktrees are done. A remote worktree has terminals, agents, and git: the Changes tab, the
-diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. You can also clone a repository on the
-host. See [Limits](#limits). The design is in [ssh-hosts-design.md](ssh-hosts-design.md), and the order of the phases
-is in [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
+Phases 1, 2, and 5 of remote worktrees are done. A remote worktree has terminals, agents, and git: the Changes tab,
+the diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. You can also clone a repository on
+the host. The agents on the host get the ShipWarden MCP tools, the `shipwarden` command, and the chat view, and a plan
+can run steps on the host. See [Limits](#limits). The design is in [ssh-hosts-design.md](ssh-hosts-design.md), and
+the order of the phases is in [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
 
 ## What the host needs
 
@@ -216,6 +217,89 @@ host cannot ask for a password. Do one of these steps one time on each host:
 
 When git on the host cannot log in to the remote, the Changes tab shows the error of git and these fixes.
 
+## ShipWarden tools for agents on the host
+
+An agent on the host gets the same ShipWarden tools as an agent on the Mac: the MCP tools, the `shipwarden` command,
+and the chat view. The tools act on the worktree of the agent on the host. Nothing listens on a TCP port, on the host
+or on the Mac. The runtime sends each call through the SSH connection to ShipWarden on the Mac.
+
+```
+agent on the host ─▶ swr mcp or swr cli ─▶ relay socket of the runtime ─▶ SSH connection ─▶ ShipWarden on the Mac
+```
+
+An agent tab that started before this version of ShipWarden does not get the tools. Open a new agent tab.
+
+### MCP tools
+
+Each new agent tab of Claude Code, Codex, Gemini CLI, or opencode in a remote worktree gets the ShipWarden MCP server,
+for example `watch_pull_request`, `report_result`, `ask_agent`, and `plan_step_add`. The server is the command
+`swr mcp` on the host. See [mcp-server.md](mcp-server.md).
+
+- The token of the session is in a file in `~/.shipwarden/host/mcp` on the host, with mode 0600, or in the environment
+  of the tab. The Mac keeps only its hash. The file goes away when the agent exits.
+- The write tools ask for your approval on the Mac, as for a local worktree. An approval of a remote worktree is for
+  its `sw-ssh://` path.
+- `watch_pull_request` watches the pull request from the Mac. ShipWarden types the events into the tab of the agent on
+  the host.
+- `ask_agent` runs the other agent on its own machine, in its worktree. A question works from the Mac to a host, from
+  a host to the Mac, and between two hosts.
+- Settings › Agents › MCP server applies to the agents on the host too. When the server is off, each tool call fails
+  with "The ShipWarden MCP server is off".
+
+### The `shipwarden` command
+
+An agent or a shell tab on the host can run `shipwarden`, for example `shipwarden status` or
+`shipwarden plan get <plan>`. The commands act on the worktree of the working folder, as on the Mac. See
+[cli.md](cli.md).
+
+- The command is the script `~/.shipwarden/host/bin/shipwarden`. Each new tab gets this folder at the start of its
+  `PATH`. When your shell profile sets the `PATH` again, use the full path.
+- The runtime writes `~/.shipwarden/cli.json` on the host each time ShipWarden connects. The file has a new token and
+  mode 0600.
+- `shipwarden skill install` writes the skill into `~/.claude/skills` on the host. Run it one time on each host.
+- The approvals are the same as on the Mac.
+
+### The chat view
+
+The chat view of an agent tab works for an agent on the host. ShipWarden reads the transcript of the agent on the
+host and shows the new lines as the agent writes them. The token count, the stats, the pins, the recent sessions, and
+the transcript search work too.
+
+- The runtime reads only the data folders of the agents on the host: `~/.claude`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`
+  or `~/.codex`.
+- A session resumes only on its own machine: a session of the host in a worktree on the same host.
+- A pin of a session on the host keeps no copy on the Mac.
+- The transcript search finds a session of the host after the agent writes to it while ShipWarden is connected.
+
+### Plans and PR groups on a host
+
+A step of a plan can use a repository on a host. Select the repository of the host in the step. The plan runner makes
+the worktree, starts the agent, and commits and pushes on the host. It opens the pull request from the Mac.
+
+- The plan shows the host of a step, for example "api (host build-1)".
+- When the host of a step is not connected, the step waits. ShipWarden tries again each 30 seconds. The step does not
+  fail.
+- When the Mac and a host both have a clone of the repository, give the `sw-ssh://` key of the step in the CLI and the
+  MCP tools. A folder name alone gives an error with the full paths.
+- A PR group sends a prompt to the worktree of the branch of each pull request, on the Mac or on a host.
+- The plan chat reads only the repositories of the Mac. It cannot read the files on a host until phase 3.
+
+### When the Mac is not connected
+
+The MCP tools and the `shipwarden` command need ShipWarden on the Mac. When the Mac sleeps, when ShipWarden is closed,
+or when the link drops, the agent continues to work on the host, but the tools do not work:
+
+- Each MCP tool call fails with "ShipWarden is not connected to this host. Try again later."
+- `shipwarden` fails with the same message and exit code 4.
+- A write tool that waits for your approval fails when the link drops during the wait. ShipWarden then stops the call.
+  So the change does not occur, also when you approve it later. The agent can call the tool again after the reconnect.
+- The events of `watch_pull_request` wait in ShipWarden. ShipWarden tries again each minute for about 10 minutes. So
+  after a drop of a few minutes, the agent gets the event after the reconnect.
+- The chat view gets no new lines until the host connects again.
+- The plan runner waits for the host. See [Plans and PR groups on a host](#plans-and-pr-groups-on-a-host).
+
+When two Macs connect to the same host, the tools go to the Mac that connected last.
+
 ## Remove a host
 
 Select **Remove** on the host row. ShipWarden stops the SSH connection and removes the host from the list. The
@@ -246,6 +330,8 @@ shipwarden agent send "Fix the login test" --worktree fix-login --wait
 - The CLI has no commit, push, or rebase command, for local and remote worktrees. Use the Changes tab, or run `git` in
   a shell tab of the worktree.
 - The chat commands refuse a project with only remote repositories with "Not available for remote worktrees yet".
+- An agent on the host can run these commands and the MCP tools too. See
+  [ShipWarden tools for agents on the host](#shipwarden-tools-for-agents-on-the-host).
 
 See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
@@ -308,11 +394,14 @@ Automations and factories use only repositories on the Mac. `automation create`,
 - **No commit graph and no branches buttons** for a remote repository.
 - **No new checkpoints.** The Checkpoints tab works, but an agent turn on a host does not save a checkpoint yet.
 - **An offline host** keeps the last changes in the Changes tab. The git buttons are off until the host connects.
-- **No ShipWarden tools for agents on the host.** An agent on the host gets no MCP server and no `shipwarden` command.
-  They come in phase 5. The hooks work, so the agent states show. An agent on the host can still run `git push` and
-  `gh pr create` with the git login of the host.
-- **Some pull request features need a clone on the Mac.** The Review view, the review checkouts, `ask_agent` with a
-  repository, and the PR groups use only the repositories on the Mac.
+- **The ShipWarden tools need the Mac.** An agent on the host continues to work while the Mac is not connected, but
+  its MCP tools and the `shipwarden` command fail until the Mac connects again. See
+  [When the Mac is not connected](#when-the-mac-is-not-connected).
+- **Some pull request features need a clone on the Mac.** The Review view, the review checkouts, and `ask_agent` with a
+  repository and no worktree use only the repositories on the Mac.
+- **The plan chat** reads only the repositories of the Mac.
+- **The browser tools** use the browser of ShipWarden on the Mac. A server that an agent starts on the host listens on
+  the host, so `localhost` in the browser of the Mac does not reach it.
 - **No attachments in the chat of an agent on the host.** The chat refuses images and documents for an agent on a host.
   The app gives an image through the clipboard of the Mac, and a document as a file on the Mac. The agent on the host
   cannot read them. Put the file in the worktree on the host, and write its path in the prompt.

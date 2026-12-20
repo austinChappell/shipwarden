@@ -219,10 +219,36 @@ branch, or a name. See [remote-hosts.md](remote-hosts.md).
 - The CLI has no commit, push, or rebase command. The Changes tab of a remote worktree runs these on the host. A push
   on the host uses the git login of the host. See [remote-hosts.md](remote-hosts.md#the-git-login-of-the-host).
 - The `chat` commands refuse a plan whose repositories are all remote with "Not available for remote worktrees yet".
-- The `shipwarden` command is not available to an agent on the host yet. Run it on the Mac.
+- `plan step add` and `plan step update` accept the `sw-ssh://` key as `--repo`. When the Mac and a host both have a
+  clone with the same folder name, a folder name alone gives an error with the full paths. The plan runner waits while
+  the host of a step is not connected.
+
+### On an SSH host
+
+An agent or a shell tab in a remote worktree can run `shipwarden` on the host. The command acts on the worktree of the
+working folder, as on the Mac. See [remote-hosts.md](remote-hosts.md#shipwarden-tools-for-agents-on-the-host).
+
+```sh
+# On the host, in a remote worktree. The command goes through the SSH connection to ShipWarden on the Mac.
+shipwarden status
+shipwarden plan get "Login rework"
+shipwarden skill install
+```
+
+- The command is the script `~/.shipwarden/host/bin/shipwarden`, which runs `swr cli` of the runtime. Each new tab on
+  the host gets this folder at the start of its `PATH`. When a shell profile sets the `PATH` again, use the full path.
+- The runtime writes `~/.shipwarden/cli.json` on the host (mode 0600) each time ShipWarden connects. The file has the
+  path of the relay socket of the runtime and a new token. When two Macs connect to the host, the command goes to the
+  Mac that connected last.
+- The runtime checks the token and sends the request to ShipWarden on the Mac. ShipWarden runs it with the same
+  approvals as a request on the Mac. The working folder becomes the `sw-ssh://` path of the folder.
+- When ShipWarden is not connected to the host, the command fails with "ShipWarden is not connected to this host. Try
+  again later." and exit code 4. When the link drops during a command, the command stops with the same error.
+- `shipwarden skill install` writes the skill into `~/.claude/skills` on the host. `--dir` works too.
+- Nothing listens on a TCP port, on the host or on the Mac.
 
 Exit codes: 0 when the command worked, 1 when it failed, 2 for a wrong command or value, 3 at the timeout, and 4 when
-ShipWarden is not running or its window is closed.
+ShipWarden is not running, its window is closed, or ShipWarden is not connected to the SSH host of the command.
 
 ## Approvals
 
