@@ -12,6 +12,7 @@ import type { TerminalSession } from '@shared/terminal';
 import type { HostStore } from './host-store';
 import type { PreflightOutcome } from './preflight';
 import { SSH_BINARY, shellQuote, sshDestination, sshMasterArgs, type SshTarget } from './ssh-args';
+import { sshMessageNeedsTerminal } from './ssh-errors';
 
 /** The part of `SshHosts` that Settings › Hosts uses. */
 export interface HostConnections {
@@ -297,7 +298,12 @@ export class HostSettings {
             return {
                 config,
                 connection: connection?.state ?? 'offline',
-                ...(connection?.lastError && connection.state !== 'connected' ? { connectionError: connection.lastError } : {}),
+                ...(connection?.lastError && connection.state !== 'connected'
+                    ? {
+                          connectionError: connection.lastError,
+                          ...(sshMessageNeedsTerminal(config.alias, connection.lastError) ? { connectionNeedsTerminal: true } : {})
+                      }
+                    : {}),
                 check: this.checks.get(config.id) ?? { state: 'unchecked' },
                 ...(login ? { loginSessionId: login.sessionId } : {})
             };

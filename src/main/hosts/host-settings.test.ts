@@ -8,6 +8,7 @@ import { HostSettings, type HostConnections, type HostSettingsOptions } from './
 import { HostStore } from './host-store';
 import { checkHostFacts, type PreflightOutcome } from './preflight';
 import { sshControlArgs } from './ssh-args';
+import { parseSshError } from './ssh-errors';
 
 const goodFacts: HostFacts = {
     os: 'Linux',
@@ -28,6 +29,7 @@ function fakeConnections() {
     const synced: HostConfig[][] = [];
     const states = new Map<string, HostConnectionState>();
     const retries: string[] = [];
+    const errors = new Map<string, string>();
     const connections: HostConnections = {
         sync: configs => {
             synced.push([...configs]);
@@ -36,10 +38,12 @@ function fakeConnections() {
         },
         get: id => {
             const state = states.get(id);
-            return state ? { state, lastError: state === 'offline' ? 'The link dropped.' : undefined, retryNow: () => retries.push(id) } : undefined;
+            return state
+                ? { state, lastError: state === 'offline' ? (errors.get(id) ?? 'The link dropped.') : undefined, retryNow: () => retries.push(id) }
+                : undefined;
         }
     };
-    return { connections, synced, states, retries };
+    return { connections, synced, states, retries, errors };
 }
 
 /** Waits for the checks that `add` and `start` run in the background, and for their writes to `hosts.json`. */
@@ -248,6 +252,22 @@ describe('HostSettings', () => {
         states.set('devbox', 'offline');
         settings.connectionChanged();
         expect(changes.at(-1)?.[0]).toMatchObject({ connection: 'offline', connectionError: 'The link dropped.' });
+        expect(changes.at(-1)?.[0].connectionNeedsTerminal).toBeUndefined();
+    });
+
+    it('asks for "Connect in terminal" when the connection needs a prompt after a good check', async () => {
+        const { settings, states, errors, changes } = create();
+        await settings.add({ alias: 'devbox' });
+        await settle(settings);
+        states.set('devbox', 'offline');
+        for (const stderr of ['user@devbox: Permission denied (keyboard-interactive).', 'Host key verification failed.']) {
+            errors.set('devbox', parseSshError('devbox', 255, stderr)?.message ?? '');
+            settings.connectionChanged();
+            expect(changes.at(-1)?.[0]).toMatchObject({ check: { state: 'done' }, connectionNeedsTerminal: true });
+        }
+        errors.set('devbox', parseSshError('devbox', 255, 'ssh: connect to host devbox port 22: Connection refused')?.message ?? '');
+        settings.connectionChanged();
+        expect(changes.at(-1)?.[0].connectionNeedsTerminal).toBeUndefined();
     });
 });
 

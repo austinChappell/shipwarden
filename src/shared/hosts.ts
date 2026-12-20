@@ -132,6 +132,11 @@ export interface HostStatus {
     connection: HostConnectionState;
     /** Why the last connection failed or dropped. */
     connectionError?: string;
+    /**
+     * True when the user can correct `connectionError` in a terminal: accept the host key, or type a password or a code.
+     * This can occur after a good check, for example when the SSH master stopped while the Mac was asleep.
+     */
+    connectionNeedsTerminal?: boolean;
     check: HostCheck;
     /**
      * The local terminal session of "Connect in terminal", while the user logs in. It is empty when no login is open.

@@ -70,3 +70,11 @@ export function parseSshError(host: string, code: number | null, stderr: string)
     const message = kind === 'other' && detail ? `${MESSAGES.other(host)} ${detail}` : MESSAGES[kind](host);
     return { kind, message, detail, connectInTerminal: kind === 'host-key' || kind === 'permission-denied' };
 }
+
+/**
+ * Returns true when a message of `parseSshError` for this host tells the user to click "Connect in terminal". The
+ * connection of a host keeps only the message, so Settings › Hosts uses this to show the button.
+ */
+export function sshMessageNeedsTerminal(host: string, message: string | undefined): boolean {
+    return message === MESSAGES['host-key'](host) || message === MESSAGES['permission-denied'](host);
+}

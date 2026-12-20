@@ -161,6 +161,10 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
     // The app connects only to a host with a good check. So the connection state matters only then.
     const connects = config.architecture !== undefined;
     const problems = check.state === 'done' ? check.preflight.problems : [];
+    const showsConnectError = connects && !!status.connectionError && status.connection !== 'connected' && !checking;
+    // A good check does not stop a later login prompt: for example, the SSH master stopped while the Mac was asleep.
+    const showsConnectInTerminal =
+        (check.state === 'failed' && check.connectInTerminal) || (showsConnectError && check.state !== 'failed' && !!status.connectionNeedsTerminal);
     return (
         <div className="host-row">
             <div className="host-row-header">
@@ -189,7 +193,7 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
             {problems.map(problem => (
                 <Problem key={problem.code} problem={problem} />
             ))}
-            {connects && status.connectionError && status.connection !== 'connected' && !checking && (
+            {showsConnectError && (
                 <div className="host-problem">
                     <TriangleAlert size={13} strokeWidth={2} className="host-problem-icon warning" />
                     <div className="host-problem-text">
@@ -197,7 +201,7 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
                     </div>
                 </div>
             )}
-            {check.state === 'failed' && check.connectInTerminal && !status.loginSessionId && (
+            {showsConnectInTerminal && !status.loginSessionId && (
                 <div className="host-row-actions">
                     <Button size="sm" icon={<SquareTerminal size={12} />} onClick={() => void connectInTerminal()}>
                         Connect in terminal
