@@ -255,3 +255,60 @@ export function runtimeSocketFolder(home: string, uid: number, maxBytes = maxSoc
 export function runtimeSocketPath(home: string, uid: number, buildId: string, maxBytes?: number): string {
     return posix.join(runtimeSocketFolder(home, uid, maxBytes), runtimeSocketName(buildId));
 }
+
+/**
+ * The requests from the runtime to the app (`docs/ssh-hosts-design.md`, section 7). An agent on the host sends a line to
+ * the relay socket of the runtime. The runtime sends the line to the newest connected app as one of these requests, and
+ * gives the answer back to the agent. The methods are new in protocol 2 and change no other method, so the protocol
+ * number stays the same.
+ */
+export const RelayMethods = {
+    /** A JSON-RPC message of `swr mcp` for the MCP server of the app. The params are `RelayMcpParams`. */
+    mcp: 'relay/mcp',
+    /** A request of the `shipwarden` command on the host for the CLI server of the app. The params are `RelayCliParams`. */
+    cli: 'relay/cli'
+} as const;
+
+/** The error of a relay request when no app is connected, or when the link to the app drops during the request. */
+export const RELAY_NOT_CONNECTED = 'ShipWarden is not connected to this host. Try again later.';
+
+/** The largest relay line in bytes. A longer line is not a relay request. */
+export const MAX_RELAY_LINE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * A line of `swr mcp` on the relay socket. A line without `relay: "mcp"` is a request of the `shipwarden` command, in the
+ * shape of `CliRequest`. So the CLI code can use the relay socket without change.
+ */
+export interface RelayMcpLine {
+    relay: 'mcp';
+    /** The MCP token of the session. The app checks it. */
+    token: string;
+    /** One JSON-RPC message from the agent. */
+    message: unknown;
+}
+
+/** The params of `relay/mcp`. */
+export interface RelayMcpParams {
+    token: string;
+    message: unknown;
+}
+
+/** The params of `relay/cli`. */
+export interface RelayCliParams {
+    /** The request line of the `shipwarden` command, as JSON. The app checks it. */
+    request: unknown;
+}
+
+/**
+ * The answer line of the runtime to `swr mcp`. `result` is the JSON-RPC answer of the app, or null for a notification.
+ * A request of the `shipwarden` command gets the `CliResponse` of the app as the answer line.
+ */
+export type RelayMcpAnswer = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+/**
+ * Returns the relay socket of a build. It is in the folder of the daemon socket (mode 0700), and its name is shorter
+ * than the name of the daemon socket. So its path is not too long.
+ */
+export function relaySocketPath(daemonSocketPath: string, buildId: string): string {
+    return posix.join(posix.dirname(daemonSocketPath), `relay-${buildId}.sock`);
+}

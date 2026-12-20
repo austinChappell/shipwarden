@@ -174,6 +174,14 @@ export class PtyHostServer {
         this.server = undefined;
     }
 
+    /**
+     * Returns the connection of the newest app with a correct `hello`, or undefined when no app is connected. The runtime
+     * on an SSH host sends the relay requests on it.
+     */
+    newestApp(): MessageConnection | undefined {
+        return [...this.clients].at(-1);
+    }
+
     private accept(socket: Socket): void {
         const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
         clearTimeout(this.idleTimer);

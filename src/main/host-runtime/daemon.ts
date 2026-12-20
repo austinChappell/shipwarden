@@ -11,6 +11,7 @@ import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService, gitAgentSocket } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
+import { RelayServer } from './relay';
 import {
     AGENT_KEY_ENV,
     agentSocketLink,
@@ -21,6 +22,7 @@ import {
     checkpointMethod,
     MAX_INLINE_RESULT_BYTES,
     MAX_RESULT_BYTES,
+    relaySocketPath,
     runtimePaths,
     WORKTREE_METHODS,
     worktreeMethod,
@@ -226,7 +228,8 @@ export function remoteSessionEnv(
 
 /**
  * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
- * and the checkpoint methods (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`.
+ * the checkpoint methods, and the relay socket (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the
+ * token of the token file in `hello`. The relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
  * file is missing or not safe.
  */
@@ -272,10 +275,19 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         }
     });
     await server.start();
+    // The agents on the host reach the MCP server and the CLI server of the newest connected app through this socket.
+    const relay = new RelayServer({ socketPath: relaySocketPath(options.socketPath, options.buildId), app: () => server.newestApp() });
+    try {
+        await relay.start();
+    } catch (error) {
+        server.stop();
+        throw error;
+    }
     const stopCleanup = startCleanupTimer(bulk, paths.trash);
     const stopServer = server.stop.bind(server);
     server.stop = () => {
         stopCleanup();
+        relay.stop();
         stopServer();
     };
     return server;

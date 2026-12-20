@@ -12,13 +12,14 @@ import { sshTransport, type HostChannel, type HostTransport } from '../../src/ma
 import { SshWorkspaceHost } from '../../src/main/hosts/ssh-workspace-host';
 import type { WorkspaceHosts } from '../../src/main/hosts/workspace-host';
 import { cloneRepoOnHost } from '../../src/main/repo-clone';
+import { RELAY_NOT_CONNECTED } from '../../src/main/host-runtime/protocol';
 import { dockerAvailable, startDockerHost, type DockerHost } from './docker-host';
 import { loadPackage } from './runtime-package';
 
 /**
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
- * reconnect, and check `replay`. It also runs git, checkpoints, and a clone on the host. It needs the runtime package (see
+ * reconnect, and check `replay`. It also runs git, checkpoints, a clone, and the relay on the host. It needs the runtime package (see
  * runtime-install.test.ts).
  */
 
@@ -290,5 +291,45 @@ describe('SshWorkspaceHost on the plain test host', () => {
             cloneRepoOnHost(hosts, { host: 'docker', folder: '~/clones' }, missing, { repoFor, cloneUrl: () => '/home/tester/none.git' })
         ).rejects.toThrow('git clone failed');
         expect((await sh('ls clones')).trim()).toBe('web');
+    }, 180_000);
+
+    it('relays a line of an agent on the host to the app, and answers for a missing app after the app disconnects', async () => {
+        if (host.state !== 'connected') await host.start();
+        const buildId = host.hello?.buildId ?? '';
+        const runtime = `/home/tester/.shipwarden/host/runtime/${buildId}`;
+        const relayPath = `/home/tester/.shipwarden/host/run/relay-${buildId}.sock`;
+        // The Node binary of the runtime sends one line to the relay socket, as `swr mcp` and the CLI do.
+        const client =
+            'const s=require("net").connect(process.argv[1]);let a="";s.setEncoding("utf8");' +
+            's.on("data",c=>a+=c);s.on("end",()=>process.stdout.write(a));s.write(process.argv[2]+"\\n");';
+        const send = async (line: unknown): Promise<unknown> => {
+            const result = await bulk.run(`${runtime}/bin/node -e ${shellQuote(client)} ${shellQuote(relayPath)} ${shellQuote(JSON.stringify(line))}`);
+            if (result.code !== 0) throw new Error(`The relay client failed: ${result.stderr}`);
+            return JSON.parse(result.stdout);
+        };
+        const mode = await bulk.run(`stat -c %a ${shellQuote(relayPath)} /home/tester/.shipwarden/host/run`);
+        expect(mode.stdout.trim().split('\n')).toEqual(['600', '700']);
+
+        const call = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+        expect(await send({ relay: 'mcp', token: 't', message: call })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 1, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${docker.alias}" yet.` } }
+        });
+        expect(await send({ protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: '/home/tester' })).toMatchObject({
+            ok: false,
+            error: { code: 'failed' }
+        });
+
+        // Without an app, the daemon answers each line with the error of a missing app.
+        host.stop();
+        await until(() => host.state === 'offline');
+        let answer: unknown;
+        for (let tries = 0; tries < 20; tries++) {
+            answer = await send({ relay: 'mcp', token: 't', message: call });
+            if (!(answer as { ok: boolean }).ok) break;
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        await host.start();
     }, 180_000);
 });

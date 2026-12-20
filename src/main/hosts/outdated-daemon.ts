@@ -64,6 +64,8 @@ export interface OutdatedDaemonOptions {
     events: TerminalEvents;
     /** Called one time, when the link closes. */
     onClosed(daemon: OutdatedDaemon): void;
+    /** Adds the handlers of the relay requests to the connection. The agents of the daemon use the relay too. */
+    relay?(connection: MessageConnection): void;
 }
 
 /**
@@ -85,6 +87,7 @@ export class OutdatedDaemon {
         this.buildId = options.buildId;
         const { channel, events } = options;
         this.connection = createMessageConnection(new StreamMessageReader(channel.output), new StreamMessageWriter(channel.input));
+        options.relay?.(this.connection);
         this.client = new PtyHostClient({
             socketPath: `sw-ssh-outdated://${options.buildId}`,
             hostScript: '',

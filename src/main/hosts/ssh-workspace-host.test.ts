@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { connect } from 'net';
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
 import { PassThrough } from 'stream';
@@ -9,7 +10,15 @@ import type { AgentUpdate } from '@shared/agents';
 import type { TerminalReplay } from '@shared/terminal';
 import { runBridge } from '../host-runtime/bridge';
 import { startRuntimeDaemon } from '../host-runtime/daemon';
-import { CHANGES_METHODS, CHECKPOINT_METHODS, runtimePaths, runtimeSocketPath, WORKTREE_METHODS } from '../host-runtime/protocol';
+import {
+    CHANGES_METHODS,
+    CHECKPOINT_METHODS,
+    RELAY_NOT_CONNECTED,
+    relaySocketPath,
+    runtimePaths,
+    runtimeSocketPath,
+    WORKTREE_METHODS
+} from '../host-runtime/protocol';
 import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService } from '../git/git-changes-service';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
@@ -50,6 +59,19 @@ function until(test: () => boolean, timeout = 8000): Promise<void> {
             else setTimeout(check, 20);
         };
         check();
+    });
+}
+
+/** Sends one line to a relay socket, as an agent on the host does. Returns the answer line as JSON. */
+function relay(socketPath: string, line: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+        const socket = connect(socketPath);
+        let answer = '';
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk: string) => (answer += chunk));
+        socket.on('end', () => resolve(JSON.parse(answer)));
+        socket.on('error', reject);
+        socket.write(`${JSON.stringify(line)}\n`);
     });
 }
 
@@ -543,6 +565,37 @@ describe('SshWorkspaceHost', () => {
         await expect(host.changes.status('sw-ssh://other/home/me')).rejects.toThrow('is not on the host "devbox"');
         // All results came on the main channel.
         expect(link.runs.filter(run => run.command.includes('/bulk/'))).toEqual([]);
+    });
+
+    it('answers the relay requests of the agents on the host with the fixed test results while it is connected', async () => {
+        const { host } = makeHost();
+        await host.start();
+        const relayPath = relaySocketPath(link.socketPath, BUILD);
+        const call = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'report_result' } };
+        expect(await relay(relayPath, { relay: 'mcp', token: 't', message: call })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'The ShipWarden MCP tools are not available on the host "devbox" yet.' } }
+        });
+        // A notification gets no JSON-RPC answer.
+        expect(await relay(relayPath, { relay: 'mcp', token: 't', message: { jsonrpc: '2.0', method: 'notifications/initialized' } })).toEqual({
+            ok: true,
+            result: null
+        });
+        expect(await relay(relayPath, { protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: '/home/dev' })).toEqual({
+            ok: false,
+            error: { code: 'failed', message: 'The shipwarden command is not available on the host "devbox" yet.' }
+        });
+
+        // After the app disconnects, the daemon answers for the missing app.
+        host.stop();
+        await until(() => host.state === 'offline');
+        let answer: unknown;
+        for (let tries = 0; tries < 50; tries++) {
+            answer = await relay(relayPath, { relay: 'mcp', token: 't', message: call });
+            if (!(answer as { ok: boolean }).ok) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
     });
 
     it('reads a large result on a second ssh command, and removes its bulk file', async () => {

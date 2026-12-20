@@ -18,7 +18,14 @@ import { tmpdir } from 'os';
 import { connect, createServer } from 'net';
 import { basename, join, posix } from 'path';
 import { PassThrough } from 'stream';
-import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
+import {
+    createMessageConnection,
+    ResponseError,
+    StreamMessageReader,
+    StreamMessageWriter,
+    type CancellationToken,
+    type MessageConnection
+} from 'vscode-jsonrpc/node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStateEvent, DataEvent } from '../pty-host/protocol';
 import type { PtyHostServer } from '../pty-host/pty-host-server';
@@ -36,6 +43,8 @@ import {
     changesMethod,
     CHECKPOINT_METHODS,
     checkpointMethod,
+    RELAY_NOT_CONNECTED,
+    relaySocketPath,
     runtimePaths,
     runtimeSocketFolder,
     runtimeSocketPath,
@@ -47,6 +56,19 @@ import {
 
 const TOKEN = 'a'.repeat(48);
 const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
+
+/** Sends one line to a relay socket, as `swr mcp` and the CLI do. Returns the answer line as JSON. */
+function relay(socketPath: string, line: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+        const socket = connect(socketPath);
+        let answer = '';
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk: string) => (answer += chunk));
+        socket.on('end', () => resolve(JSON.parse(answer)));
+        socket.on('error', reject);
+        socket.write(`${typeof line === 'string' ? line : JSON.stringify(line)}\n`);
+    });
+}
 
 function until(test: () => boolean, timeout = 5000): Promise<void> {
     const deadline = Date.now() + timeout;
@@ -574,6 +596,127 @@ describe('the daemon and the bridge', () => {
         await until(() => app.states.some(event => event.id === session.id && event.state === 'working'));
         expect((await app.connection.sendRequest<{ id: string }[]>('list')).map(item => item.id)).toContain(session.id);
         await app.connection.sendRequest('kill', session.id);
+    });
+
+    it('listens on the relay socket with mode 0600 in the private socket folder, and removes it at the stop', async () => {
+        setup();
+        const server = await startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, onIdle: () => undefined });
+        servers.push(server);
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+        expect(posix.basename(relayPath)).toBe('relay-0123456789abcdef.sock');
+        expect(statSync(relayPath).isSocket()).toBe(true);
+        expect(statSync(relayPath).mode & 0o777).toBe(0o600);
+        expect(statSync(posix.dirname(relayPath)).mode & 0o777).toBe(0o700);
+        server.stop();
+        expect(existsSync(relayPath)).toBe(false);
+    });
+
+    it('answers each relay line with the error of a missing app when no app sent a correct hello', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        // The app connects, but it does not send hello. So it gets no relay request.
+        await expect(app.connection.sendRequest('list')).rejects.toThrow('Send "hello" with the token first.');
+        app.connection.onRequest('relay/mcp', () => ({ wrong: true }));
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+        const notConnected = { ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } };
+        expect(RELAY_NOT_CONNECTED).toBe('ShipWarden is not connected to this host. Try again later.');
+        expect(await relay(relayPath, { relay: 'mcp', token: 't', message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).toEqual(notConnected);
+        expect(await relay(relayPath, { protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: home })).toEqual(notConnected);
+        expect(await relay(relayPath, 'not json')).toEqual({ ok: false, error: { code: 'badRequest', message: 'The request is not valid JSON.' } });
+        expect(await relay(relayPath, '[1]')).toEqual({ ok: false, error: { code: 'badRequest', message: 'The request is not a JSON object.' } });
+    });
+
+    it('sends each relay line to the connected app as relay/mcp or relay/cli, and gives the answer back', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        const got: [string, unknown][] = [];
+        app.connection.onRequest('relay/mcp', (params: { token: string; message: { id: number } }) => {
+            got.push(['mcp', params]);
+            return { jsonrpc: '2.0', id: params.message.id, result: { tools: [] } };
+        });
+        app.connection.onRequest('relay/cli', (params: { request: { command: string } }) => {
+            got.push(['cli', params]);
+            if (params.request.command === 'fail') throw new ResponseError(1, 'The app refused it.');
+            return { ok: true, result: { message: `ran ${params.request.command}` } };
+        });
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+
+        const message = { jsonrpc: '2.0', id: 7, method: 'tools/list' };
+        expect(await relay(relayPath, { relay: 'mcp', token: 'mcp-token', message })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 7, result: { tools: [] } }
+        });
+        const request = { protocol: 1, token: 'cli-token', command: 'agent.list', args: {}, cwd: '/home/dev/repo' };
+        // The CLI gets the answer of the app without change.
+        expect(await relay(relayPath, request)).toEqual({ ok: true, result: { message: 'ran agent.list' } });
+        expect(got).toEqual([
+            ['mcp', { token: 'mcp-token', message }],
+            ['cli', { request }]
+        ]);
+        // An error of the app goes to the agent.
+        expect(await relay(relayPath, { ...request, command: 'fail' })).toEqual({ ok: false, error: { code: 'failed', message: 'The app refused it.' } });
+    });
+
+    it('sends the relay requests to the newest app', async () => {
+        const { starts } = setup();
+        const first = bridge(starts);
+        await first.connection.sendRequest('hello', { token: TOKEN });
+        first.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'first' } }));
+        const second = bridge(starts);
+        await second.connection.sendRequest('hello', { token: TOKEN });
+        second.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'second' } }));
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+        expect(await relay(relayPath, { command: 'x' })).toEqual({ ok: true, result: { message: 'second' } });
+        // The newest app disconnects. The older app gets the next request.
+        second.input.end();
+        await second.done;
+        // The daemon sees the close of the bridge a short time later. Until then, the request fails as for a missing app.
+        let answer: unknown;
+        for (let tries = 0; tries < 50; tries++) {
+            answer = await relay(relayPath, { command: 'x' });
+            if ((answer as { ok: boolean }).ok) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(answer).toEqual({ ok: true, result: { message: 'first' } });
+    });
+
+    it('answers with the error of a missing app when the link to the app drops during a request', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        let received = false;
+        app.connection.onRequest('relay/mcp', () => {
+            received = true;
+            return new Promise(() => undefined);
+        });
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+        const answer = relay(relayPath, { relay: 'mcp', token: 't', message: { jsonrpc: '2.0', id: 1, method: 'tools/call' } });
+        await until(() => received);
+        app.input.end();
+        expect(await answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+    });
+
+    it('cancels the request in the app when the agent closes the relay connection', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        let cancelled = false;
+        let received = false;
+        app.connection.onRequest('relay/cli', (_params: unknown, token: CancellationToken) => {
+            received = true;
+            return new Promise(resolve =>
+                token.onCancellationRequested(() => {
+                    cancelled = true;
+                    resolve({ ok: false, error: { code: 'failed', message: 'cancelled' } });
+                })
+            );
+        });
+        const socket = connect(relaySocketPath(socketPath, '0123456789abcdef'));
+        socket.write(`${JSON.stringify({ command: 'agent.wait' })}\n`);
+        await until(() => received);
+        socket.destroy();
+        await until(() => cancelled);
     });
 
     it('does not start when the token file is missing', async () => {
