@@ -14,6 +14,7 @@ import {
 } from '@shared/plan-edits';
 import {
     duplicatePlan,
+    MAX_PLAN_STEPS,
     MAX_TITLE_LENGTH,
     newPlan,
     PLAN_STATUS_LABELS,
@@ -244,15 +245,49 @@ async function planPullRequest(call: OpCall, plan: Plan, exceptStepId?: string) 
     const taken = plan.steps.findIndex(step => step.id !== exceptStepId && stepPrKey(step) === key.toLowerCase());
     if (taken >= 0) throw new CliError('badRequest', `Step ${taken + 1} of the plan "${plan.title}" has ${key} already.`);
     const repos = (await projectOfPlan(call, plan))?.repos ?? [];
-    const remotes = await Promise.all(repos.map(repo => call.service.pullRequests.repoOf(repo).catch(() => null)));
-    if (!remotes.some(remote => sameRepoRef(remote, link.repo))) {
-        throw new CliError(
-            'badRequest',
-            `The project of the plan has no clone of ${repoLabel(link.repo)}. Add the repository to the project in ShipWarden first.`
-        );
-    }
+    await checkProjectClone(call, repos, link.repo);
     const pr = await call.service.pullRequests.get(link.repo, link.number);
     return { key, link: text, title: pr.title, repos };
+}
+
+/** Throws an error when no repository of the project is a clone of the repository of a pull request. */
+async function checkProjectClone(call: OpCall, repos: readonly string[], repo: ReturnType<typeof pullRequestLink>['repo']): Promise<void> {
+    const remotes = await Promise.all(repos.map(path => call.service.pullRequests.repoOf(path).catch(() => null)));
+    if (!remotes.some(remote => sameRepoRef(remote, repo))) {
+        throw new CliError('badRequest', `The project of the plan has no clone of ${repoLabel(repo)}. Add the repository to the project in ShipWarden first.`);
+    }
+}
+
+/**
+ * Creates a plan for the pull requests of the "pullRequests" value. Each pull request becomes a done step, and the plan
+ * does not run. Checks all pull requests before the approval.
+ */
+async function createPlanFromPullRequests(call: OpCall, project: Project, values: readonly string[]): Promise<CliResult> {
+    const other = ['steps', 'idea', 'draftPullRequests', 'stack', 'keepAgents', 'watchCi', 'prGroup'].filter(key => call.input[key] !== undefined);
+    if (other.length > 0) {
+        throw new CliError(
+            'badRequest',
+            `Do not give ${other.join(', ')} with pullRequests. A plan of pull requests that exist does not run. Give only the title, the project, and the pull requests.`
+        );
+    }
+    if (values.length === 0) throw new CliError('badRequest', 'Give one pull request or more in pullRequests.');
+    if (values.length > MAX_PLAN_STEPS) throw new CliError('badRequest', `A plan can have ${MAX_PLAN_STEPS} steps or fewer.`);
+    const keys = new Set<string>();
+    for (const value of values) {
+        const link = pullRequestLink(value);
+        const key = prKey(link);
+        if (keys.has(key.toLowerCase())) throw new CliError('badRequest', `${key} is in the list two times. Give each pull request one time.`);
+        keys.add(key.toLowerCase());
+        await checkProjectClone(call, project.repos, link.repo);
+    }
+    const title = (call.text('title') ?? '').trim().slice(0, MAX_TITLE_LENGTH);
+    if (!title) throw new CliError('badRequest', 'Give the title of the plan.');
+    await call.approve(
+        `Create the plan "${clip(title, 80)}" in ${project.name} with ${values.length} pull requests as done steps: ${[...values].map(value => prKey(pullRequestLink(value))).join(', ')}`
+    );
+    const result = await call.page({ action: 'plan.create.prs', projectId: project.id, title, links: [...values], repos: project.repos });
+    if (!result.plan) return { message: result.message };
+    return { message: `Created the plan.\n\n${planText(result.plan)}`, plan: result.plan };
 }
 
 export const PLAN_OPS: Record<string, OpHandler> = {
@@ -286,6 +321,11 @@ export const PLAN_OPS: Record<string, OpHandler> = {
 
     async 'plan.create'(call) {
         const project = await projectOf(call);
+        const prs = call.input.pullRequests;
+        if (prs !== undefined) {
+            const values = Array.isArray(prs) ? prs.filter((value): value is string => typeof value === 'string' && !!value.trim()) : [];
+            return createPlanFromPullRequests(call, project, values);
+        }
         const now = call.now();
         let plan: Plan = checkEdit(newPlan(project.id, now), { kind: 'update', options: optionsInput(call) }, now);
         const steps = call.input.steps;

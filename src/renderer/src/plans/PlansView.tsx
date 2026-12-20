@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { ChevronLeft, ClipboardList, Plus } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ChevronLeft, ClipboardList, GitPullRequest, Plus } from 'lucide-react';
 import { PLAN_STATUS_LABELS, newPlan, planCounts, planGroups, type Plan } from '@shared/plans';
 import type { ViewRoute } from '@shared/nav-history';
 import type { Project } from '@shared/projects';
@@ -12,6 +12,7 @@ import { usePromptDraft } from '../chat/use-prompt-draft';
 import { canPromptStep } from './plan-actions';
 import { PLAN_PROMPT_ID, PLAN_STATUS_TONES, PlanPage } from './PlanPage';
 import { createPlan, usePlans } from './plan-queries';
+import { NewPlanFromPullRequestsDialog } from './NewPlanFromPullRequestsDialog';
 
 interface Props {
     /** The active project. "New plan" makes the plan in it. */
@@ -41,6 +42,7 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
     const openProject = open && projects.find(item => item.id === open.projectId);
 
     const putIntoPrompt = usePromptDraft(`plan:${open?.id}`, PLAN_PROMPT_ID);
+    const [fromPullRequests, setFromPullRequests] = useState(false);
 
     const startPlan = async () => {
         const plan = newPlan(project.id, Date.now());
@@ -94,6 +96,16 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
                 icon={ClipboardList}
                 title="Plans"
                 meta={loaded && plans.length > 0 ? plansMeta(plans) : undefined}
+                actions={
+                    <Button
+                        size="lg"
+                        icon={<GitPullRequest size={14} />}
+                        title={`Make a plan in ${project.name} for pull requests that exist, without a run`}
+                        onClick={() => setFromPullRequests(true)}
+                    >
+                        From pull requests
+                    </Button>
+                }
                 primary={
                     <Button size="lg" variant="primary" icon={<Plus size={14} />} title={`Make a plan in ${project.name}`} onClick={() => void startPlan()}>
                         New plan
@@ -106,13 +118,19 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
                         icon={ClipboardList}
                         title="Explore an idea"
                         actions={
-                            <Button size="lg" variant="primary" icon={<Plus size={14} />} onClick={() => void startPlan()}>
-                                New plan
-                            </Button>
+                            <>
+                                <Button size="lg" icon={<GitPullRequest size={14} />} onClick={() => setFromPullRequests(true)}>
+                                    From pull requests
+                                </Button>
+                                <Button size="lg" variant="primary" icon={<Plus size={14} />} onClick={() => void startPlan()}>
+                                    New plan
+                                </Button>
+                            </>
                         }
                     >
                         Write an idea for {project.name}. An agent reads all repositories of the project and proposes a plan in steps. You edit the steps, link
-                        tasks, and then execute the plan. Each step gets its own worktree and pull request.
+                        tasks, and then execute the plan. Each step gets its own worktree and pull request. Do you have the pull requests already? Make a plan
+                        from them, without a run.
                     </EmptyState>
                 ) : (
                     <div className="settings-page plans-page">
@@ -137,6 +155,9 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
                     </div>
                 )}
             </div>
+            {fromPullRequests && (
+                <NewPlanFromPullRequestsDialog project={project} onClose={() => setFromPullRequests(false)} onCreated={id => onRoute({ page: id })} />
+            )}
         </div>
     );
 }

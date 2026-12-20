@@ -391,13 +391,19 @@ export const OPS: readonly OpSpec[] = [
         name: 'plan.create',
         title: 'Create a plan',
         description:
-            'Creates a draft plan in a project. "steps" is a list of steps, each with "title", "description", and "repo", and optionally "summary", "pullRequest", and "reviewed".',
+            'Creates a draft plan in a project. "steps" is a list of steps, each with "title", "description", and "repo", and optionally "summary", "pullRequest", and "reviewed". With "pullRequests", it creates a plan for pull requests that exist: each pull request becomes a done step, and the plan does not run. Then do not give the steps or the options.',
         kind: 'write',
         params: [
             { name: 'title', type: 'string', required: true, positional: true, description: 'The title of the plan.' },
             PROJECT,
             ...PLAN_OPTIONS,
-            { name: 'steps', type: 'json', description: 'The steps: a JSON list of objects with the step fields.' }
+            { name: 'steps', type: 'json', description: 'The steps: a JSON list of objects with the step fields.' },
+            {
+                name: 'pullRequests',
+                type: 'strings',
+                description:
+                    'Pull requests that exist, in the merge order. Each one is a web address, or "owner/name#number". Each repository must be in the project. The plan gets a done step for each pull request, and no agent starts.'
+            }
         ]
     },
     {

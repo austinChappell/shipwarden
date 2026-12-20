@@ -16,11 +16,13 @@ import {
     normalizePlan,
     parseProposal,
     planCounts,
+    planFromPullRequests,
     planGroups,
     planProblems,
     planReview,
     pullRequestBaseOf,
     pullRequestBody,
+    pullRequestStep,
     pullRequestTitle,
     restackOldBases,
     restackTargets,
@@ -680,5 +682,35 @@ describe('withLinkedPullRequest', () => {
     it('makes a skipped step done', () => {
         const skipped = step({ repo: API, status: 'skipped', skip: true });
         expect(withLinkedPullRequest(skipped, { pr, branch: 'b', repo: API }, 5000)).toMatchObject({ status: 'done', skip: false });
+    });
+});
+
+describe('planFromPullRequests', () => {
+    const pr = { number: 42, url: 'https://github.com/acme/api/pull/42', base: 'main' };
+
+    it('makes a done step for each pull request', () => {
+        const made = pullRequestStep('Add the dark mode', { pr, branch: 'feat/dark', repo: API, worktreePath: '/wt/dark' }, 5000);
+        expect(made).toMatchObject({
+            title: 'Add the dark mode',
+            repo: API,
+            status: 'done',
+            reviewed: true,
+            pr,
+            branch: 'feat/dark',
+            worktreePath: '/wt/dark'
+        });
+        expect(made.finishedAt).toBe(5000);
+    });
+
+    it('makes a plan that is done and does not run', () => {
+        const steps = [pullRequestStep('A', { pr, branch: 'a', repo: API }, 5000)];
+        const made = planFromPullRequests('project-1', '  Dark mode  ', steps, 5000);
+        expect(made).toMatchObject({ projectId: 'project-1', title: 'Dark mode', status: 'done', executedAt: 5000, finishedAt: 5000 });
+        expect(made.steps).toEqual(steps);
+        expect(normalizePlan(made)).toMatchObject({ status: 'done', steps: [{ status: 'done', pr }] });
+    });
+
+    it('gives a plan without a title the default title', () => {
+        expect(planFromPullRequests('project-1', ' ', [], 5000).title).toBe('New plan');
     });
 });

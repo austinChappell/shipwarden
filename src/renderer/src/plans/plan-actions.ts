@@ -9,7 +9,7 @@ import {
 } from '@shared/github';
 import { MAX_GROUP_PULL_REQUESTS, parsePullRequestLink, prKey } from '@shared/pr-groups';
 import { batchPrompt, type BatchPullRequest } from '@shared/batch-prompt';
-import { MAX_TITLE_LENGTH, newStep, type Plan, type PlanStep } from '@shared/plans';
+import { MAX_PLAN_STEPS, MAX_TITLE_LENGTH, planFromPullRequests, pullRequestStep, type Plan, type PlanStep } from '@shared/plans';
 import type { BatchSendResult } from '../github/pr-group-agents';
 import { checkLine, checksPrompt } from '@shared/agent-text';
 import { confirmForcePush } from '../git/rebase-actions';
@@ -21,7 +21,7 @@ import { pullRequestQuery } from '../github/review-store';
 import { keyRoots, queryClient } from '../query-client';
 import { errorText } from '../util';
 import { removeFromPlanGroup, renamePlanGroup, syncGroupOrder, syncPlanGroup } from './plan-group';
-import { cachedPlan, renamePlan, updatePlan } from './plan-queries';
+import { cachedPlan, createPlan, renamePlan, updatePlan } from './plan-queries';
 import { planRunner } from './plan-runner';
 import { moveKeyTo } from '../components/reorder';
 
@@ -203,16 +203,27 @@ function hasPullRequest(steps: readonly PlanStep[], key: string, exceptId?: stri
  * Loads a pull request from a link that the user pasted, for a step of a plan. Returns the pull request, the repository
  * folder of the project, and the worktree of the head branch if the repository has one. Throws an error with a message.
  */
-async function loadLinkedPullRequest(plan: Plan, link: string, repos: readonly string[], stepId?: string) {
+async function loadLinkedPullRequest(steps: readonly PlanStep[], link: string, repos: readonly string[], stepId?: string) {
     const parsed = parsePullRequestLink(link);
-    if (!parsed) throw new Error('Paste the link of a GitHub or Azure Repos pull request, or write owner/name#number.');
+    if (!parsed) throw new Error(`"${link}" is not a pull request. Paste the link of a GitHub or Azure Repos pull request, or write owner/name#number.`);
     const key = prKey(parsed);
-    if (hasPullRequest(plan.steps, key, stepId)) throw new Error('The pull request is in the plan already.');
+    if (hasPullRequest(steps, key, stepId)) throw new Error(`${key} is in the plan already.`);
     const repo = await projectRepoOf(parsed.repo, repos);
     if (!repo) throw new Error(`The project has no clone of ${repoRefLabel(parsed.repo)}. Add the repository to the project first.`);
     const pr = await queryClient.fetchQuery(pullRequestQuery(parsed.repo, parsed.number));
     const worktree = (await api.worktrees.list(repo).catch(() => [])).find(item => item.branch === pr.headRefName);
     return { key, pr, repo, worktreePath: worktree?.path };
+}
+
+/** Loads a pull request from a link, and returns a new done step for it. Throws an error with a message. */
+async function pullRequestStepOf(steps: readonly PlanStep[], link: string, repos: readonly string[]): Promise<{ key: string; step: PlanStep }> {
+    const { key, pr, repo, worktreePath } = await loadLinkedPullRequest(steps, link, repos);
+    const step = pullRequestStep(
+        pr.title,
+        { pr: { number: pr.number, url: pr.url, base: pr.baseRefName }, branch: pr.headRefName, repo, ...(worktreePath ? { worktreePath } : {}) },
+        Date.now()
+    );
+    return { key, step };
 }
 
 /** Puts the pull requests of a plan into the PR group of the plan. A problem with the group does not undo the change of the plan. */
@@ -236,22 +247,30 @@ export async function addPullRequestStep(planId: string, link: string, repos: re
     const plan = cachedPlan(planId);
     if (!plan) throw new Error('The plan does not exist anymore.');
     if (plan.steps.length >= MAX_GROUP_PULL_REQUESTS) throw new Error(`A plan can have at most ${MAX_GROUP_PULL_REQUESTS} steps.`);
-    const { key, pr, repo, worktreePath } = await loadLinkedPullRequest(plan, link, repos);
-    const step: PlanStep = {
-        ...newStep(repo),
-        title: pr.title.slice(0, MAX_TITLE_LENGTH),
-        status: 'done',
-        reviewed: true,
-        branch: pr.headRefName,
-        pr: { number: pr.number, url: pr.url, base: pr.baseRefName },
-        finishedAt: Date.now(),
-        ...(worktreePath ? { worktreePath } : {})
-    };
+    const { key, step } = await pullRequestStepOf(plan.steps, link, repos);
     const updated = await updatePlan(planId, current => {
         if (hasPullRequest(current.steps, key)) throw new Error('The pull request is in the plan already.');
         return { ...current, steps: [...current.steps, step] };
     });
     await syncGroupAfterChange(updated);
+}
+
+/**
+ * Creates a plan for pull requests that exist. Each pull request becomes a done step, in the order of the list. The plan
+ * does not run, and no agent starts. Each pull request must be in a repository of the project. When the repository has
+ * a worktree of the head branch, the step gets that worktree, so that its agent can get prompts. The PR group of the
+ * plan gets the pull requests too. Throws an error with a message, and then creates no plan.
+ */
+export async function createPlanFromPullRequests(projectId: string, title: string, links: readonly string[], repos: readonly string[]): Promise<Plan> {
+    const wanted = links.map(link => link.trim()).filter(Boolean);
+    if (wanted.length === 0) throw new Error('Give one pull request or more.');
+    if (wanted.length > MAX_PLAN_STEPS) throw new Error(`A plan can have at most ${MAX_PLAN_STEPS} steps.`);
+    const steps: PlanStep[] = [];
+    for (const link of wanted) steps.push((await pullRequestStepOf(steps, link, repos)).step);
+    const plan = planFromPullRequests(projectId, title, steps, Date.now());
+    const saved = await createPlan(plan);
+    await syncGroupAfterChange(saved);
+    return saved;
 }
 
 /**
@@ -264,7 +283,7 @@ export async function linkStepPullRequest(planId: string, stepId: string, link: 
     const plan = cachedPlan(planId);
     const step = plan?.steps.find(item => item.id === stepId);
     if (!plan || !step) throw new Error('The step does not exist anymore.');
-    const { key, pr, repo, worktreePath } = await loadLinkedPullRequest(plan, link, repos, stepId);
+    const { key, pr, repo, worktreePath } = await loadLinkedPullRequest(plan.steps, link, repos, stepId);
     const old = step.pr ? parsePullRequestLink(step.pr.url) : undefined;
     const oldKey = old && prKey(old).toLowerCase() !== key.toLowerCase() ? prKey(old) : undefined;
     await planRunner.linkPullRequest(planId, stepId, {

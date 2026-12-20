@@ -174,6 +174,24 @@ group to move its step.
 `shipwarden plan step remove <plan> <step>` and the MCP tool `plan_step_remove` do the same. They ask at each call for a
 step that started.
 
+## Make a plan from pull requests
+
+Do you have the pull requests already? Make a plan from them. The plan does not run, and no agent starts. Each pull
+request becomes a done step, in the order of the list. The plan starts as done, as a plan that ran all its steps. You
+can then merge the steps in order, prompt their agents, and add more pull requests. The PR group of the plan gets the
+pull requests too. The project of the plan must have the repository of each pull request. When a worktree has the head
+branch, the step gets that worktree.
+
+You can make the plan in two places:
+
+- The Plans view: select "From pull requests". Write a title, paste the links (one on each line), and select "Create
+  plan".
+- A pull request in the Review view: open the menu of the main button and select "Add to a plan…". Select "New plan",
+  then select "Create plan".
+
+`shipwarden plan create <title> --pull-requests <pr> --pull-requests <pr>` and the MCP tool `plan_create` with
+`pullRequests` do the same.
+
 ## Add a pull request
 
 You can add a pull request to a plan that ran. The pull request becomes a done step at the end of the plan, and the PR

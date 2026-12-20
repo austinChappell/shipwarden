@@ -37,7 +37,7 @@ one command.
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>`, `worktree task link <task>`, `worktree task unlink` |
 | Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
-| Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan update <plan>`, `plan duplicate <plan>`, `plan remove <plan>`, `plan pr add <plan> <pr>`, `plan decision confirm <plan> <decision> [--no-confirmed]`, `plan task target <plan> [--connection <name>] [--collection <id>\|--clear]`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
+| Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan create <title> --pull-requests <pr>`, `plan update <plan>`, `plan duplicate <plan>`, `plan remove <plan>`, `plan pr add <plan> <pr>`, `plan decision confirm <plan> <decision> [--no-confirmed]`, `plan task target <plan> [--connection <name>] [--collection <id>\|--clear]`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
 | Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step task <plan> <step> (<task>\|--new\|--clear)`, `plan step pr link <plan> <step> <pr>`, `plan step continue`, `plan step done`, `plan step skip` |
 | PR groups | `group list`, `group get <group>`, `group create <name> [--pull-requests <pr>] [--note <text>]`, `group create --plan <plan>`, `group update <group> [--name <text>] [--note <text>\|--clear-note]`, `group remove <group>`, `group pr add <group> <pr>`, `group pr move <group> <pr> --to <n>`, `group pr remove <group> <pr>` |
 | Reviews and prompts of a PR group | `group review run <group> [--reviewers <ids>] [--rounds <0-3>] [--strictness <level>] [--wait]`, `group review get <group>`, `group review send <group> [--comments <ids>] [--prompt <text>] [--no-push]`, `group prompt <group> <prompt> [--pull-requests <numbers>] [--no-push]`, `group review comment edit <group> <comment> <body>`, `group review comment remove <group> <comment>`, `group review clear <group>` |
@@ -59,6 +59,9 @@ cat step.md | shipwarden plan step add "Login plan" --title "Add the API" --repo
 # Create a plan from a JSON file, approve it, and run it.
 shipwarden plan create --input @plan.json
 shipwarden plan approve "Login plan" && shipwarden plan run "Login plan"
+
+# Create a plan for two pull requests that exist. Each one becomes a done step. The plan does not run.
+shipwarden plan create "Login plan" --pull-requests octo/api#12 --pull-requests octo/app#40
 
 # Assign a pull request to step 2 of a plan. Then add one more pull request as a new step.
 shipwarden plan step pr link "Login plan" 2 https://github.com/octo/api/pull/12
@@ -156,6 +159,8 @@ Values:
 - A `<pr>` of a plan or a group is a web address, or `owner/name#number`. `plan step pr link` and `plan pr add` need a
   plan that ran, and a repository in the project of the plan. The PR group of the plan gets the pull request too.
   `group pr add` changes only the group. `group remove` and `group pr remove` ask the user at each call.
+- `plan create --pull-requests` creates a plan for pull requests that exist. Each pull request becomes a done step, and
+  no agent starts. Each repository must be in the project. Do not give `--steps` or the options of a run with it.
 - `plan task target` and `plan step task --new` need a draft, because ShipWarden makes the new tasks when the plan starts.
   `plan step task <task>` works for each step that did not start.
 - A `chat` command needs `--plan` or `--group`. The agent of a chat does not change files. `chat send` does not change the

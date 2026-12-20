@@ -186,6 +186,8 @@ export type CliPageRequest =
     /** Links a pull request to a step, or adds it as a new done step. `repos` are the repositories of the project of the plan. */
     | { action: 'plan.step.pr.link'; planId: string; stepId: string; link: string; repos: string[] }
     | { action: 'plan.pr.add'; planId: string; link: string; repos: string[] }
+    /** Creates a plan for pull requests that exist. Each one becomes a done step. `repos` are the repositories of the project. */
+    | { action: 'plan.create.prs'; projectId: string; title: string; links: string[]; repos: string[] }
     | { action: 'plan.run' | 'plan.pause' | 'plan.resume'; planId: string }
     | { action: 'plan.step'; planId: string; stepId: string; command: 'continue' | 'done' | 'skip' }
     /** Sends comments of the last review of a PR group to the agents. Without `commentIds`, the comments that are not sent. */
