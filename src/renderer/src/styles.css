@@ -11406,6 +11406,13 @@ button.wg-job:hover {
     font-size: 11px;
 }
 
+/* The host of a remote worktree is not connected. The panel shows the last changes, and the git actions are off. */
+.changes-offline {
+    margin: 8px 10px 0;
+    color: var(--warning);
+    font-size: 11px;
+}
+
 /* The upstream branch is not on the remote. Push makes it again. */
 .changes-upstream-gone {
     margin: 8px 10px 0;

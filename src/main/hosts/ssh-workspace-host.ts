@@ -23,6 +23,7 @@ import {
 } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
+import type { PtyHostHelloParams } from '../pty-host/pty-host-server';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import { shellQuote } from './ssh-args';
@@ -352,7 +353,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             logPath: '',
             buildId: 'remote',
             connect: async () => this.handOver(),
-            helloParams: () => ({ token: this.token }),
+            helloParams: () => this.helloParams(),
             events: hostEvents
         });
         // The sessions of the app have sw-ssh:// paths. The runtime gets and gives the paths on the host.
@@ -753,7 +754,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             );
             // A second `hello` gives the facts of the host. It also shows that the link is still up after the list.
             this.hello = await withTimeout(
-                connection.sendRequest<RuntimeHello>(HostMethods.hello, { token }),
+                connection.sendRequest<RuntimeHello>(HostMethods.hello, { ...this.helloParams(), token }),
                 this.timing.attachTimeoutMs,
                 'The runtime on the host did not answer.'
             );
@@ -827,6 +828,15 @@ export class SshWorkspaceHost implements WorkspaceHost {
         this.pingTimer = setTimeout(() => void this.ping(), this.timing.pingIntervalMs);
     }
 
+    /**
+     * The params of each `hello`: the token, and the agent key when agent forwarding is on. With the key, git on the host
+     * uses the forwarded SSH agent, for example for `git push`.
+     */
+    private helloParams(): PtyHostHelloParams {
+        const { agentKey } = this.options;
+        return agentKey ? { token: this.token, agentKey } : { token: this.token };
+    }
+
     /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */
     private async ping(): Promise<void> {
         const connection = this.connection;
@@ -835,7 +845,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         clearTimeout(this.pingTimer);
         try {
             await withTimeout(
-                connection.sendRequest(HostMethods.hello, { token: this.token }),
+                connection.sendRequest(HostMethods.hello, this.helloParams()),
                 this.timing.pingTimeoutMs,
                 `The host did not answer in ${Math.round(this.timing.pingTimeoutMs / 1000)} seconds.`
             );

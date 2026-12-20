@@ -141,6 +141,10 @@ in a tab can use your keys while ShipWarden is connected. When the newest connec
 agent, its tabs have no SSH agent. A tab that starts while forwarding is off has no SSH agent, also after you turn
 forwarding on. Open a new tab to get the agent. Without an agent, use a key on the host, or `gh auth login` and HTTPS.
 
+The Changes tab runs git on the host too. Push, pull, and rebase in the Changes tab use the forwarded agent of the host
+when forwarding is on. When git on the host cannot log in to the remote, the Changes tab shows the error and the fix:
+run `gh auth login` (then `gh auth setup-git`) on the host, or turn on agent forwarding.
+
 Each host in Settings › Hosts has its own agent. Two hosts with the same login on a machine (for example `devbox` and
 `me@devbox:22`), two Macs, and two installs of ShipWarden on one Mac do not share their agents. A host with forwarding
 off never gets the agent of another host.
@@ -184,9 +188,10 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
 ## Limits of phase 1
 
-- **Terminals only.** The Changes and Files tabs and the chat view of an agent tab show "Not available for remote worktrees
-  yet". The commit graph and the branches buttons do not show for a remote repository. Git views come in phase 2,
-  files in phase 3, and language servers in phase 4.
+- **No files.** The Files tab and the chat view of an agent tab show "Not available for remote worktrees yet". The
+  Changes tab, the diffs, and the checkpoints work, but a remote file does not open in the editor. The commit graph and
+  the branches buttons do not show for a remote repository. Files come in phase 3, and language servers in phase 4.
+- **An offline host** keeps the last changes in the Changes tab. The git actions are off until the host connects.
 - **No ShipWarden tools for agents on the host.** An agent on the host gets no MCP server and no `shipwarden` command.
   They come in phase 5. The hooks work, so the agent states show.
 - **Pull requests stay on the Mac.** The sidebar shows the pull request and the checks of a remote branch, and `pr_*`

@@ -395,7 +395,10 @@ replace `spawnHost`, so this is a small change.
   continues with `BatchMode=yes` through it. The tab closes when the master is ready.
 - **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: the agents and
   the shells in remote tabs, and each program that they start, can use the forwarded agent, and root on the host can
-  use it too. Git on the host can need it for `git fetch` and `git push` over SSH.
+  use it too. Git on the host can need it for `git fetch` and `git push` over SSH. With forwarding on, the app sends
+  its agent key in each `hello`. The daemon runs each request of that connection with `SSH_AUTH_SOCK` set to the agent
+  link of the key (`gitAgentSocket` in `git-changes-service.ts`), so the push of the Changes tab uses the agent too.
+  When git on the host cannot log in, the error tells the fix (`hostGitErrorMessage`).
 - **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
   preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
   linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in

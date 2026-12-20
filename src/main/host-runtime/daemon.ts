@@ -8,7 +8,7 @@ import { shellIntegrationEnv, type ShellIntegration } from '../agents/shell-inte
 import type { PtyHostHello } from '../pty-host/protocol';
 import { PtyHostServer } from '../pty-host/pty-host-server';
 import { checkpointApi } from '../git/checkpoints';
-import { GitChangesService } from '../git/git-changes-service';
+import { GitChangesService, gitAgentSocket } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
 import {
@@ -263,6 +263,8 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             shellIntegration
         }),
         sessionEnv: env => remoteSessionEnv(process.env, env, shellIntegration, options.home, key => agentSocketLink(options.socketPath, key)),
+        // Git gets the agent link of the app that sent the request. Without agent forwarding, git gets no agent.
+        runMethod: (context, run) => gitAgentSocket.run(context.agentKey ? agentSocketLink(options.socketPath, context.agentKey) : undefined, run),
         methods: {
             ...worktreeHandlers(options.worktrees ?? new GitWorktreeService()),
             ...resultHandlers(CHANGES_METHODS, changesMethod, options.changes ?? new GitChangesService(hostTrash(paths.trash)), bulk),

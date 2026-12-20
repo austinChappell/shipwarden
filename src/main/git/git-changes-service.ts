@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
@@ -37,6 +38,19 @@ const MAX_UNTRACKED_COUNTS = 1000;
  */
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
 
+/**
+ * The SSH agent socket for the git commands of the current request. The runtime on an SSH host sets it for an app with
+ * agent forwarding, so `git push` and `git fetch` over SSH can use the keys of the Mac. On the Mac it is not set, and git
+ * gets the environment of the app.
+ */
+export const gitAgentSocket = new AsyncLocalStorage<string | undefined>();
+
+/** The environment of a git command: `GIT_ENV`, with the agent socket of the current request when it has one. */
+export function gitEnv(): NodeJS.ProcessEnv {
+    const socket = gitAgentSocket.getStore();
+    return socket ? { ...GIT_ENV, SSH_AUTH_SOCK: socket } : GIT_ENV;
+}
+
 interface RunOptions {
     input?: string;
     /** Returns undefined instead of an error when git fails. */
@@ -46,7 +60,7 @@ interface RunOptions {
 
 function run(cwd: string, args: string[], options: RunOptions = {}): Promise<string | undefined> {
     return new Promise((resolve, reject) => {
-        const child = spawn('git', args, { cwd, env: GIT_ENV });
+        const child = spawn('git', args, { cwd, env: gitEnv() });
         const out: Buffer[] = [];
         const err: Buffer[] = [];
         let size = 0;

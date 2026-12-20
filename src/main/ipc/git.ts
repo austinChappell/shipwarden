@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron';
 import { IpcChannels } from '@shared/api';
 import { findPullRequestTemplate } from '../git/git-changes-service';
+import { withHostGitLogin } from '../git/host-git-login';
 import type { HostChanges } from '../hosts/workspace-host';
 import type { Services } from '../services';
 import { fetchMaxAge, logLimit, optionalString, stringsOf } from './args';
@@ -14,6 +15,14 @@ export function registerGitIpc({ projectWorktrees, hosts }: Pick<Services, 'proj
     const call = async <R>(worktree: unknown, run: (changes: HostChanges, root: string) => Promise<R>): Promise<R> => {
         const { host, path } = hosts.resolve(await projectWorktrees.check(worktree));
         return run(host.changes, path);
+    };
+    /**
+     * Calls `run` as `call` does, for a git command that uses the network: push, pull, or rebase. When git on an SSH host
+     * cannot log in to the remote, the error tells the fix.
+     */
+    const network = async <R>(worktree: unknown, run: (changes: HostChanges, root: string) => Promise<R>): Promise<R> => {
+        const { host, path } = hosts.resolve(await projectWorktrees.check(worktree));
+        return withHostGitLogin(host.id, () => run(host.changes, path));
     };
     ipcMain.handle(IpcChannels.gitChanges, async (_event, worktree: string) => call(worktree, (changes, root) => changes.status(root)));
     ipcMain.handle(
@@ -59,11 +68,11 @@ export function registerGitIpc({ projectWorktrees, hosts }: Pick<Services, 'proj
     ipcMain.handle(IpcChannels.gitCommitFileContents, async (_event, worktree: string, commit: string, path: string, oldPath?: string) =>
         call(worktree, (changes, root) => changes.commitFileContents(root, String(commit), String(path), optionalString(oldPath)))
     );
-    ipcMain.handle(IpcChannels.gitPull, async (_event, worktree: string) => call(worktree, (changes, root) => changes.pull(root)));
-    ipcMain.handle(IpcChannels.gitPush, async (_event, worktree: string) => call(worktree, (changes, root) => changes.push(root)));
+    ipcMain.handle(IpcChannels.gitPull, async (_event, worktree: string) => network(worktree, (changes, root) => changes.pull(root)));
+    ipcMain.handle(IpcChannels.gitPush, async (_event, worktree: string) => network(worktree, (changes, root) => changes.push(root)));
     ipcMain.handle(IpcChannels.gitDefaultBranch, async (_event, worktree: string) => call(worktree, (changes, root) => changes.defaultBranch(root)));
     ipcMain.handle(IpcChannels.gitRebase, async (_event, worktree: string, onto?: unknown, oldBases?: unknown) =>
-        call(worktree, (changes, root) => changes.rebase(root, optionalString(onto), stringsOf(oldBases).slice(0, 10)))
+        network(worktree, (changes, root) => changes.rebase(root, optionalString(onto), stringsOf(oldBases).slice(0, 10)))
     );
     ipcMain.handle(IpcChannels.gitRebaseCheck, async (_event, worktree: string, onto: unknown, oldBases?: unknown) =>
         call(worktree, (changes, root) => changes.rebaseCheck(root, String(onto), stringsOf(oldBases).slice(0, 10)))
@@ -72,5 +81,5 @@ export function registerGitIpc({ projectWorktrees, hosts }: Pick<Services, 'proj
     ipcMain.handle(IpcChannels.gitRebaseSkip, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseSkip(root)));
     ipcMain.handle(IpcChannels.gitRebaseAbort, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseAbort(root)));
     ipcMain.handle(IpcChannels.gitRebaseConflict, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseConflictInput(root)));
-    ipcMain.handle(IpcChannels.gitPushWithLease, async (_event, worktree: string) => call(worktree, (changes, root) => changes.pushWithLease(root)));
+    ipcMain.handle(IpcChannels.gitPushWithLease, async (_event, worktree: string) => network(worktree, (changes, root) => changes.pushWithLease(root)));
 }

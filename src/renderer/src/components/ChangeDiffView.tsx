@@ -9,6 +9,8 @@ import { readStyle, STYLE_KEY, THEME_CSS, useColorMode, type DiffStyle } from '.
 import { DIFF_THEME } from './diff-style';
 import { radioGroupKeys } from './keyboard';
 import { Button, ButtonGroup, IconButton, RefreshButton } from './ui';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { useOfflineHost } from '../hosts/host-queries';
 
 interface Props {
     worktree: string;
@@ -27,6 +29,11 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
     const [busy, setBusy] = useState(false);
     const [diffStyle, setDiffStyle] = useState<DiffStyle>(readStyle);
     const mode = useColorMode();
+    // The editor cannot open a file on an SSH host yet. An offline host takes no stage, unstage, or discard.
+    const remote = isRemoteWorkspacePath(worktree);
+    const offline = useOfflineHost(worktree);
+    const locked = busy || !!offline;
+    const lockedTitle = offline ? `${offline.title}. Wait until the host connects.` : undefined;
 
     const load = useCallback(async () => {
         try {
@@ -113,7 +120,8 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
                 </ButtonGroup>
                 <Button
                     size="sm"
-                    disabled={busy}
+                    disabled={locked}
+                    title={lockedTitle}
                     icon={side === 'staged' ? <Minus size={13} strokeWidth={2} /> : <Plus size={13} strokeWidth={2} />}
                     onClick={() => void toggleStage()}
                 >
@@ -122,15 +130,15 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
                 {side === 'unstaged' && change.kind !== 'conflicted' && (
                     <Button
                         size="sm"
-                        disabled={busy}
-                        title="Discard the changes in this file"
+                        disabled={locked}
+                        title={lockedTitle ?? 'Discard the changes in this file'}
                         icon={<Undo2 size={13} strokeWidth={1.8} />}
                         onClick={() => void discard()}
                     >
                         Discard
                     </Button>
                 )}
-                {change.kind !== 'deleted' && (
+                {change.kind !== 'deleted' && !remote && (
                     <IconButton size="sm" icon={<FileText size={14} strokeWidth={1.6} />} label="Open the file" onClick={() => onOpenFile(change.path)} />
                 )}
                 <RefreshButton size="sm" label="Load again" onRefresh={load} />

@@ -4,7 +4,7 @@ import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { EmptyState } from '../components/EmptyState';
 
 /**
- * The view of a tab that remote worktrees do not have in phase 1: Changes, Files, and Chat. `feature` completes the
+ * The view of a tab that remote worktrees do not have yet: Files and Chat. `feature` completes the
  * sentence "ShipWarden shows … of worktrees on SSH hosts", for example "the changes".
  */
 export function RemoteNotAvailable({ feature, size = 'compact', actions }: { feature: string; size?: 'view' | 'compact'; actions?: ReactNode }) {

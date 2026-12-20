@@ -23,7 +23,8 @@ import { confirmDialog } from './ConfirmDialog';
 import { errorText } from '../util';
 import { itemKeys, moveListFocus } from '../keyboard/list-nav';
 import type { OpenMode } from '../app/tabs';
-import { pluralize } from '@shared/format';
+import { formatAgo, pluralize } from '@shared/format';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { Button, Checkbox, Count, IconButton, RefreshButton, SkeletonRows, SplitButton, SplitSelectButton, TextArea, type SplitSelectOption } from './ui';
 import { DraftButton } from './DraftButton';
 import { useTextDraft } from '../app/text-drafts';
@@ -50,7 +51,15 @@ interface Props {
     onOpenChange(change: FileChange, side: ChangeSide, mode?: OpenMode): void;
     /** Opens one tab with the diffs of all changed files. */
     onOpenAllChanges(): void;
-    onOpenFile(path: string, mode?: OpenMode): void;
+    /** Opens a file in the editor. Without it, the rows have no "Open the file" button, for example on an SSH host. */
+    onOpenFile?(path: string, mode?: OpenMode): void;
+    /**
+     * The host of a remote worktree while it is not connected, for example "Build 1: Offline". The panel then shows the
+     * last changes, and the git actions are off.
+     */
+    offline?: { title: string };
+    /** The time of the last read of the changes of a remote worktree. The offline note shows its age. */
+    loadedAt?: number;
     /** Sends a prompt to the agent of the worktree. Without it, a rebase conflict has no "Send to agent" button. */
     onSendToAgent?(prompt: string): void;
 }
@@ -63,14 +72,16 @@ const api = window.shipwarden.git;
  */
 export async function confirmDiscard(worktree: string, files: FileChange[]): Promise<boolean> {
     const untracked = files.filter(change => change.kind === 'untracked').length;
+    // On an SSH host, the files go to the trash folder of ShipWarden on the host. The host removes them after 7 days.
+    const trash = isRemoteWorkspacePath(worktree) ? 'the trash folder on the host' : 'the Trash';
     const changed = files.length - untracked;
     const name = files.length === 1 ? `"${baseName(files[0].path)}"` : `${files.length} files`;
     const single = files.length === 1;
     const parts = [
         changed
-            ? `${single ? 'The file gets its' : `${changed} changed ${changed === 1 ? 'file gets its' : 'files get their'}`} staged or committed version again. A copy of your version goes to the Trash.`
+            ? `${single ? 'The file gets its' : `${changed} changed ${changed === 1 ? 'file gets its' : 'files get their'}`} staged or committed version again. A copy of your version goes to ${trash}.`
             : '',
-        untracked ? `${single ? 'The new file goes' : `${untracked} new ${untracked === 1 ? 'file goes' : 'files go'}`} to the Trash.` : ''
+        untracked ? `${single ? 'The new file goes' : `${untracked} new ${untracked === 1 ? 'file goes' : 'files go'}`} to ${trash}.` : ''
     ].filter(Boolean);
     const ok = await confirmDialog({
         title: `Discard the changes in ${name}?`,
@@ -141,6 +152,8 @@ export function ChangesPanel({
     onOpenChange,
     onOpenAllChanges,
     onOpenFile,
+    offline,
+    loadedAt,
     onSendToAgent
 }: Props) {
     const overlap = useWorktreeOverlap(repo, worktree);
@@ -215,7 +228,7 @@ export function ChangesPanel({
         });
         if (done) {
             setNotice(
-                `Discarded the changes in ${files.length === 1 ? baseName(files[0].path) : `${files.length} files`}. You can get them back from the Trash.`
+                `Discarded the changes in ${files.length === 1 ? baseName(files[0].path) : `${files.length} files`}. You can get them back from ${isRemoteWorkspacePath(worktree) ? 'the trash folder on the host (~/.shipwarden/host/trash) for 7 days' : 'the Trash'}.`
             );
             setTimeout(() => setNotice(undefined), 6000);
         }
@@ -290,12 +303,15 @@ export function ChangesPanel({
         });
 
     if (!changes) {
+        if (offline) return <div className="panel-message">{offline.title}. The changes load when the host connects.</div>;
         return error ? <div className="panel-message">{error}</div> : <SkeletonRows count={5} dot={false} label="Loading the changes" />;
     }
 
+    // An offline host takes no git action. The buttons stay, so the panel keeps its layout.
+    const locked = !!busy || !!offline;
     const staged = changes.staged;
     const rebase = changes.rebase;
-    const canCommit = message.trim() !== '' && (staged.length > 0 || amend) && !busy;
+    const canCommit = message.trim() !== '' && (staged.length > 0 || amend) && !locked;
     const upstream = changes.upstream;
     const diverged = hasDiverged(changes) && !rebase;
     const canPush = !!changes.branch && !changes.unborn && (changes.ahead > 0 || !changes.upstream || !!changes.upstreamGone) && !rebase && !diverged;
@@ -342,7 +358,7 @@ export function ChangesPanel({
                 <span className={`change-name${change.kind === 'deleted' ? ' deleted' : ''}`}>{baseName(change.path)}</span>
                 <span className="change-dir">{parentPath(change.path)}</span>
                 <span className="change-actions" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-                    {change.kind !== 'deleted' && (
+                    {change.kind !== 'deleted' && onOpenFile && (
                         <IconButton
                             size="sm"
                             icon={<FileText size={13} strokeWidth={1.7} />}
@@ -356,7 +372,7 @@ export function ChangesPanel({
                             size="sm"
                             icon={<Undo2 size={13} strokeWidth={1.8} />}
                             label="Discard the changes"
-                            disabled={!!busy}
+                            disabled={locked}
                             onClick={() => void discard([change])}
                         />
                     )}
@@ -365,7 +381,7 @@ export function ChangesPanel({
                             size="sm"
                             icon={<Minus size={14} strokeWidth={2} />}
                             label="Unstage"
-                            disabled={!!busy}
+                            disabled={locked}
                             onClick={() => void unstage([change.path])}
                         />
                     ) : (
@@ -373,7 +389,7 @@ export function ChangesPanel({
                             size="sm"
                             icon={side === 'conflict' ? <Check size={14} strokeWidth={2} /> : <Plus size={14} strokeWidth={2} />}
                             label={side === 'conflict' ? 'Mark as resolved (stage)' : 'Stage'}
-                            disabled={!!busy}
+                            disabled={locked}
                             onClick={() => void stage([change.path])}
                         />
                     )}
@@ -406,7 +422,7 @@ export function ChangesPanel({
                 <span className="header-spacer" />
                 {changes.upstream && !changes.upstreamGone && changes.behind === 0 && !rebase && (
                     <Button
-                        disabled={!!busy}
+                        disabled={locked}
                         title={`Pull from ${changes.upstream} with a fast-forward only${changes.behind ? `: ${changes.behind} new commits` : ''}`}
                         icon={busy === 'pull' ? <LoaderCircle size={13} className="spin" /> : <Download size={13} strokeWidth={1.8} />}
                         onClick={() => void pull()}
@@ -417,7 +433,7 @@ export function ChangesPanel({
                 {(canPush || diverged) && (
                     <SplitButton
                         label="Push"
-                        disabled={!!busy || !canPush}
+                        disabled={locked || !canPush}
                         title={
                             canPush
                                 ? changes.upstream
@@ -435,7 +451,7 @@ export function ChangesPanel({
                                 title: canForcePush
                                     ? `Replace ${upstream} with the commits of the branch. Git uses --force-with-lease. ShipWarden asks first.`
                                     : 'The branch has no upstream branch to replace. Use Push.',
-                                disabled: !!busy || !canForcePush,
+                                disabled: locked || !canForcePush,
                                 onSelect: () => upstream && void forcePush(upstream)
                             }
                         ]}
@@ -453,9 +469,16 @@ export function ChangesPanel({
                 <RefreshButton
                     label={`Refresh, and check the remote for new commits${fetched?.at ? `. Last check: ${new Date(fetched.at).toLocaleTimeString()}` : ''}`}
                     refreshing={refreshing}
+                    disabled={!!offline}
                     onRefresh={onReload}
                 />
             </div>
+            {offline && (
+                <div className="changes-offline" role="status">
+                    {offline.title}. {loadedAt ? `These changes are from ${formatAgo(new Date(loadedAt).toISOString())}.` : ''} The git actions are off until
+                    the host connects.
+                </div>
+            )}
             {rebase && (
                 <div className="changes-rebase" role="status">
                     <div className="changes-rebase-text">
@@ -473,15 +496,15 @@ export function ChangesPanel({
                         </span>
                     </div>
                     <div className="changes-rebase-actions">
-                        <Button variant="link-danger" disabled={!!busy} onClick={() => void abortRebase()}>
+                        <Button variant="link-danger" disabled={locked} onClick={() => void abortRebase()}>
                             Abort
                         </Button>
-                        <Button disabled={!!busy} title="Skip the commit that stopped the rebase" onClick={() => void continueRebase(true)}>
+                        <Button disabled={locked} title="Skip the commit that stopped the rebase" onClick={() => void continueRebase(true)}>
                             Skip
                         </Button>
                         {onSendToAgent && changes.conflicted.length > 0 && (
                             <Button
-                                disabled={!!busy}
+                                disabled={locked}
                                 title="Send the conflict, the commits of both sides, and the overlap with other worktrees to the agent"
                                 icon={spinner('agent', <Bot size={13} strokeWidth={1.6} />)}
                                 onClick={() => void sendConflict(onSendToAgent)}
@@ -491,7 +514,7 @@ export function ChangesPanel({
                         )}
                         <Button
                             variant="primary"
-                            disabled={!!busy || changes.conflicted.length > 0}
+                            disabled={locked || changes.conflicted.length > 0}
                             title={changes.conflicted.length ? 'Resolve and stage the files with conflicts first' : 'Run "git rebase --continue"'}
                             icon={spinner('continue', <GitMerge size={13} strokeWidth={1.8} />)}
                             onClick={() => void continueRebase(false)}
@@ -507,7 +530,7 @@ export function ChangesPanel({
                     <span>The branch and {upstream} have different commits, for example after a rebase.</span>
                     <span className="header-spacer" />
                     <Button
-                        disabled={!!busy}
+                        disabled={locked}
                         title={`Replace ${upstream} with the commits of the branch`}
                         icon={spinner('forcePush', <Upload size={13} strokeWidth={1.8} />)}
                         onClick={() => void forcePush(upstream)}
@@ -524,7 +547,7 @@ export function ChangesPanel({
                     </span>
                     <span className="header-spacer" />
                     <Button
-                        disabled={!!busy}
+                        disabled={locked}
                         icon={busy === 'pull' ? <LoaderCircle size={13} className="spin" /> : <Download size={13} strokeWidth={1.8} />}
                         onClick={() => void pull()}
                     >
@@ -576,7 +599,7 @@ export function ChangesPanel({
                             draftKey={messageKey}
                             amend={amend}
                             current={message}
-                            disabled={(staged.length === 0 && !amend) || !!busy}
+                            disabled={(staged.length === 0 && !amend) || locked}
                             onError={setActionError}
                         />
                         <SplitSelectButton
@@ -632,7 +655,7 @@ export function ChangesPanel({
                         open={!closed.has('staged')}
                         onToggle={() => toggleGroup('staged')}
                         action={
-                            <Button variant="link" disabled={!!busy} onClick={() => void unstage(staged.map(change => change.path))}>
+                            <Button variant="link" disabled={locked} onClick={() => void unstage(staged.map(change => change.path))}>
                                 Unstage all
                             </Button>
                         }
@@ -648,10 +671,10 @@ export function ChangesPanel({
                         onToggle={() => toggleGroup('unstaged')}
                         action={
                             <>
-                                <Button variant="link-danger" disabled={!!busy} onClick={() => void discard(changes.unstaged)}>
+                                <Button variant="link-danger" disabled={locked} onClick={() => void discard(changes.unstaged)}>
                                     Discard all
                                 </Button>
-                                <Button variant="link" disabled={!!busy} onClick={() => void stage(changes.unstaged.map(change => change.path))}>
+                                <Button variant="link" disabled={locked} onClick={() => void stage(changes.unstaged.map(change => change.path))}>
                                     Stage all
                                 </Button>
                             </>
