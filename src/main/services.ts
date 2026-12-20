@@ -66,6 +66,7 @@ import { HostRuntimeStore } from './hosts/runtime-store';
 import { installRuntime } from './hosts/runtime-install';
 import { runPreflight } from './hosts/preflight';
 import { HostSettings } from './hosts/host-settings';
+import { readInstallId } from './hosts/install-id';
 import { readSshConfigHosts } from './hosts/ssh-config';
 import { runSshControl } from './hosts/ssh-command';
 import type { HostArchitecture } from '@shared/hosts';
@@ -346,6 +347,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     let hostSettings: HostSettings | undefined;
     const sshHosts = new SshHosts({
         controlFolder,
+        installId: readInstallId(join(userData, 'install-id')),
         events: terminalEvents(),
         router: terminalRouter,
         install: async (target, host) => {
@@ -366,6 +368,16 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         onState: (id, state, error) => {
             console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
             hostSettings?.connectionChanged();
+        },
+        // After an app restart or a window reload, the page knows the remote sessions only from this event.
+        onSessions: (_hostId, sessions) => {
+            window.send(IpcChannels.terminalsHostSessions, sessions);
+            remote.agentsChanged();
+        },
+        // After a reconnect, the tab shows the output that it did not get.
+        replay: (_hostId, sessionId, replay) => {
+            window.send(IpcChannels.terminalsReplayed, sessionId, replay);
+            remote.agentsChanged();
         }
     });
     hostSettings = new HostSettings({
@@ -406,6 +418,12 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const localSessions = () => localHost.terminals.list();
     /** True when the app has a connection to the terminal process of this Mac. */
     const localConnected = () => localHost.terminals.isConnected();
+    /** The name of an SSH host and the agents that its last preflight check found. */
+    const hostAgents = async (hostId: string): Promise<{ name: string; agents?: readonly string[] } | undefined> => {
+        const status = (await hostSettings?.list())?.find(item => item.config.id === hostId);
+        if (!status) return undefined;
+        return { name: status.config.displayName, ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {}) };
+    };
 
     /** Finds new releases on GitHub and installs them. Only the packaged app installs. */
     const updates = new UpdateService({
@@ -957,8 +975,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                     id: status.config.id,
                     name: status.config.displayName,
                     alias: status.config.alias,
-                    state: status.connection
+                    state: status.connection,
+                    ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {})
                 })),
+            agentFor: async (repo, agentId) => {
+                const current = await settings.get();
+                return agentId ? current.agents.find(agent => agent.id === agentId) : agentForRepo(current, repo);
+            },
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),
             sessions: () => (terminalsConnected() ? terminalSessions() : Promise.resolve([])),
@@ -1036,6 +1059,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         automationDrafter,
         window,
         hosts,
+        hostAgents,
         hostWorktrees,
         hostStore,
         hostSettings,

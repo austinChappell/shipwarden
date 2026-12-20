@@ -248,15 +248,18 @@ interface Recorded {
     replays: [string, TerminalReplay][];
     hostStates: HostConnectionState[];
     sessionLists: string[][];
+    /** The data chunks and the replays in the order of the events, with their sequence numbers. */
+    order: ['data' | 'replay', string, number][];
 }
 
 function recorder(): { events: TerminalEvents; recorded: Recorded } {
-    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [], sessionLists: [] };
+    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [], sessionLists: [], order: [] };
     return {
         recorded,
         events: {
-            data: (id, data) => {
+            data: (id, data, seq) => {
                 recorded.data[id] = (recorded.data[id] ?? '') + data;
+                recorded.order.push(['data', id, seq]);
             },
             exit: (id, code) => recorded.exits.push([id, code]),
             agentState: (id, update) => recorded.states.push([id, update])
@@ -288,7 +291,7 @@ describe('SshWorkspaceHost', () => {
     });
 
     /** `reuse` keeps the home and the daemon of the last host, as an app restart does. */
-    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver) {
+    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver, agentKey?: string) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
         const host = new SshWorkspaceHost({
@@ -297,15 +300,34 @@ describe('SshWorkspaceHost', () => {
             transport: link.transport(),
             events,
             timing,
+            ...(agentKey ? { agentKey } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
-            replay: (id, replay) => recorded.replays.push([id, replay]),
+            replay: (id, replay) => {
+                recorded.replays.push([id, replay]);
+                recorded.order.push(['replay', id, replay.seq]);
+            },
             onState: state => recorded.hostStates.push(state),
             onSessions: sessions => recorded.sessionLists.push(sessions.map(session => session.id))
         });
         hosts.push(host);
         return { host, recorded };
     }
+
+    it('gives a session the SSH agent link only when its host entry forwards the agent', async () => {
+        const command = 'echo "agent=[$SSH_AUTH_SOCK]"';
+        const forwarding = makeHost(FAST, undefined, false, undefined, 'install-a:h1');
+        await forwarding.host.start();
+        const withAgent = await forwarding.host.terminals.create({ cwd: link.home, title: 'a', cols: 80, rows: 24, command }, SHELL_ENV);
+        await until(() => /agent=\[[^\]]*\]/.test(forwarding.recorded.data[withAgent.id] ?? ''));
+        expect(forwarding.recorded.data[withAgent.id]).toMatch(/agent=\[\/\S+\/ssh-agent-[0-9a-f]{12}\.sock\]/);
+        forwarding.host.dispose();
+
+        const plain = makeHost(FAST, undefined, true);
+        await plain.host.start();
+        const noAgent = await plain.host.terminals.create({ cwd: link.home, title: 'b', cols: 80, rows: 24, command }, SHELL_ENV);
+        await until(() => (plain.recorded.data[noAgent.id] ?? '').includes('agent=[]'));
+    });
 
     it('connects, runs a terminal, and runs the worktree methods on the host', async () => {
         const router = new TerminalRouter(fakeLocal());
@@ -484,6 +506,44 @@ describe('SshWorkspaceHost', () => {
         expect(Date.now() - started).toBeLessThan(2000);
     });
 
+    it('gives sw-ssh:// paths to the app and the paths on the host to the runtime', async () => {
+        const { host, recorded } = makeHost();
+        await host.start();
+        const uri = `sw-ssh://h1${link.home}`;
+        const session = await host.terminals.create({ cwd: uri, worktreePath: uri, title: 'sh', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        expect(session).toMatchObject({ cwd: uri, worktreePath: uri });
+        expect((await host.terminals.list()).find(item => item.id === session.id)).toMatchObject({ cwd: uri, worktreePath: uri });
+        await host.terminals.killWorktree(uri);
+        await until(() => recorded.exits.some(([id]) => id === session.id));
+        await expect(host.terminals.create({ cwd: 'sw-ssh://other/tmp', title: 'sh', cols: 80, rows: 24 }, SHELL_ENV)).rejects.toThrow(
+            'is not on the host "devbox"'
+        );
+    });
+
+    it('gives the replay before the live output after a reconnect, and drops the input while the host is not connected', async () => {
+        const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [500, 200] });
+        await host.start();
+        const command = 'i=0; while true; do i=$((i+1)); echo "tick $i"; sleep 0.05; done';
+        const session = await host.terminals.create({ cwd: link.home, title: 'ticks', cols: 80, rows: 24, command }, SHELL_ENV);
+        await until(() => (recorded.data[session.id] ?? '').includes('tick 3'));
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        // The tab of an offline host does not take input. The input does not throw.
+        expect(() => host.terminals.write(session.id, 'x')).not.toThrow();
+        await expect(host.terminals.create({ cwd: link.home, title: 'sh', cols: 80, rows: 24 }, SHELL_ENV)).rejects.toThrow('is reconnecting');
+        await until(() => host.state === 'connected');
+        await until(() => recorded.replays.length > 0);
+        const replayIndex = recorded.order.findIndex(([kind]) => kind === 'replay');
+        const replaySeq = recorded.order[replayIndex][2];
+        await until(() => recorded.order.slice(replayIndex + 1).some(([kind, id]) => kind === 'data' && id === session.id));
+        const before = recorded.order.slice(0, replayIndex).filter(([kind, id]) => kind === 'data' && id === session.id);
+        const after = recorded.order.slice(replayIndex + 1).filter(([kind, id]) => kind === 'data' && id === session.id);
+        expect(before.every(([, , seq]) => seq <= replaySeq)).toBe(true);
+        expect(after.every(([, , seq]) => seq > replaySeq)).toBe(true);
+        // The replay has the output that the app did not get while the link was down.
+        expect(replaySeq).toBeGreaterThan(before.at(-1)?.[2] ?? -1);
+    });
+
     it('closes the link when a ping gets no answer, and connects again', async () => {
         const { host, recorded } = makeHost({ ...FAST, pingIntervalMs: 100 });
         await host.start();
@@ -530,6 +590,7 @@ describe('the ssh transport', () => {
         const target: SshTarget = { alias: 'devbox', agentForwarding: false, controlFolder: folder };
         const transport = sshTransport(target, {
             runtimeFolder: async () => '/home/me/.shipwarden/host/runtime/abc',
+            agentKey: 'h1',
             binary: fake,
             env: { ...process.env, OUT: folder }
         });
@@ -547,7 +608,8 @@ describe('the ssh transport', () => {
         expect(runs.length).toBe(3);
         const controlPath = `ControlPath=${sshControlPath(folder, 'devbox')}`;
         for (const args of runs) expect(args).toContain(controlPath);
-        expect(runs.some(args => args.includes('/home/me/.shipwarden/host/runtime/abc/bin/swr connect'))).toBe(true);
+        // The bridge gets the ID of the host entry, so it changes only the agent link of this entry.
+        expect(runs.some(args => args.includes('env SHIPWARDEN_AGENT_KEY=h1 /home/me/.shipwarden/host/runtime/abc/bin/swr connect'))).toBe(true);
         expect(runs.some(args => args.includes('sh -c true'))).toBe(true);
         expect(
             runs.some(args =>
@@ -604,6 +666,7 @@ describe('SshHosts', () => {
         const install = vi.fn(async () => '/none');
         const hosts = new SshHosts({
             controlFolder: '/tmp/none',
+            installId: 'install-a',
             events: recorder().events,
             router: new TerminalRouter(fakeLocal()),
             install,

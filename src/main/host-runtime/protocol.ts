@@ -101,6 +101,25 @@ export function runtimeLogPath(home: string, buildId: string): string {
 }
 
 /**
+ * The variable with the key of an agent link. The app sets it to the ID of the host entry: on the command of
+ * `swr connect`, and in the environment of each new session. The daemon removes it from the environment of the session.
+ */
+export const AGENT_KEY_ENV = 'SHIPWARDEN_AGENT_KEY';
+
+/**
+ * Returns the stable link to the SSH agent of one host entry of the app (`key`). It is in the folder of the daemon
+ * socket, and its name is shorter than the socket name, so its path is not too long. At each connect, the bridge of the
+ * entry points the link to its `SSH_AUTH_SOCK`. Each session that the entry starts gets the link as `SSH_AUTH_SOCK`.
+ * So a session can use the forwarded agent also after the SSH session that started the daemon ends. Two entries, or
+ * two Macs, with the same login on the host have two links. So the agent setting of one entry does not change the
+ * sessions of the other entry.
+ */
+export function agentSocketLink(socketPath: string, key: string): string {
+    const hash = createHash('sha256').update(key).digest('hex').slice(0, 12);
+    return posix.join(posix.dirname(socketPath), `ssh-agent-${hash}.sock`);
+}
+
+/**
  * The longest socket path in bytes that the system accepts, without the last 0 byte.
  * Linux has 108 bytes for the path, macOS has 104 bytes.
  */

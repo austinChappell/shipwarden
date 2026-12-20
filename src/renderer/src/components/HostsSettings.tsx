@@ -145,7 +145,7 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
             !(await confirmDialog({
                 title: 'Forward your SSH agent?',
                 message:
-                    'ShipWarden then forwards the SSH agent of this Mac on its connection to the host. The terminals and the agents on the host do not get your keys. Git in a remote tab cannot use them for git fetch or git push.\n\nRoot on the host can use your keys while ShipWarden is connected. Turn this on only for a host that you trust.',
+                    'ShipWarden then forwards the SSH agent of this Mac on its connection to the host. The agents and the shells in remote tabs can use your keys, for example for git fetch and git push. Each program that they start can use your keys too.\n\nRoot on the host can also use your keys while ShipWarden is connected. Turn this on only for a host that you trust.',
                 confirmLabel: 'Forward agent'
             }))
         )
@@ -212,7 +212,7 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
             {status.loginSessionId && terminal && <LoginTerminal sessionId={status.loginSessionId} known={loginSession} settings={terminal} />}
             <SettingsRow
                 label="Forward the SSH agent"
-                description="ShipWarden forwards the SSH agent of this Mac on its connection. The terminals on the host do not get your keys. Root on the host can use them while ShipWarden is connected."
+                description="ShipWarden forwards the SSH agent of this Mac on its connection. The agents and the shells in remote tabs can use your keys, for example for git push. Root on the host can use them too while ShipWarden is connected."
                 control={
                     <Switch
                         checked={config.settings.agentForwarding}

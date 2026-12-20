@@ -5,11 +5,14 @@ import type { SshTarget } from './ssh-args';
 import { sshTransport, type HostTransport } from './ssh-channel';
 import { SshWorkspaceHost, type HostCarryOver, type HostTiming } from './ssh-workspace-host';
 import type { TerminalRouter } from './terminal-router';
+import { agentKeyOf } from './install-id';
 import { watchNetwork } from './network-watch';
 
 export interface SshHostsOptions {
     /** The folder of the ControlMaster sockets (`sshControlFolder`). */
     controlFolder: string;
+    /** The random ID of this app install (`readInstallId`). It makes the SSH agent links of this install unique. */
+    installId: string;
     events: TerminalEvents;
     router: TerminalRouter;
     /**
@@ -156,12 +159,16 @@ export class SshHosts {
         const target: SshTarget = { alias: config.alias, agentForwarding: config.settings.agentForwarding, controlFolder: this.options.controlFolder };
         // A new host (a changed alias or agent forwarding) gets a new cache, so it checks the runtime again.
         const runtime = keepRuntimeFolder(() => this.options.install(target, config));
-        const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder });
+        // The connect always sends the key, so a connect without forwarding removes the agent link of this entry. Only a
+        // session of an entry with forwarding gets the key and the agent.
+        const agentKey = agentKeyOf(this.options.installId, config.id);
+        const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder, agentKey });
         const transport = forgetOnRuntimeError(base, runtime.forget);
         return new SshWorkspaceHost({
             id: config.id,
             name: config.displayName,
             transport,
+            ...(config.settings.agentForwarding ? { agentKey } : {}),
             events: this.options.events,
             router: this.options.router,
             ...(carryOver ? { carryOver } : {}),

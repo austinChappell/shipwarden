@@ -193,7 +193,7 @@ export const OPS: readonly OpSpec[] = [
         name: 'worktree.create',
         title: 'Create a worktree',
         description:
-            'Creates a worktree with the setup script of the repository. With a prompt or an agent, an agent starts in it. With a task, the worktree works on the task. In a repository on an SSH host, the worktree is on the host, and the setup script, the agent, and the prompt are not available yet.',
+            'Creates a worktree with the setup script of the repository. With a prompt or an agent, an agent starts in it. With a task, the worktree works on the task. In a repository on an SSH host, the worktree is on the host, and the setup script does not run. The agent must be an agent that the check of the host found.',
         kind: 'write',
         approval: 'cli_worktree_create',
         params: [

@@ -385,8 +385,9 @@ replace `spawnHost`, so this is a small change.
 - **Connect in terminal** opens a local terminal tab with `ssh -o ControlMaster=yes -o ControlPersist=10m … -N <host>`.
   The user accepts the host key or types the password or the code in that tab. When the master socket exists, the app
   continues with `BatchMode=yes` through it. The tab closes when the master is ready.
-- **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: root on the
-  host can use the forwarded agent. Git on the host can need it for `git fetch` and `git push` over SSH.
+- **Agent forwarding** is off (`-o ForwardAgent=no`). A setting per host can turn it on, with a warning: the agents and
+  the shells in remote tabs, and each program that they start, can use the forwarded agent, and root on the host can
+  use it too. Git on the host can need it for `git fetch` and `git push` over SSH.
 - **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
   preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
   linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in
@@ -412,8 +413,16 @@ replace `spawnHost`, so this is a small change.
 - `SshWorkspaceHost` (`src/main/hosts/ssh-workspace-host.ts`) does this work. `SshHosts` keeps one for each host of
   `hosts.json`, and watches the network addresses only while the app has hosts. Electron has no network event in the
   main process, so the app reads the addresses each 5 seconds.
-- After a reconnect, the host gives the replay of each session with new output to a callback. The tabs use it when the
-  page shows remote sessions (step 9 of the plan).
+- After each connect, also the first, the host records its sessions in the `TerminalRouter` and gives them to
+  `onSessions`. The main process sends them to the page (`terminals:hostSessions`), and the page adds the sessions that
+  it does not have. After an app restart or a window reload, the start list of the page does not have the remote
+  sessions, because the host is still connecting. This event brings their tabs back.
+- After a reconnect, the host gives the replay of each session with new output to a callback. The main process sends
+  it to the page (`terminals:replayed`), and the tab shows the replay in place of its screen. Until the replay of a
+  session is out, the host holds the live chunks of the session. Then the tab gets the replay first, and the chunks
+  after it.
+- While the host is not connected, a tab of the host shows a notice, keeps its last screen, and takes no input. The
+  host also drops the input that comes from other places, for example a prompt from an automation.
 
 ## 6. Keep the agents alive on Linux
 
@@ -475,6 +484,35 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
   on the host.
 - `curl --unix-socket` sends the events to the runtime. The runtime turns them into `agentState` events.
 - The preflight check fails when the host has no `curl`, because no agent state shows without it.
+- The app does not send the environment of the Mac to the host. The runtime gives each new session its own environment
+  (`PATH`, `HOME`, and `SHELL` of the host) and the shell integration of the host (`remoteSessionEnv` in
+  `src/main/host-runtime/daemon.ts`).
+- The daemon can live longer than the SSH session that started it. So a session does not get the `SSH_AUTH_SOCK` of
+  the daemon. Each host entry of each app install has its own agent link, `ssh-agent-<hash of the key>.sock` in the
+  folder of the daemon socket (`agentSocketLink` in `src/main/host-runtime/protocol.ts`). The key is
+  `<install ID>:<entry ID>` (`agentKeyOf` in `src/main/hosts/install-id.ts`). The install ID is random, and the app
+  keeps it in `<app data>/install-id`. The entry ID comes from the alias, so it alone is not unique.
+  - The app runs `env SHIPWARDEN_AGENT_KEY=<key> swr connect`. At each connect, the bridge points the link of the key
+    to its own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Without agent forwarding, it
+    removes the link of the key.
+  - Only when the entry forwards the agent, `SshWorkspaceHost` sends the key with each new session. The daemon gives
+    the session the link of the key as `SSH_AUTH_SOCK`, and removes the key from the environment. A session without a
+    key gets no `SSH_AUTH_SOCK`.
+  - So `git fetch` and `git push` in a remote tab use the agent of the newest connection of its entry, also in a tab
+    that is older than that connection. Two entries with the same login on the host (for example `devbox` and
+    `me@devbox:22`), two Macs, and two installs on one Mac (for example `npm run dev:fresh`) have different links. An
+    entry without forwarding never gets the agent of another entry, and its connect does not remove the agent of
+    another entry.
+- An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
+  `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
+- The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the
+  agents that the check does not know. Without a check result, it shows all agents. The app refuses to start an agent
+  that the check did not find, and the error gives the agents on the host.
+- `SshWorkspaceHost` gives the sessions to the app with `sw-ssh://` paths (`cwd` and `worktreePath`), as the worktrees.
+  So the tabs, `agent list`, `agent wait`, and the other operations find them with the worktree key. The runtime gets
+  the paths on the host.
+- The PIDs of a remote session are PIDs of the host. The process list, the agents in shell tabs, the stale shell
+  closer, and the checkpoints of the app use only the local sessions.
 
 ### MCP
 

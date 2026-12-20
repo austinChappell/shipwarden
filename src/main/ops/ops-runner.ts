@@ -24,7 +24,7 @@ import type { MergeQueue } from '@shared/merge-queue';
 import type { Plan } from '@shared/plans';
 import type { PrGroup } from '@shared/pr-groups';
 import type { Project } from '@shared/projects';
-import type { RepoScript } from '@shared/settings';
+import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
@@ -93,6 +93,8 @@ export interface OpsHost {
     name: string;
     alias: string;
     state: HostConnectionState;
+    /** The agents that the last preflight check found on the host. It is undefined when the app has no check result. */
+    agents?: readonly string[];
 }
 
 /** The parts of the app that the operations use. The tests give fakes. */
@@ -112,6 +114,11 @@ export interface OpsService {
     projects(): Promise<Project[]>;
     /** The SSH hosts of Settings › Hosts, with the states of their connections. */
     hosts(): Promise<OpsHost[]>;
+    /**
+     * The agent that a new session in the repository starts: the agent with the ID, else the agent of the repository.
+     * It is undefined when no agent has the ID.
+     */
+    agentFor(repo: string, agentId?: string): Promise<AgentDefinition | undefined>;
     /** The saved scripts of a repository folder. */
     scripts(repo: string): Promise<RepoScript[]>;
     /** Asks the user, as for the MCP write tools. Rejects when the user denies. */

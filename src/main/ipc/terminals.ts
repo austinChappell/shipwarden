@@ -1,7 +1,7 @@
 import { clipboard, ClipboardItem, ipcMain, nativeImage } from 'electron';
 import { CTRL_V } from '@shared/shortcuts';
 import { MCP_TOKEN_ENV } from '@shared/mcp';
-import { isRemoteWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, LOCAL_HOST, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { IpcChannels } from '@shared/api';
 import type { CreateTerminalOptions } from '@shared/terminal';
 import { shellIntegrationEnv } from '../agents/shell-integration';
@@ -11,6 +11,7 @@ import { onlyStrings, terminalCommand } from './args';
 import { ScreenMirror } from '../remote/screen-mirror';
 import { chatTranscriptRoots, readTranscript } from '../agents/transcript-reader';
 import { TranscriptWatcher } from '../agents/transcript-watcher';
+import { remoteSessionCommand } from '../hosts/remote-sessions';
 
 type TerminalIpcDependencies = Pick<
     Services,
@@ -29,11 +30,13 @@ type TerminalIpcDependencies = Pick<
     | 'transcriptIndex'
     | 'mcp'
     | 'opencodeVersions'
+    | 'hostAgents'
 >;
 
 /**
- * Throws when the folder or the worktree of a new terminal is on an SSH host. Shells and agents in remote worktrees come
- * in a later version.
+ * Throws when the folder or the worktree of a new terminal is on an SSH host. The local path of `terminals:create` calls
+ * it before it adds the environment of this Mac and the MCP token, so these never go to a host. A terminal on a host
+ * goes through the host and gets the environment of the host.
  */
 export function refuseRemoteTerminal(options: Pick<CreateTerminalOptions, 'cwd' | 'worktreePath'>): void {
     const remote = [options.cwd, options.worktreePath].find(path => typeof path === 'string' && isRemoteWorkspacePath(path));
@@ -48,8 +51,19 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
     ipcMain.handle(IpcChannels.terminalsSettings, () => loadGhosttySettings());
     ipcMain.handle(IpcChannels.terminalsList, deps.terminalSessions);
     ipcMain.handle(IpcChannels.terminalsCreate, async (_event, options: CreateTerminalOptions) => {
-        // The environment below has the variables of this Mac and the MCP token. They must not go to an SSH host. So
-        // this version refuses a terminal on a host, before it issues a token.
+        const { host, path } = hosts.resolve(options.cwd);
+        if (host.id !== LOCAL_HOST) {
+            // A session on an SSH host gets the hook files of the host. The runtime adds the environment of the host, so
+            // the environment of this Mac does not go to the host. The MCP server comes in phase 5.
+            const facts = await deps.hostAgents(host.id);
+            const { command, reportsAgentState } = remoteSessionCommand(options, { name: facts?.name ?? host.id, home: host.home, agents: facts?.agents });
+            const session = await host.terminals.create({ ...options, command, reportsAgentState }, {});
+            terminalSizes.set(session.id, { cols: options.cols, rows: options.rows });
+            remote.agentsChanged();
+            return session;
+        }
+        // The environment below has the variables of this Mac and the MCP token. They must not go to an SSH host. The
+        // folder is local here, but the worktree can still be on a host.
         refuseRemoteTerminal(options);
         // An agent tab gets the MCP server, with a token for its worktree. A failure only leaves out the server.
         const issued = options.isAgent
@@ -67,7 +81,6 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
             ...shellIntegrationEnv(process.env, deps.shellIntegration),
             ...(issued ? { [MCP_TOKEN_ENV]: issued.token } : {})
         };
-        const { host, path } = hosts.resolve(options.cwd);
         const session = await host.terminals.create({ ...options, cwd: path, command, reportsAgentState }, env);
         if (issued) void deps.mcp.bindSession(issued.id, session.id).catch(() => undefined);
         void shellAgents.poll();
