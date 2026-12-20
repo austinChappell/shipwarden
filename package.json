@@ -17,6 +17,7 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p relay/tsconfig.json",
     "test": "vitest run",
+    "test:remote": "vitest run -c vitest.remote.config.mts",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "check": "biome ci .",
