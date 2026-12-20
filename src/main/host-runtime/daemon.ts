@@ -11,6 +11,8 @@ import { PtyHostServer } from '../pty-host/pty-host-server';
 import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService, gitAgentSocket } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
+import { cliConfigPath } from '../cli/paths';
+import { HostCliConfig } from './cli-config';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
 import { McpConfigFiles } from './mcp-config';
 import { RelayServer } from './relay';
@@ -57,6 +59,8 @@ export interface RuntimeDaemonOptions {
      * `bin/swr` next to the script of the process.
      */
     swrPath?: string;
+    /** The version of the runtime in the config file of the CLI. */
+    version?: string;
 }
 
 /** The daemon removes the old MCP config files at this interval. */
@@ -211,6 +215,9 @@ function loginShell(): string | undefined {
  * the shell integration of the host. The app does not know the shell, the PATH, and the home folder of the host, so
  * the daemon adds them. The hook variables come from the terminal manager.
  *
+ * The folder of the `shipwarden` command (`RuntimePaths.bin`) is at the start of the PATH, so an agent can run
+ * `shipwarden` on the host. A login profile that sets the PATH again can remove it. The full path then still works.
+ *
  * `SSH_AUTH_SOCK` is the agent link of the host entry that starts the session (`agentLink` of the `AGENT_KEY_ENV`
  * value of the app, see `agentSocketLink`). A session without a key gets no `SSH_AUTH_SOCK`. The daemon never gives
  * its own value: that socket is from the SSH session that started the daemon, and it stops to work when that SSH
@@ -234,13 +241,17 @@ export function remoteSessionEnv(
     delete base[AGENT_KEY_ENV];
     delete base.SSH_AUTH_SOCK;
     if (key) base.SSH_AUTH_SOCK = agentLink(key);
+    const bin = runtimePaths(home).bin;
+    const path = base.PATH ?? '';
+    if (!path.split(':').includes(bin)) base.PATH = path ? `${bin}:${path}` : bin;
     return { ...base, ...shellIntegrationEnv(base, shellIntegration) };
 }
 
 /**
  * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
- * the checkpoint methods, the MCP config files, and the relay socket (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the
- * token of the token file in `hello`. The relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
+ * the checkpoint methods, the MCP config files, the relay socket, and the config of the `shipwarden` command
+ * (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`. The
+ * relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
  * file is missing or not safe.
  */
@@ -261,15 +272,26 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     const hookPaths = hookSettingsPaths(paths.agents);
     const shellIntegration: ShellIntegration = { hookSettingsPath: hookPaths.claude, geminiHookSettingsPath: hookPaths.gemini };
     writeAgentHookFiles(hookPaths, shellIntegration, paths.agents);
+    const swrPath = options.swrPath ?? join(dirname(process.argv[1] ?? ''), 'bin', 'swr');
     const mcpFiles = new McpConfigFiles({
         folder: paths.mcp,
-        swrPath: options.swrPath ?? join(dirname(process.argv[1] ?? ''), 'bin', 'swr'),
+        swrPath,
         geminiHookSettingsPath: hookPaths.gemini,
         uid
     });
     void mcpFiles.prune();
     // The app ID from the `hello` of the app that sent the current request. `mcp/writeConfig` records it with the token.
     const requestApp = new AsyncLocalStorage<string | undefined>();
+    const relayPath = relaySocketPath(options.socketPath, options.buildId);
+    // The daemon gets no SHIPWARDEN_CLI_CONFIG, so the file is always ~/.shipwarden/cli.json.
+    const cli = new HostCliConfig({
+        configPath: cliConfigPath(options.home, {}),
+        socketPath: relayPath,
+        binFolder: paths.bin,
+        swrPath,
+        version: options.version ?? options.buildId
+    });
+    const writeCli = () => void cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
 
     const server = new PtyHostServer({
         socketPath: options.socketPath,
@@ -278,6 +300,8 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         startupGraceMs: options.startupGraceMs,
         helloTimeoutMs: options.helloTimeoutMs,
         onIdle: options.onIdle,
+        // The `shipwarden` command uses the daemon of the newest app.
+        onAppReady: writeCli,
         // Read the file at each hello, so a new install can change the token without a restart.
         token: () => readTokenFile(paths.token, uid),
         helloExtra: (): Omit<RuntimeHello, keyof PtyHostHello> => ({
@@ -303,11 +327,12 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     // gets the "not connected" error. A token without a record (from an older app) goes to the newest app, as each CLI
     // request: the daemon checks the CLI token itself.
     const relay = new RelayServer({
-        socketPath: relaySocketPath(options.socketPath, options.buildId),
+        socketPath: relayPath,
         app: mcpToken => {
             const appId = mcpToken ? mcpFiles.appOf(mcpToken) : undefined;
             return appId ? server.appById(appId) : server.newestApp();
-        }
+        },
+        cliToken: cli.token
     });
     try {
         await relay.start();
@@ -315,6 +340,8 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         server.stop();
         throw error;
     }
+    // The first write finishes before the start, so the CLI works as soon as the daemon runs.
+    await cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
     const stopCleanup = startCleanupTimer(bulk, paths.trash);
     const pruneTimer = setInterval(() => void mcpFiles.prune().catch(() => undefined), MCP_PRUNE_INTERVAL_MS);
     pruneTimer.unref();
@@ -323,6 +350,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         stopCleanup();
         clearInterval(pruneTimer);
         relay.stop();
+        cli.remove();
         stopServer();
     };
     return server;

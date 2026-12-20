@@ -11,6 +11,12 @@ import type { TerminalReplay } from '@shared/terminal';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
 import { runMcpShim } from '../host-runtime/mcp-shim';
+import { readConfig, sendRequest } from '../../cli/client';
+import { CliActions } from '../cli/cli-actions';
+import { CliHost } from '../cli/cli-host';
+import type { McpWorktree } from '../mcp/tools';
+import { OP_HANDLERS } from '../ops';
+import { OpsRunner, type OpContext, type OpsService } from '../ops/ops-runner';
 import { McpHttpServer } from '../mcp/server';
 import { McpTools, type McpToolService } from '../mcp/tools';
 import { startRuntimeDaemon } from '../host-runtime/daemon';
@@ -39,6 +45,7 @@ import {
     checkpointProxy,
     remoteValue,
     retryDelay,
+    relayedCliRequest,
     SshWorkspaceHost,
     worktreeProxy,
     type HostCarryOver,
@@ -505,7 +512,8 @@ describe('SshWorkspaceHost', () => {
         carryOver?: HostCarryOver,
         agentKey?: string,
         mcp?: SshWorkspaceHostOptions['mcp'],
-        appId?: string
+        appId?: string,
+        cli?: SshWorkspaceHostOptions['cli']
     ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
@@ -518,6 +526,7 @@ describe('SshWorkspaceHost', () => {
             ...(agentKey ? { agentKey } : {}),
             ...(mcp ? { mcp } : {}),
             ...(appId ? { appId } : {}),
+            ...(cli ? { cli } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -596,9 +605,10 @@ describe('SshWorkspaceHost', () => {
             ok: true,
             result: null
         });
-        expect(await relay(relayPath, { protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: '/home/dev' })).toEqual({
+        const { token } = JSON.parse(readFileSync(join(link.home, '.shipwarden', 'cli.json'), 'utf8')) as { token: string };
+        expect(await relay(relayPath, { protocol: 1, token, command: 'agent.list', args: {}, cwd: '/home/dev' })).toEqual({
             ok: false,
-            error: { code: 'failed', message: 'The shipwarden command is not available on the host "devbox" yet.' }
+            error: { code: 'failed', message: 'The shipwarden command is not available on the host "devbox".' }
         });
 
         // After the app disconnects, the daemon answers for the missing app.
@@ -611,6 +621,58 @@ describe('SshWorkspaceHost', () => {
             await new Promise(resolve => setTimeout(resolve, 20));
         }
         expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+    });
+
+    it('runs a shipwarden command of the host with the CLI handler of the app, in the sw-ssh worktree of its folder', async () => {
+        const worktree: McpWorktree = { path: 'sw-ssh://h1/home/dev/repo', name: 'repo', repo: 'sw-ssh://h1/home/dev/repo', isMain: true, agents: [] };
+        const service = { version: '9.9.9', pid: 42, worktrees: async () => [worktree], mcpServer: async () => null } as unknown as OpsService;
+        const contexts: OpContext[] = [];
+        const ops = new OpsRunner(service, OP_HANDLERS);
+        const cli = new CliHost({
+            socketPath: join(link.home, 'unused.sock'),
+            configPath: join(link.home, 'unused.json'),
+            version: '9.9.9',
+            pid: 42,
+            handler: new CliActions({
+                run: (name, input, context) => {
+                    contexts.push(context);
+                    // A long command, as "agent wait". It ends when its signal aborts.
+                    if (name === 'agent.wait') return new Promise(resolve => context.signal?.addEventListener('abort', () => resolve({}), { once: true }));
+                    return ops.run(name, input, context);
+                }
+            })
+        });
+        const { host } = makeHost(FAST, undefined, false, undefined, undefined, undefined, undefined, (request, signal) => cli.relay(request, signal));
+        await host.start();
+
+        // The CLI code reads the config file of the runtime without change.
+        const config = await readConfig(join(link.home, '.shipwarden', 'cli.json'));
+        const status = await sendRequest(config, 'status', {}, '/home/dev/repo/src/');
+        expect(status).toMatchObject({ ok: true, result: { worktree: 'sw-ssh://h1/home/dev/repo', version: '9.9.9' } });
+        expect(contexts[0]).toMatchObject({ source: 'cli', cwd: 'sw-ssh://h1/home/dev/repo/src/' });
+        // A folder outside the worktrees is not a worktree. A relative cwd becomes empty.
+        expect(await sendRequest(config, 'status', {}, '/home/dev')).toMatchObject({ ok: true, result: { worktree: null } });
+        expect(await sendRequest(config, 'status', {}, 'repo')).toMatchObject({ ok: true, result: { worktree: null } });
+        expect(contexts[2].cwd).toBe('');
+        // A wrong token does not reach the app.
+        expect(await sendRequest({ ...config, token: 'x' }, 'status', {}, '/home/dev/repo')).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+        expect(contexts).toHaveLength(3);
+        // When the link drops, the command stops, and the CLI gets the error of a missing app.
+        const waiting = sendRequest(config, 'agent.wait', {}, '/home/dev/repo');
+        await until(() => contexts.length === 4);
+        host.stop();
+        expect(await waiting).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        await until(() => contexts[3].signal?.aborted === true);
+    });
+
+    it('gives a relayed CLI request the sw-ssh path of its folder, and an empty cwd for a path that is not absolute', () => {
+        expect(relayedCliRequest({ command: 'status', cwd: '/home/dev/repo/../repo/src/' }, 'h1')).toEqual({
+            command: 'status',
+            cwd: 'sw-ssh://h1/home/dev/repo/src/'
+        });
+        expect(relayedCliRequest({ command: 'status', cwd: 'sw-ssh://other/home' }, 'h1')).toEqual({ command: 'status', cwd: '' });
+        expect(relayedCliRequest({ command: 'status' }, 'h1')).toEqual({ command: 'status', cwd: '' });
+        expect(relayedCliRequest('x', 'h1')).toBe('x');
     });
 
     it('calls get_task through swr mcp, and fails a call that waits for an approval when the link drops', async () => {

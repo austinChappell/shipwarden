@@ -2,6 +2,7 @@ import { chmodSync, unlinkSync } from 'fs';
 import { createServer, type Server, type Socket } from 'net';
 import { CancellationTokenSource, ErrorCodes, ResponseError, type MessageConnection } from 'vscode-jsonrpc/node';
 import type { CliResponse } from '@shared/cli';
+import { sameToken } from '../cli/cli-server';
 import { MAX_RELAY_LINE_BYTES, RELAY_NOT_CONNECTED, RelayMethods, type RelayCliParams, type RelayMcpAnswer, type RelayMcpParams } from './protocol';
 
 export interface RelayServerOptions {
@@ -13,7 +14,15 @@ export interface RelayServerOptions {
      * gives no token.
      */
     app(mcpToken?: string): MessageConnection | undefined;
+    /**
+     * The token of the `shipwarden` command on the host (`HostCliConfig`). The relay refuses a CLI request without it.
+     * Without this option, the relay refuses each CLI request.
+     */
+    cliToken?: string;
 }
+
+/** The error of a CLI request with a wrong token. The CLI exits with the code of a missing app. */
+export const RELAY_CLI_TOKEN_WRONG = 'The token in ~/.shipwarden/cli.json is not valid. Connect ShipWarden to this host again, then try again.';
 
 /** The errors of vscode-jsonrpc when the link to the app drops before the answer. */
 const LINK_ERRORS = new Set<number>([ErrorCodes.MessageWriteError, ErrorCodes.PendingResponseRejected, ErrorCodes.ConnectionInactive]);
@@ -36,7 +45,7 @@ function messageOf(error: unknown): string {
  * - Each other line goes to the newest app as `relay/cli`. The answer is the `CliResponse` of the app.
  *
  * The socket listens only on a Unix socket with mode 0600 in a folder with mode 0700. It opens no TCP port. The app
- * checks the tokens.
+ * checks the MCP tokens. The relay checks the token of a CLI request, and removes it before it sends the request.
  */
 export class RelayServer {
     private server: Server | undefined;
@@ -134,7 +143,13 @@ export class RelayServer {
                 };
             }
         }
-        const params: RelayCliParams = { request: value };
+        // The token check is first, so a caller without the token learns nothing about the app.
+        if (!sameToken(record.token, this.options.cliToken ?? '')) {
+            return { ok: false, error: { code: 'unauthorized', message: record.token ? RELAY_CLI_TOKEN_WRONG : 'The request has no token.' } };
+        }
+        // The app does not need the token of the host.
+        const { token: _token, ...request } = record;
+        const params: RelayCliParams = { request };
         try {
             return (await this.send(RelayMethods.cli, params, cancel)) as CliResponse;
         } catch (error) {

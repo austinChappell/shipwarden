@@ -4,7 +4,7 @@ import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CLI_PROTOCOL, type CliResponse } from '@shared/cli';
 import { sendRequest } from '../../cli/client';
-import { checkRequest, CliError, CliServer, sameToken, type CliHandler } from './cli-server';
+import { checkRelayedRequest, checkRequest, CliError, CliServer, sameToken, type CliHandler } from './cli-server';
 
 const TOKEN = 'good-token';
 let folder: string;
@@ -110,5 +110,23 @@ describe('sameToken', () => {
         expect(sameToken('ab', 'abc')).toBe(false);
         expect(sameToken(undefined, 'abc')).toBe(false);
         expect(sameToken('', '')).toBe(false);
+    });
+});
+
+describe('checkRelayedRequest', () => {
+    it('checks the fields of a relayed request without a token, and gives an empty token', () => {
+        expect(checkRelayedRequest({ protocol: CLI_PROTOCOL, command: 'status', args: { a: 1 }, cwd: 'sw-ssh://h1/home/dev/repo' })).toEqual({
+            protocol: CLI_PROTOCOL,
+            token: '',
+            command: 'status',
+            args: { a: 1 },
+            cwd: 'sw-ssh://h1/home/dev/repo'
+        });
+        expect(checkRelayedRequest([1])).toMatchObject({ ok: false, error: { code: 'badRequest' } });
+        expect(checkRelayedRequest({ protocol: 99, command: 'status' })).toMatchObject({ ok: false, error: { code: 'badRequest' } });
+        expect(checkRelayedRequest({ protocol: CLI_PROTOCOL, command: 'no.such' })).toMatchObject({
+            ok: false,
+            error: { code: 'badRequest', message: 'The app does not know the command "no.such".' }
+        });
     });
 });

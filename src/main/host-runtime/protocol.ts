@@ -192,6 +192,11 @@ export interface RuntimePaths {
     token: string;
     /** The MCP config files of the agent sessions. They contain the MCP tokens. Mode 0700, and each file has mode 0600. */
     mcp: string;
+    /**
+     * The folder of the `shipwarden` command of the agent sessions (`docs/ssh-hosts-design.md`, section 7). Each new
+     * session gets it at the start of its PATH. It has no other command, so it does not hide a command of the host.
+     */
+    bin: string;
 }
 
 /** Returns the folders and files of the runtime for a home folder. */
@@ -205,7 +210,8 @@ export function runtimePaths(home: string): RuntimePaths {
         bulk: posix.join(root, 'bulk'),
         trash: posix.join(root, 'trash'),
         token: posix.join(root, 'token'),
-        mcp: posix.join(root, 'mcp')
+        mcp: posix.join(root, 'mcp'),
+        bin: posix.join(root, 'bin')
     };
 }
 
@@ -304,7 +310,10 @@ export interface RelayMcpParams {
 
 /** The params of `relay/cli`. */
 export interface RelayCliParams {
-    /** The request line of the `shipwarden` command, as JSON. The app checks it. */
+    /**
+     * The request line of the `shipwarden` command, as JSON, without the token. The runtime checked the token. The app
+     * checks the other fields, and changes `cwd` to the `sw-ssh://` path of the host.
+     */
     request: unknown;
 }
 

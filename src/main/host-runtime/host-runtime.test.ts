@@ -33,6 +33,9 @@ import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { connectToDaemon, runBridge, updateAgentLink } from './bridge';
+import { CLI_PROTOCOL, parseCliConfig } from '@shared/cli';
+import { cliScript } from './cli-config';
+import { RELAY_CLI_TOKEN_WRONG } from './relay';
 import { BulkStore, hostTrash, pruneTrash, resultHandlers, startCleanupTimer, startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
 import { canUseSystemd, daemonEnv, detachedEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
@@ -430,6 +433,11 @@ describe('the daemon and the bridge', () => {
         rmSync(posix.dirname(socketPath), { recursive: true, force: true });
     });
 
+    /** Returns the config of the `shipwarden` command that the daemon wrote. */
+    function cliConfig(): { protocol: number; socket: string; token: string; pid: number; version: string } {
+        return JSON.parse(readFileSync(join(home, '.shipwarden', 'cli.json'), 'utf8'));
+    }
+
     function setup(): { starts: { count: number } } {
         // realpath: on macOS, the temporary folder is a link, and the private folder check refuses links.
         home = realpathSync(mkdtempSync(join(tmpdir(), 'swr-home-')));
@@ -612,6 +620,50 @@ describe('the daemon and the bridge', () => {
         expect(existsSync(relayPath)).toBe(false);
     });
 
+    it('writes the config and the command of the shipwarden CLI, and removes the config at the stop', async () => {
+        setup();
+        const server = await startRuntimeDaemon({
+            socketPath,
+            buildId: '0123456789abcdef',
+            home,
+            swrPath: '/opt/sw runtime/bin/swr',
+            version: '1.2.3',
+            onIdle: () => undefined
+        });
+        servers.push(server);
+        const configPath = join(home, '.shipwarden', 'cli.json');
+        const config = cliConfig();
+        // The CLI code reads the file without change: the same CliConfig shape, with the relay socket of the daemon.
+        expect(parseCliConfig(config)).toEqual(config);
+        expect(config).toMatchObject({ protocol: CLI_PROTOCOL, socket: relaySocketPath(socketPath, '0123456789abcdef'), pid: process.pid, version: '1.2.3' });
+        expect(config.token).toMatch(/^[0-9a-f]{64}$/);
+        expect(statSync(configPath).mode & 0o777).toBe(0o600);
+        const command = join(runtimePaths(home).bin, 'shipwarden');
+        expect(readFileSync(command, 'utf8')).toBe(cliScript('/opt/sw runtime/bin/swr'));
+        expect(statSync(command).mode & 0o777).toBe(0o755);
+        expect(readdirSync(runtimePaths(home).bin)).toEqual(['shipwarden']);
+        server.stop();
+        expect(existsSync(configPath)).toBe(false);
+        // The command stays, because another daemon can use it.
+        expect(existsSync(command)).toBe(true);
+    });
+
+    it('keeps the config of another daemon at the stop, and writes its own config again when an app connects', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN });
+        const configPath = join(home, '.shipwarden', 'cli.json');
+        const own = cliConfig();
+        // Another daemon writes its config.
+        writeFileSync(configPath, JSON.stringify({ ...own, token: 'b'.repeat(64) }), { mode: 0o600 });
+        const second = bridge(starts);
+        await second.connection.sendRequest('hello', { token: TOKEN });
+        await until(() => cliConfig().token === own.token);
+        writeFileSync(configPath, JSON.stringify({ ...own, token: 'b'.repeat(64) }), { mode: 0o600 });
+        servers.forEach(server => server.stop());
+        expect(cliConfig().token).toBe('b'.repeat(64));
+    });
+
     it('answers each relay line with the error of a missing app when no app sent a correct hello', async () => {
         const { starts } = setup();
         const app = bridge(starts);
@@ -622,7 +674,7 @@ describe('the daemon and the bridge', () => {
         const notConnected = { ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } };
         expect(RELAY_NOT_CONNECTED).toBe('ShipWarden is not connected to this host. Try again later.');
         expect(await relay(relayPath, { relay: 'mcp', token: 't', message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).toEqual(notConnected);
-        expect(await relay(relayPath, { protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: home })).toEqual(notConnected);
+        expect(await relay(relayPath, { protocol: 1, token: cliConfig().token, command: 'agent.list', args: {}, cwd: home })).toEqual(notConnected);
         expect(await relay(relayPath, 'not json')).toEqual({ ok: false, error: { code: 'badRequest', message: 'The request is not valid JSON.' } });
         expect(await relay(relayPath, '[1]')).toEqual({ ok: false, error: { code: 'badRequest', message: 'The request is not a JSON object.' } });
     });
@@ -648,15 +700,25 @@ describe('the daemon and the bridge', () => {
             ok: true,
             result: { jsonrpc: '2.0', id: 7, result: { tools: [] } }
         });
-        const request = { protocol: 1, token: 'cli-token', command: 'agent.list', args: {}, cwd: '/home/dev/repo' };
-        // The CLI gets the answer of the app without change.
-        expect(await relay(relayPath, request)).toEqual({ ok: true, result: { message: 'ran agent.list' } });
+        const request = { protocol: 1, command: 'agent.list', args: {}, cwd: '/home/dev/repo' };
+        // The CLI gets the answer of the app without change. The app gets the request without the token of the host.
+        expect(await relay(relayPath, { ...request, token: cliConfig().token })).toEqual({ ok: true, result: { message: 'ran agent.list' } });
         expect(got).toEqual([
             ['mcp', { token: 'mcp-token', message }],
             ['cli', { request }]
         ]);
+        // The relay refuses a CLI request without the token of the daemon. The app does not get it.
+        expect(await relay(relayPath, { ...request, token: 'cli-token' })).toEqual({
+            ok: false,
+            error: { code: 'unauthorized', message: RELAY_CLI_TOKEN_WRONG }
+        });
+        expect(await relay(relayPath, request)).toEqual({ ok: false, error: { code: 'unauthorized', message: 'The request has no token.' } });
+        expect(got).toHaveLength(2);
         // An error of the app goes to the agent.
-        expect(await relay(relayPath, { ...request, command: 'fail' })).toEqual({ ok: false, error: { code: 'failed', message: 'The app refused it.' } });
+        expect(await relay(relayPath, { ...request, token: cliConfig().token, command: 'fail' })).toEqual({
+            ok: false,
+            error: { code: 'failed', message: 'The app refused it.' }
+        });
     });
 
     it('sends the relay requests to the newest app', async () => {
@@ -668,14 +730,15 @@ describe('the daemon and the bridge', () => {
         await second.connection.sendRequest('hello', { token: TOKEN });
         second.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'second' } }));
         const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
-        expect(await relay(relayPath, { command: 'x' })).toEqual({ ok: true, result: { message: 'second' } });
+        const token = cliConfig().token;
+        expect(await relay(relayPath, { command: 'x', token })).toEqual({ ok: true, result: { message: 'second' } });
         // The newest app disconnects. The older app gets the next request.
         second.input.end();
         await second.done;
         // The daemon sees the close of the bridge a short time later. Until then, the request fails as for a missing app.
         let answer: unknown;
         for (let tries = 0; tries < 50; tries++) {
-            answer = await relay(relayPath, { command: 'x' });
+            answer = await relay(relayPath, { command: 'x', token });
             if ((answer as { ok: boolean }).ok) break;
             await new Promise(resolve => setTimeout(resolve, 20));
         }
@@ -760,7 +823,7 @@ describe('the daemon and the bridge', () => {
             );
         });
         const socket = connect(relaySocketPath(socketPath, '0123456789abcdef'));
-        socket.write(`${JSON.stringify({ command: 'agent.wait' })}\n`);
+        socket.write(`${JSON.stringify({ command: 'agent.wait', token: cliConfig().token })}\n`);
         await until(() => received);
         socket.destroy();
         await until(() => cancelled);

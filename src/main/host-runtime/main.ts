@@ -7,6 +7,8 @@
  *   when no daemon listens. The app runs this command through SSH.
  * - `swr mcp [socket]`: the stdio MCP server of an agent session. It sends the messages of the agent with the token in
  *   `SHIPWARDEN_MCP_TOKEN` to the relay socket of the daemon (section 7).
+ * - `swr cli <args>`: the `shipwarden` command on the host. It reads `~/.shipwarden/cli.json`, which the daemon writes,
+ *   and sends the request to the relay socket of the daemon (section 7).
  *
  * Without a socket, the runtime uses the socket of its build in the socket folder of the user.
  */
@@ -20,9 +22,14 @@ import { currentUid } from './files';
 import { MCP_TOKEN_ENV } from '@shared/mcp';
 import { daemonEnv, launchDaemon } from './launch';
 import { runMcpShim } from './mcp-shim';
+import { runCli } from '../../cli/run';
 import { AGENT_KEY_ENV, relaySocketPath, RUNTIME_BUILD_ID_LENGTH, runtimeLogPath, runtimeSocketPath } from './protocol';
 
-const USAGE = 'Usage: swr daemon [socket] | swr connect [socket] | swr mcp [socket]';
+const USAGE = 'Usage: swr daemon [socket] | swr connect [socket] | swr mcp [socket] | swr cli <args>';
+
+/** The version of the app that built this runtime. The build replaces the value. */
+declare const __SHIPWARDEN_VERSION__: string | undefined;
+const VERSION = typeof __SHIPWARDEN_VERSION__ === 'string' ? __SHIPWARDEN_VERSION__ : 'dev';
 
 function log(message: string): void {
     console.log(`${new Date().toISOString()} [runtime] ${message}`);
@@ -61,6 +68,9 @@ if (command === 'daemon') {
     runConnect();
 } else if (command === 'mcp') {
     runMcp();
+} else if (command === 'cli') {
+    // All arguments after "cli" go to the CLI. The CLI sets the exit code.
+    void runCli(process.argv.slice(3));
 } else {
     console.error(USAGE);
     process.exit(2);
@@ -95,6 +105,7 @@ function runDaemon(): void {
         home,
         uid,
         swrPath: join(dirname(script), 'bin', 'swr'),
+        version: VERSION,
         onIdle: reason => {
             log(`${reason} The daemon stops.`);
             exit(0);

@@ -628,10 +628,17 @@ after the agent got the error, also when the user approves later.
 ### The `shipwarden` CLI
 
 - The runtime writes `~/.shipwarden/cli.json` on the host with the path of its relay socket and a new token. It uses
-  the same `CliConfig` shape, so the CLI code reads it without change.
-- The `shipwarden` command on the host is `swr cli`. `shipwarden skill install` works on the host too.
-- The runtime checks the token and sends the request as `relay/cli` to the app. `CliServer` in the app runs it with the
-  same handler and approvals as a local request. The `cwd` of the request becomes a remote worktree ID.
+  the same `CliConfig` shape, so the CLI code reads it without change. The file has mode 0600. The daemon writes it at
+  its start and each time an app connects, so the CLI uses the daemon of the newest app. At its stop, the daemon removes
+  the file only when the file still has its token (`HostCliConfig` in `src/main/host-runtime/cli-config.ts`).
+- The `shipwarden` command on the host is `swr cli`. The daemon writes the script `~/.shipwarden/host/bin/shipwarden`,
+  which runs `swr cli` with the full path. This folder has no other command. Each new session gets it at the start of
+  its `PATH` (`remoteSessionEnv`). A login profile that sets the `PATH` again can remove it. The full path then still
+  works. `shipwarden skill install` works on the host too: it writes the skill into `~/.claude/skills` of the host.
+- The runtime checks the token and sends the request without the token as `relay/cli` to the app. `CliHost.relay` in
+  the app runs it with the same handler and approvals as a local request. `SshWorkspaceHost` changes the `cwd` of the
+  request to the `sw-ssh://` path of the host (`relayedCliRequest`). A `cwd` that is not absolute becomes empty, so a
+  host never gives a path of the Mac. When the CLI goes away or the link drops, the command stops.
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 

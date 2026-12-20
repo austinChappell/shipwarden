@@ -1,3 +1,4 @@
+import type { CliResponse } from '@shared/cli';
 import type { HostConfig, HostConnectionState } from '@shared/hosts';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { TerminalEvents } from '../terminal/terminal-manager';
@@ -27,6 +28,8 @@ export interface SshHostsOptions {
     replay?(hostId: string, sessionId: string, replay: TerminalReplay): void;
     /** Handles one MCP message of an agent on the host with the ID (`SshWorkspaceHostOptions.mcp`). */
     mcp?(hostId: string, token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
+    /** Runs one request of the `shipwarden` command on a host (`SshWorkspaceHostOptions.cli`). */
+    cli?(request: unknown, signal: AbortSignal): Promise<CliResponse>;
     /** Only the tests change these. */
     transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;
@@ -182,7 +185,8 @@ export class SshHosts {
             onState: (state, error) => this.options.onState?.(config.id, state, error),
             onSessions: sessions => this.options.onSessions?.(config.id, sessions),
             replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay),
-            ...(mcp ? { mcp: (token, message, signal) => mcp(config.id, token, message, signal) } : {})
+            ...(mcp ? { mcp: (token, message, signal) => mcp(config.id, token, message, signal) } : {}),
+            ...(this.options.cli ? { cli: this.options.cli } : {})
         });
     }
 

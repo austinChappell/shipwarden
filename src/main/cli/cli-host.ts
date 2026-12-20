@@ -1,8 +1,8 @@
 import { randomBytes } from 'crypto';
 import { promises as fs, readFileSync, rmSync } from 'fs';
 import { dirname } from 'path';
-import { CLI_PROTOCOL, type CliConfig } from '@shared/cli';
-import { CliServer, type CliHandler } from './cli-server';
+import { CLI_PROTOCOL, type CliConfig, type CliResponse } from '@shared/cli';
+import { answerRequest, checkRelayedRequest, CliServer, type CliHandler } from './cli-server';
 
 export interface CliHostOptions {
     socketPath: string;
@@ -35,6 +35,15 @@ export class CliHost {
         // Write a new file, so an old file with other permissions does not keep them.
         await fs.rm(this.options.configPath, { force: true });
         await fs.writeFile(this.options.configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    }
+
+    /**
+     * Runs a request of the `shipwarden` command on an SSH host (`relay/cli`). The runtime of the host checked its own
+     * token. The request runs with the same handler and the same approvals as a local request. The caller changes `cwd`
+     * to the `sw-ssh://` path first.
+     */
+    relay(request: unknown, signal: AbortSignal): Promise<CliResponse> {
+        return answerRequest(checkRelayedRequest(request), this.options.handler, signal);
     }
 
     /**

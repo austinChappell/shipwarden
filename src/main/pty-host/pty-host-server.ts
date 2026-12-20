@@ -40,6 +40,11 @@ export interface PtyHostServerOptions {
     /** Returns more fields for the `hello` answer. */
     helloExtra?(): Record<string, unknown>;
     /**
+     * Called when an app can use the host: after its first correct `hello`, or at the connect when the host has no
+     * token. The runtime on an SSH host writes the config file of the `shipwarden` command again.
+     */
+    onAppReady?(): void;
+    /**
      * Returns the environment of a new session from the environment that the app sent. Without this option, the
      * session gets the environment of the app. The runtime on an SSH host adds its own environment: the app does not
      * know the shell, the PATH, and the home folder of the host.
@@ -209,6 +214,7 @@ export class PtyHostServer {
         const context: PtyHostRequestContext = {};
         if (authorized) {
             this.clients.add(connection);
+            this.options.onAppReady?.();
         } else {
             this.pending.add(connection);
             // An app that does not send a correct hello in this time loses the connection.
@@ -244,6 +250,7 @@ export class PtyHostServer {
                     clearTimeout(helloTimer);
                     this.pending.delete(connection);
                     this.clients.add(connection);
+                    this.options.onAppReady?.();
                 }
             }
             // A hello without a key (for example a ping) keeps the key of an earlier hello.

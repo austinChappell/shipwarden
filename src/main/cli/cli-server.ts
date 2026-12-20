@@ -31,15 +31,32 @@ export function sameToken(given: unknown, expected: string): boolean {
     return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function fail(code: CliErrorCode, message: string): CliResponse {
+    return { ok: false, error: { code, message } };
+}
+
 /** Checks a parsed request line. Returns the request, or the error answer. */
 export function checkRequest(value: unknown, token: string): CliRequest | CliResponse {
-    const fail = (code: CliErrorCode, message: string): CliResponse => ({ ok: false, error: { code, message } });
     if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('badRequest', 'The request is not a JSON object.');
     const request = value as Partial<CliRequest>;
     // The token check is first, so a caller without the token learns nothing about the server.
     if (!sameToken(request.token, token)) {
         return fail('unauthorized', request.token ? 'The token is not valid. Start ShipWarden again, then try again.' : 'The request has no token.');
     }
+    return checkFields(request, request.token as string);
+}
+
+/**
+ * Checks a request that the runtime of an SSH host relayed (`relay/cli`). The runtime checked the token of the host, so
+ * the request has no token. Returns the request with an empty token, or the error answer.
+ */
+export function checkRelayedRequest(value: unknown): CliRequest | CliResponse {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('badRequest', 'The request is not a JSON object.');
+    return checkFields(value as Partial<CliRequest>, '');
+}
+
+/** Checks the fields of a request after the token. */
+function checkFields(request: Partial<CliRequest>, token: string): CliRequest | CliResponse {
     if (request.protocol !== CLI_PROTOCOL) {
         return fail(
             'badRequest',
@@ -49,7 +66,18 @@ export function checkRequest(value: unknown, token: string): CliRequest | CliRes
     if (!isCliCommand(request.command)) return fail('badRequest', `The app does not know the command "${String(request.command)}".`);
     const args = request.args && typeof request.args === 'object' && !Array.isArray(request.args) ? request.args : {};
     const cwd = typeof request.cwd === 'string' ? request.cwd : '';
-    return { protocol: CLI_PROTOCOL, token: request.token as string, command: request.command, args, cwd };
+    return { protocol: CLI_PROTOCOL, token, command: request.command, args, cwd };
+}
+
+/** Runs a checked request, or gives the error answer back. An error of the handler becomes an error answer. */
+export async function answerRequest(checked: CliRequest | CliResponse, handler: CliHandler, signal: AbortSignal): Promise<CliResponse> {
+    if (isResponse(checked)) return checked;
+    try {
+        return { ok: true, result: await handler.handle(checked, signal) };
+    } catch (error) {
+        const code = error instanceof CliError ? error.code : 'failed';
+        return { ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } };
+    }
 }
 
 function isResponse(value: CliRequest | CliResponse): value is CliResponse {
@@ -153,14 +181,7 @@ export class CliServer {
         } catch {
             return { ok: false, error: { code: 'badRequest', message: 'The request is not valid JSON.' } };
         }
-        const checked = checkRequest(value, this.options.token);
-        if (isResponse(checked)) return checked;
-        try {
-            return { ok: true, result: await this.options.handler.handle(checked, signal) };
-        } catch (error) {
-            const code = error instanceof CliError ? error.code : 'failed';
-            return { ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } };
-        }
+        return answerRequest(checkRequest(value, this.options.token), this.options.handler, signal);
     }
 
     private reply(socket: Socket, response: CliResponse): void {

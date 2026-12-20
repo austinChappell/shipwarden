@@ -396,7 +396,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             remote.agentsChanged();
         },
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
-        mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal)
+        mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal),
+        // The `shipwarden` command on the hosts runs with the same handler and approvals as the local command.
+        cli: (request, signal) => cli.relay(request, signal)
     });
     hostSettings = new HostSettings({
         store: hostStore,

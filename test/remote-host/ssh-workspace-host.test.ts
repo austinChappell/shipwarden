@@ -13,13 +13,18 @@ import { SshWorkspaceHost } from '../../src/main/hosts/ssh-workspace-host';
 import type { WorkspaceHosts } from '../../src/main/hosts/workspace-host';
 import { cloneRepoOnHost } from '../../src/main/repo-clone';
 import { RELAY_NOT_CONNECTED } from '../../src/main/host-runtime/protocol';
+import { CliActions } from '../../src/main/cli/cli-actions';
+import { CliHost } from '../../src/main/cli/cli-host';
+import type { McpWorktree } from '../../src/main/mcp/tools';
+import { OP_HANDLERS } from '../../src/main/ops';
+import { OpsRunner, type OpsService } from '../../src/main/ops/ops-runner';
 import { dockerAvailable, startDockerHost, type DockerHost } from './docker-host';
 import { loadPackage } from './runtime-package';
 
 /**
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
- * reconnect, and check `replay`. It also runs git, checkpoints, a clone, and the relay on the host. It needs the runtime package (see
+ * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, and the shipwarden command on the host. It needs the runtime package (see
  * runtime-install.test.ts).
  */
 
@@ -55,6 +60,17 @@ describe('SshWorkspaceHost on the plain test host', () => {
     const exits: [string, number][] = [];
     const replays: [string, TerminalReplay][] = [];
     const hostStates: HostConnectionState[] = [];
+
+    // The CLI handler of the app, with one worktree: the home folder of the test user.
+    const home: McpWorktree = { path: 'sw-ssh://docker/home/tester', name: 'tester', repo: 'sw-ssh://docker/home/tester', isMain: true, agents: [] };
+    const opsService = { version: '9.9.9', pid: 42, worktrees: async () => [home], mcpServer: async () => null } as unknown as OpsService;
+    const cli = new CliHost({
+        socketPath: '/tmp/unused.sock',
+        configPath: '/tmp/unused.json',
+        version: '9.9.9',
+        pid: 42,
+        handler: new CliActions(new OpsRunner(opsService, OP_HANDLERS))
+    });
 
     beforeAll(async () => {
         docker = await startDockerHost('plain');
@@ -94,7 +110,8 @@ describe('SshWorkspaceHost on the plain test host', () => {
             // The first retry waits 5 seconds, so the hook surely arrives while the link is down.
             timing: { retryDelaysMs: [5000, 1000] },
             replay: (id, replay) => replays.push([id, replay]),
-            onState: state => hostStates.push(state)
+            onState: state => hostStates.push(state),
+            cli: (request, signal) => cli.relay(request, signal)
         });
     });
 
@@ -326,9 +343,10 @@ describe('SshWorkspaceHost on the plain test host', () => {
             id: 1,
             error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${docker.alias}".` }
         });
+        // The relay refuses a CLI request without the token of ~/.shipwarden/cli.json.
         expect(await send({ protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: '/home/tester' })).toMatchObject({
             ok: false,
-            error: { code: 'failed' }
+            error: { code: 'unauthorized' }
         });
 
         // Without an app, the daemon answers each line with the error of a missing app.
@@ -341,6 +359,49 @@ describe('SshWorkspaceHost on the plain test host', () => {
             await new Promise(resolve => setTimeout(resolve, 250));
         }
         expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        await host.start();
+    }, 180_000);
+
+    it('runs shipwarden status and shipwarden skill install on the host, also from the PATH of a session', async () => {
+        if (host.state !== 'connected') await host.start();
+        const shipwarden = '/home/tester/.shipwarden/host/bin/shipwarden';
+        const modes = await bulk.run(`stat -c %a ${shipwarden} /home/tester/.shipwarden/cli.json`);
+        expect(modes.stdout.trim().split('\n')).toEqual(['755', '600']);
+
+        // The cwd of the CLI becomes the sw-ssh:// path, so the command finds the worktree of the folder.
+        const status = await bulk.run(`mkdir -p /home/tester/src && cd /home/tester/src && ${shipwarden} status --json`);
+        expect(status.code).toBe(0);
+        expect(JSON.parse(status.stdout)).toMatchObject({ version: '9.9.9', pid: 42, worktree: 'sw-ssh://docker/home/tester' });
+        const text = await bulk.run(`cd /tmp && ${shipwarden} status`);
+        expect(text.stdout).toContain('The working folder is not in a worktree of ShipWarden.');
+
+        const skill = await bulk.run(`${shipwarden} skill install && head -c 3 /home/tester/.claude/skills/shipwarden/SKILL.md`);
+        expect(skill.code).toBe(0);
+        expect(skill.stdout).toContain('Installed the skill in /home/tester/.claude/skills/shipwarden/SKILL.md.');
+        expect(skill.stdout).toContain('---');
+
+        // A session of the app finds `shipwarden` on its PATH.
+        const uri = 'sw-ssh://docker/home/tester';
+        const session = await host.terminals.create(
+            { cwd: uri, worktreePath: uri, title: 'cli', cols: 120, rows: 24, command: 'shipwarden status; echo "cli-done=$?"' },
+            {}
+        );
+        await until(() => (data[session.id] ?? '').includes('cli-done='));
+        expect(data[session.id]).toContain('ShipWarden 9.9.9 is running (PID 42).');
+        expect(data[session.id]).toContain('Worktree: tester (sw-ssh://docker/home/tester)');
+        expect(data[session.id]).toContain('cli-done=0');
+        await host.terminals.kill(session.id);
+
+        // Without an app, the command fails with the error of a missing app.
+        host.stop();
+        await until(() => host.state === 'offline');
+        let missing = await bulk.run(`${shipwarden} status`);
+        for (let tries = 0; tries < 20 && missing.code === 0; tries++) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            missing = await bulk.run(`${shipwarden} status`);
+        }
+        expect(missing.code).toBe(4);
+        expect(missing.stderr).toContain(RELAY_NOT_CONNECTED);
         await host.start();
     }, 180_000);
 });
