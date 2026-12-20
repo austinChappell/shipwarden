@@ -84,6 +84,11 @@ export interface SshWorkspaceHostOptions {
     onSessions?(sessions: TerminalSession[]): void;
     /** Called when the state changes. `error` tells why the last try failed. */
     onState?(state: HostConnectionState, error: string | undefined): void;
+    /**
+     * The key of the SSH agent link of this host entry (`agentKeyOf`). Each new session gets it, and then the forwarded
+     * agent. Undefined when agent forwarding is off: the sessions then get no agent.
+     */
+    agentKey?: string;
     /** Records the host of each session. */
     router?: TerminalRouter;
     /** The state of the old host that this host replaces. */
@@ -219,8 +224,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const terminals: HostTerminals = {
             create: async (createOptions, env) => {
                 if (this.currentState !== 'connected') throw this.notConnected();
-                // The key gives the session the SSH agent link of this host entry, not of another entry with the same login.
-                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), { ...env, [AGENT_KEY_ENV]: this.id }));
+                // The key gives the session the SSH agent link of this host entry, not of another entry or another install with
+                // the same login. Without forwarding, the session gets no key and no agent.
+                const { agentKey } = this.options;
+                const sessionEnv = agentKey ? { ...env, [AGENT_KEY_ENV]: agentKey } : env;
+                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
                 this.sessions.set(session.id, session);
                 return session;
             },

@@ -66,6 +66,7 @@ import { HostRuntimeStore } from './hosts/runtime-store';
 import { installRuntime } from './hosts/runtime-install';
 import { runPreflight } from './hosts/preflight';
 import { HostSettings } from './hosts/host-settings';
+import { readInstallId } from './hosts/install-id';
 import { readSshConfigHosts } from './hosts/ssh-config';
 import { runSshControl } from './hosts/ssh-command';
 import type { HostArchitecture } from '@shared/hosts';
@@ -346,6 +347,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     let hostSettings: HostSettings | undefined;
     const sshHosts = new SshHosts({
         controlFolder,
+        installId: readInstallId(join(userData, 'install-id')),
         events: terminalEvents(),
         router: terminalRouter,
         install: async (target, host) => {

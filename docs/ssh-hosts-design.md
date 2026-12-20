@@ -488,17 +488,21 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
   (`PATH`, `HOME`, and `SHELL` of the host) and the shell integration of the host (`remoteSessionEnv` in
   `src/main/host-runtime/daemon.ts`).
 - The daemon can live longer than the SSH session that started it. So a session does not get the `SSH_AUTH_SOCK` of
-  the daemon. Each host entry of the app has its own agent link, `ssh-agent-<hash of the entry ID>.sock` in the folder
-  of the daemon socket (`agentSocketLink` in `src/main/host-runtime/protocol.ts`).
-  - The app runs `env SHIPWARDEN_AGENT_KEY=<entry ID> swr connect`. At each connect, the bridge points the link of the
-    entry to its own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Without agent
-    forwarding, it removes the link of the entry.
-  - `SshWorkspaceHost` sends the same key with each new session. The daemon gives the session the link of that entry
-    as `SSH_AUTH_SOCK`, and removes the key from the environment. A session without a key gets no `SSH_AUTH_SOCK`.
+  the daemon. Each host entry of each app install has its own agent link, `ssh-agent-<hash of the key>.sock` in the
+  folder of the daemon socket (`agentSocketLink` in `src/main/host-runtime/protocol.ts`). The key is
+  `<install ID>:<entry ID>` (`agentKeyOf` in `src/main/hosts/install-id.ts`). The install ID is random, and the app
+  keeps it in `<app data>/install-id`. The entry ID comes from the alias, so it alone is not unique.
+  - The app runs `env SHIPWARDEN_AGENT_KEY=<key> swr connect`. At each connect, the bridge points the link of the key
+    to its own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Without agent forwarding, it
+    removes the link of the key.
+  - Only when the entry forwards the agent, `SshWorkspaceHost` sends the key with each new session. The daemon gives
+    the session the link of the key as `SSH_AUTH_SOCK`, and removes the key from the environment. A session without a
+    key gets no `SSH_AUTH_SOCK`.
   - So `git fetch` and `git push` in a remote tab use the agent of the newest connection of its entry, also in a tab
     that is older than that connection. Two entries with the same login on the host (for example `devbox` and
-    `me@devbox:22`), or two Macs, have two links. An entry without forwarding never gets the agent of another entry,
-    and its connect does not remove the agent of the other entry.
+    `me@devbox:22`), two Macs, and two installs on one Mac (for example `npm run dev:fresh`) have different links. An
+    entry without forwarding never gets the agent of another entry, and its connect does not remove the agent of
+    another entry.
 - An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
   `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
 - The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the

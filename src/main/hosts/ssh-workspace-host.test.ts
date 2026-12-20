@@ -291,7 +291,7 @@ describe('SshWorkspaceHost', () => {
     });
 
     /** `reuse` keeps the home and the daemon of the last host, as an app restart does. */
-    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver) {
+    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver, agentKey?: string) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
         const host = new SshWorkspaceHost({
@@ -300,6 +300,7 @@ describe('SshWorkspaceHost', () => {
             transport: link.transport(),
             events,
             timing,
+            ...(agentKey ? { agentKey } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -312,6 +313,21 @@ describe('SshWorkspaceHost', () => {
         hosts.push(host);
         return { host, recorded };
     }
+
+    it('gives a session the SSH agent link only when its host entry forwards the agent', async () => {
+        const command = 'echo "agent=[$SSH_AUTH_SOCK]"';
+        const forwarding = makeHost(FAST, undefined, false, undefined, 'install-a:h1');
+        await forwarding.host.start();
+        const withAgent = await forwarding.host.terminals.create({ cwd: link.home, title: 'a', cols: 80, rows: 24, command }, SHELL_ENV);
+        await until(() => /agent=\[[^\]]*\]/.test(forwarding.recorded.data[withAgent.id] ?? ''));
+        expect(forwarding.recorded.data[withAgent.id]).toMatch(/agent=\[\/\S+\/ssh-agent-[0-9a-f]{12}\.sock\]/);
+        forwarding.host.dispose();
+
+        const plain = makeHost(FAST, undefined, true);
+        await plain.host.start();
+        const noAgent = await plain.host.terminals.create({ cwd: link.home, title: 'b', cols: 80, rows: 24, command }, SHELL_ENV);
+        await until(() => (plain.recorded.data[noAgent.id] ?? '').includes('agent=[]'));
+    });
 
     it('connects, runs a terminal, and runs the worktree methods on the host', async () => {
         const router = new TerminalRouter(fakeLocal());
@@ -650,6 +666,7 @@ describe('SshHosts', () => {
         const install = vi.fn(async () => '/none');
         const hosts = new SshHosts({
             controlFolder: '/tmp/none',
+            installId: 'install-a',
             events: recorder().events,
             router: new TerminalRouter(fakeLocal()),
             install,
