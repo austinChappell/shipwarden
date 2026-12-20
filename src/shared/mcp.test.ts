@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { geminiMcpSettings, isCliWriteAction, isWriteTool, mcpConfig, normalizeApprovals, opencodeMcpServers } from './mcp';
+import {
+    geminiMcpSettings,
+    geminiStdioMcpSettings,
+    isCliWriteAction,
+    isWriteTool,
+    mcpConfig,
+    mcpStdioConfig,
+    normalizeApprovals,
+    opencodeMcpServers,
+    opencodeStdioMcpServers
+} from './mcp';
 
 describe('normalizeApprovals', () => {
     it('keeps the known write tools of absolute worktree paths', () => {
@@ -68,6 +78,33 @@ describe('opencodeMcpServers', () => {
     it('gives a remote server that reads the token from the environment', () => {
         expect(opencodeMcpServers('http://x/mcp')).toEqual({
             shipwarden: { type: 'remote', url: 'http://x/mcp', enabled: true, headers: { Authorization: 'Bearer {env:SHIPWARDEN_MCP_TOKEN}' } }
+        });
+    });
+});
+
+describe('the stdio MCP server of an SSH host', () => {
+    const swr = '/home/me/.shipwarden/host/runtime/0123456789abcdef/bin/swr';
+
+    it('gives Claude Code and Gemini CLI the full path of swr and the token in the environment of the server', () => {
+        expect(mcpStdioConfig(swr, 'tok')).toEqual({
+            mcpServers: { shipwarden: { type: 'stdio', command: swr, args: ['mcp'], env: { SHIPWARDEN_MCP_TOKEN: 'tok' } } }
+        });
+        const own = { mcpServers: { mine: { command: 'x' } }, hooks: { a: 1 } };
+        expect(geminiStdioMcpSettings(own, swr, 'tok')).toEqual({
+            hooks: { a: 1 },
+            mcpServers: { mine: { command: 'x' }, shipwarden: { command: swr, args: ['mcp'], env: { SHIPWARDEN_MCP_TOKEN: 'tok' } } }
+        });
+    });
+
+    it('gives opencode the token from the environment of the session', () => {
+        expect(opencodeStdioMcpServers(swr)).toEqual({
+            shipwarden: { type: 'local', command: [swr, 'mcp'], enabled: true, environment: { SHIPWARDEN_MCP_TOKEN: '{env:SHIPWARDEN_MCP_TOKEN}' } }
+        });
+    });
+
+    it('keeps the approvals of a worktree on an SSH host', () => {
+        expect(normalizeApprovals({ 'sw-ssh://devbox/home/me/repo': ['set_task_status'], 'relative/path': ['set_task_status'] })).toEqual({
+            'sw-ssh://devbox/home/me/repo': ['set_task_status']
         });
     });
 });

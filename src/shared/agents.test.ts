@@ -10,6 +10,7 @@ import {
     codexHookOverrides,
     codexHookScript,
     codexMcpArgs,
+    codexStdioMcpArgs,
     GEMINI_HOOK_EVENTS,
     GEMINI_HOOK_NAME,
     geminiHookSettings,
@@ -301,6 +302,27 @@ describe('withAgentHooks', () => {
             mcp: { shipwarden: { type: 'remote', url, enabled: true, headers: { Authorization: 'Bearer {env:SHIPWARDEN_MCP_TOKEN}' } } }
         });
         expect(withAgentHooks('opencode', paths, { url })).toBe(`OPENCODE_CONFIG_CONTENT=${shellQuote(opencodeHookConfig(paths.opencode, url))} opencode`);
+    });
+
+    it('gives an agent on an SSH host the stdio MCP server swr mcp, and keeps the token out of the command line', () => {
+        const command = '/home/me/.shipwarden/host/runtime/0123456789abcdef/bin/swr';
+        const claude = withAgentHooks('claude', paths, { command, configFile: '/home/me/.shipwarden/host/mcp/a.json' });
+        expect(claude).toBe(`claude --settings '${paths.claude}' --mcp-config '/home/me/.shipwarden/host/mcp/a.json'`);
+        // Codex gives the server only the variables of env_vars.
+        expect(codexStdioMcpArgs(command)).toBe(
+            `-c 'mcp_servers.shipwarden.command="${command}"' -c 'mcp_servers.shipwarden.args=["mcp"]' -c 'mcp_servers.shipwarden.env_vars=["SHIPWARDEN_MCP_TOKEN"]'`
+        );
+        expect(withAgentHooks('codex', paths, { command })).toBe(`codex ${codexHookArgs(paths.codex)} ${codexStdioMcpArgs(command)}`);
+        expect(withAgentHooks('gemini', paths, { command, configFile: '/h/mcp/a.json' })).toBe(`GEMINI_CLI_SYSTEM_DEFAULTS_PATH='/h/mcp/a.json' gemini`);
+        expect(JSON.parse(opencodeHookConfig(paths.opencode, { command }))).toEqual({
+            plugin: [`file://${encodeURI(paths.opencode)}`],
+            mcp: {
+                shipwarden: { type: 'local', command: [command, 'mcp'], enabled: true, environment: { SHIPWARDEN_MCP_TOKEN: '{env:SHIPWARDEN_MCP_TOKEN}' } }
+            }
+        });
+        for (const agent of ['claude', 'codex', 'gemini', 'opencode']) {
+            expect(withAgentHooks(agent, paths, { command, configFile: '/h/mcp/a.json' })).not.toContain('Bearer');
+        }
     });
 
     it('gives opencode --standalone when it needs it, and keeps a --standalone or --server of the user', () => {

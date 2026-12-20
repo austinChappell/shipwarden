@@ -393,7 +393,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         replay: (_hostId, sessionId, replay) => {
             window.send(IpcChannels.terminalsReplayed, sessionId, replay);
             remote.agentsChanged();
-        }
+        },
+        // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
+        mcp: (token, message, signal) => mcp.relay(token, message, signal)
     });
     hostSettings = new HostSettings({
         store: hostStore,
@@ -876,6 +878,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         onApprovalsChanged: approvals => window.send(IpcChannels.mcpApprovalsChanged, approvals),
         onWatchesChanged: watches => window.send(IpcChannels.mcpWatchesChanged, watches),
+        removeHostConfig: async (hostId, file) => {
+            await sshHosts.get(hostId)?.removeMcpConfig(file);
+        },
         service: {
             worktrees: async (caller, all) => worktreesFromSnapshot(await remoteSnapshot.build(), caller, all),
             overlap: async caller => {

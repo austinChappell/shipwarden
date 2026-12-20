@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { posix } from 'path';
 import type { HostChanges, HostCheckpoints, HostWorktrees } from '../hosts/workspace-host';
+import type { HookAgent } from '@shared/agents';
 import type { ShellIntegration } from '../agents/shell-integration';
 import type { PtyHostHello } from '../pty-host/protocol';
 
@@ -184,6 +185,8 @@ export interface RuntimePaths {
     trash: string;
     /** The file with the token that each app sends in `hello`. Mode 0600. */
     token: string;
+    /** The MCP config files of the agent sessions. They contain the MCP tokens. Mode 0700, and each file has mode 0600. */
+    mcp: string;
 }
 
 /** Returns the folders and files of the runtime for a home folder. */
@@ -196,7 +199,8 @@ export function runtimePaths(home: string): RuntimePaths {
         logs: posix.join(root, 'logs'),
         bulk: posix.join(root, 'bulk'),
         trash: posix.join(root, 'trash'),
-        token: posix.join(root, 'token')
+        token: posix.join(root, 'token'),
+        mcp: posix.join(root, 'mcp')
     };
 }
 
@@ -312,3 +316,34 @@ export type RelayMcpAnswer = { ok: true; result: unknown } | { ok: false; error:
 export function relaySocketPath(daemonSocketPath: string, buildId: string): string {
     return posix.join(posix.dirname(daemonSocketPath), `relay-${buildId}.sock`);
 }
+
+/**
+ * The methods of the MCP config files of the agent sessions on the host (`docs/ssh-hosts-design.md`, section 7). The
+ * app calls `mcp/writeConfig` before it starts an agent, and `mcp/removeConfig` when the agent exits. The methods are new
+ * in protocol 2 and change no other method, so the protocol number stays the same.
+ */
+export const McpConfigMethods = {
+    /** The params are `RuntimeMcpConfigParams`. The result is a `RuntimeMcpConfig`. */
+    write: 'mcp/writeConfig',
+    /** The param is the `configFile` of a `RuntimeMcpConfig`. */
+    remove: 'mcp/removeConfig'
+} as const;
+
+/** The params of `mcp/writeConfig`. */
+export interface RuntimeMcpConfigParams {
+    /** The agent of the session. Claude Code and Gemini CLI get a config file. Codex and opencode get no file. */
+    agent: HookAgent;
+    /** The MCP token of the session. */
+    token: string;
+}
+
+/** The result of `mcp/writeConfig`. */
+export interface RuntimeMcpConfig {
+    /** The full path of `swr` on the host. The agent starts `swr mcp`. */
+    command: string;
+    /** The config file of the session on the host, with mode 0600. Undefined when the agent gets no file. */
+    configFile?: string;
+}
+
+/** The pattern of the name of an MCP config file on the host: 32 hex characters and `.json`. */
+export const MCP_CONFIG_FILE_PATTERN = /^[0-9a-f]{32}\.json$/;

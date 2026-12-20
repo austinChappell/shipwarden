@@ -80,4 +80,32 @@ describe('McpTokens', () => {
         expect(await next.worktreeOf(issued.token)).toBe('/w/a');
         expect(await next.savedPort()).toBe(52_000);
     });
+
+    it('issues a stdio token for a worktree on an SSH host, and removes its config file on the host at the end', async () => {
+        const folder = mkdtempSync(join(tmpdir(), 'mcp-tokens-'));
+        folders.push(folder);
+        const removed: [string, string][] = [];
+        const tokens = new McpTokens(join(folder, 'tokens.json'), join(folder, 'configs'), Date.now, async (host, file) => {
+            removed.push([host, file]);
+        });
+        const written: string[] = [];
+        const issued = await tokens.issueStdio('sw-ssh://devbox/home/me/repo', {
+            host: 'devbox',
+            write: async token => {
+                written.push(token);
+                return '/home/me/.shipwarden/host/mcp/a.json';
+            }
+        });
+        expect(written).toEqual([issued.token]);
+        expect(issued.configFile).toBe('/home/me/.shipwarden/host/mcp/a.json');
+        // The worktree key is the sw-ssh:// path. The Mac gets no config file, and the token file keeps only the hash.
+        expect(await tokens.worktreeOf(issued.token)).toBe('sw-ssh://devbox/home/me/repo');
+        expect(existsSync(join(folder, 'configs'))).toBe(false);
+        expect(readFileSync(join(folder, 'tokens.json'), 'utf8')).not.toContain(issued.token);
+
+        await tokens.bindSession(issued.id, 's1');
+        await tokens.revokeSession('s1');
+        expect(await tokens.worktreeOf(issued.token)).toBeUndefined();
+        expect(removed).toEqual([['devbox', '/home/me/.shipwarden/host/mcp/a.json']]);
+    });
 });

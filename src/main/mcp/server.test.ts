@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ToolHost } from './protocol';
-import { bearerToken, blockedOrigin, McpHttpServer } from './server';
+import { bearerToken, blockedOrigin, INVALID_TOKEN, INVALID_TOKEN_CODE, McpHttpServer } from './server';
 
 const TOKEN = 'good-token';
 let server: McpHttpServer | undefined;
@@ -172,5 +172,32 @@ describe('blockedOrigin', () => {
         expect(blockedOrigin('http://localhost:5173')).toBe(false);
         expect(blockedOrigin('https://evil.example')).toBe(true);
         expect(blockedOrigin('null')).toBe(true);
+    });
+});
+
+describe('McpHttpServer.handleRelayed', () => {
+    it('handles a message of swr mcp with the token, as an HTTP request', async () => {
+        await start();
+        const relayed = server as McpHttpServer;
+        const call = { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'where', arguments: {} } };
+        expect(await relayed.handleRelayed(TOKEN, call)).toEqual({ jsonrpc: '2.0', id: 4, result: { content: [{ type: 'text', text: '/w/a' }] } });
+        expect(await relayed.handleRelayed(TOKEN, { jsonrpc: '2.0', method: 'notifications/initialized' })).toBeUndefined();
+        expect(await relayed.handleRelayed('bad', call)).toEqual({ jsonrpc: '2.0', id: 4, error: { code: INVALID_TOKEN_CODE, message: INVALID_TOKEN } });
+        expect(await relayed.handleRelayed('bad', { jsonrpc: '2.0', method: 'notifications/initialized' })).toBeUndefined();
+    });
+
+    it('stops a tool when the signal aborts, and when the agent sends notifications/cancelled', async () => {
+        await start();
+        const relayed = server as McpHttpServer;
+        const controller = new AbortController();
+        const first = relayed.handleRelayed(TOKEN, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'wait' } }, controller.signal);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        controller.abort();
+        expect(await first).toMatchObject({ id: 5, result: { isError: true } });
+
+        const second = relayed.handleRelayed(TOKEN, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'wait' } });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await relayed.handleRelayed(TOKEN, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 6 } });
+        expect(await second).toMatchObject({ id: 6, result: { isError: true } });
     });
 });

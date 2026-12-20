@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { connect } from 'net';
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from '@shared/hosts';
 import type { AgentUpdate } from '@shared/agents';
 import type { TerminalReplay } from '@shared/terminal';
+import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
+import { runMcpShim } from '../host-runtime/mcp-shim';
+import { McpHttpServer } from '../mcp/server';
+import { McpTools, type McpToolService } from '../mcp/tools';
 import { startRuntimeDaemon } from '../host-runtime/daemon';
 import {
     CHANGES_METHODS,
@@ -39,7 +43,8 @@ import {
     worktreeProxy,
     type HostCarryOver,
     type HostPaths,
-    type HostTiming
+    type HostTiming,
+    type SshWorkspaceHostOptions
 } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
 import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees } from './workspace-host';
@@ -493,7 +498,14 @@ describe('SshWorkspaceHost', () => {
     });
 
     /** `reuse` keeps the home and the daemon of the last host, as an app restart does. */
-    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver, agentKey?: string) {
+    function makeHost(
+        timing: Partial<HostTiming> = FAST,
+        router?: TerminalRouter,
+        reuse = false,
+        carryOver?: HostCarryOver,
+        agentKey?: string,
+        mcp?: SshWorkspaceHostOptions['mcp']
+    ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
         const host = new SshWorkspaceHost({
@@ -503,6 +515,7 @@ describe('SshWorkspaceHost', () => {
             events,
             timing,
             ...(agentKey ? { agentKey } : {}),
+            ...(mcp ? { mcp } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -567,14 +580,14 @@ describe('SshWorkspaceHost', () => {
         expect(link.runs.filter(run => run.command.includes('/bulk/'))).toEqual([]);
     });
 
-    it('answers the relay requests of the agents on the host with the fixed test results while it is connected', async () => {
+    it('answers the relay requests of the agents on the host while it is connected', async () => {
         const { host } = makeHost();
         await host.start();
         const relayPath = relaySocketPath(link.socketPath, BUILD);
         const call = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'report_result' } };
         expect(await relay(relayPath, { relay: 'mcp', token: 't', message: call })).toEqual({
             ok: true,
-            result: { jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'The ShipWarden MCP tools are not available on the host "devbox" yet.' } }
+            result: { jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'The ShipWarden MCP tools are not available on the host "devbox".' } }
         });
         // A notification gets no JSON-RPC answer.
         expect(await relay(relayPath, { relay: 'mcp', token: 't', message: { jsonrpc: '2.0', method: 'notifications/initialized' } })).toEqual({
@@ -596,6 +609,88 @@ describe('SshWorkspaceHost', () => {
             await new Promise(resolve => setTimeout(resolve, 20));
         }
         expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+    });
+
+    it('calls get_task through swr mcp, and fails a call that waits for an approval when the link drops', async () => {
+        const worktree = 'sw-ssh://h1/home/dev/repo';
+        const mcpToken = 'm'.repeat(43);
+        let approval: AbortSignal | undefined;
+        const service = {
+            linkedTask: async (path: string) =>
+                path === worktree
+                    ? {
+                          connectionId: 'clickup',
+                          link: { connectionId: 'clickup', pluginId: 'clickup', taskId: 't1', key: 'ENG-1', title: 'Fix the login' },
+                          capabilities: { update: true, statuses: true, comments: false }
+                      }
+                    : undefined,
+            taskRequest: async (_connection: string, method: string) => {
+                if (method === 'tasks/get') return { id: 't1', key: 'ENG-1', title: 'Fix the login', status: { id: 's1', name: 'To do', category: 'todo' } };
+                if (method === 'tasks/statuses') return [{ id: 's2', name: 'Done', category: 'done' }];
+                throw new Error(`Unexpected ${method}`);
+            },
+            taskChanged: vi.fn(),
+            // The approval waits on the Mac until the signal aborts.
+            approve: (_worktree: string, _tool: string, _summary: string, signal: AbortSignal) =>
+                new Promise<void>((_resolve, reject) => {
+                    approval = signal;
+                    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+                })
+        } as unknown as McpToolService;
+        const server = new McpHttpServer({
+            identify: async token => (token === mcpToken ? { worktree } : undefined),
+            tools: new McpTools(service),
+            info: { name: 'shipwarden', title: 'ShipWarden', version: '1.0.0' }
+        });
+        const { host } = makeHost(FAST, undefined, false, undefined, undefined, (token, message, signal) => server.handleRelayed(token, message, signal));
+        await host.start();
+
+        // The runtime writes the config file of the session with mode 0600 and the full path of swr.
+        const written = await host.writeMcpConfig('claude', mcpToken);
+        expect(written.command).toMatch(/\/bin\/swr$/);
+        expect(written.configFile).toBeDefined();
+        const configFile = written.configFile as string;
+        expect(posix.dirname(configFile)).toBe(runtimePaths(link.home).mcp);
+        expect(statSync(configFile).mode & 0o777).toBe(0o600);
+        expect(JSON.parse(readFileSync(configFile, 'utf8'))).toEqual(mcpStdioConfig(written.command, mcpToken));
+        expect(await host.writeMcpConfig('codex', mcpToken)).toEqual({ command: written.command });
+
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const answers: { id: unknown; result?: { structuredContent?: unknown; content?: { text: string }[] }; error?: { message: string } }[] = [];
+        let rest = '';
+        output.setEncoding('utf8');
+        output.on('data', (chunk: string) => {
+            rest += chunk;
+            const lines = rest.split('\n');
+            rest = lines.pop() ?? '';
+            lines.forEach(line => answers.push(JSON.parse(line)));
+        });
+        const shim = runMcpShim({ input, output, socketPath: relaySocketPath(link.socketPath, BUILD), token: mcpToken });
+        const send = (message: unknown) => input.write(`${JSON.stringify(message)}\n`);
+        send({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } }
+        });
+        send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_task', arguments: {} } });
+        await until(() => answers.length >= 2);
+        expect(answers.find(answer => answer.id === 1)?.result).toMatchObject({ serverInfo: { name: 'shipwarden' } });
+        const task = answers.find(answer => answer.id === 2);
+        expect(task?.result?.content?.[0].text).toContain('Fix the login');
+
+        // A write tool waits for the approval on the Mac. The link drops, so the call fails and the approval stops.
+        send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'set_task_status', arguments: { status: 'Done' } } });
+        await until(() => approval !== undefined);
+        host.stop();
+        await until(() => answers.some(answer => answer.id === 3));
+        expect(answers.find(answer => answer.id === 3)?.error?.message).toBe(RELAY_NOT_CONNECTED);
+        await until(() => approval?.aborted === true);
+        expect(service.taskChanged).not.toHaveBeenCalled();
+        input.end();
+        await shim;
     });
 
     it('reads a large result on a second ssh command, and removes its bulk file', async () => {

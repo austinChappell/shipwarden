@@ -11,6 +11,7 @@ import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService, gitAgentSocket } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
+import { McpConfigFiles } from './mcp-config';
 import { RelayServer } from './relay';
 import {
     AGENT_KEY_ENV,
@@ -21,6 +22,7 @@ import {
     CHECKPOINT_METHODS,
     checkpointMethod,
     MAX_INLINE_RESULT_BYTES,
+    McpConfigMethods,
     MAX_RESULT_BYTES,
     relaySocketPath,
     runtimePaths,
@@ -49,7 +51,15 @@ export interface RuntimeDaemonOptions {
     worktrees?: GitWorktreeService;
     /** The git changes service. Tests can give another one. */
     changes?: GitChangesService;
+    /**
+     * The full path of `swr` on the host. The MCP config of each agent session starts `swr mcp`. The default is
+     * `bin/swr` next to the script of the process.
+     */
+    swrPath?: string;
 }
+
+/** The daemon removes the old MCP config files at this interval. */
+const MCP_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 /** JSON has no `undefined`. The handlers change each `null` argument to `undefined`, so the default values apply. */
 function fromWire(params: unknown[]): unknown[] {
@@ -228,7 +238,7 @@ export function remoteSessionEnv(
 
 /**
  * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
- * the checkpoint methods, and the relay socket (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the
+ * the checkpoint methods, the MCP config files, and the relay socket (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the
  * token of the token file in `hello`. The relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
  * file is missing or not safe.
@@ -250,6 +260,13 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     const hookPaths = hookSettingsPaths(paths.agents);
     const shellIntegration: ShellIntegration = { hookSettingsPath: hookPaths.claude, geminiHookSettingsPath: hookPaths.gemini };
     writeAgentHookFiles(hookPaths, shellIntegration, paths.agents);
+    const mcpFiles = new McpConfigFiles({
+        folder: paths.mcp,
+        swrPath: options.swrPath ?? join(dirname(process.argv[1] ?? ''), 'bin', 'swr'),
+        geminiHookSettingsPath: hookPaths.gemini,
+        uid
+    });
+    void mcpFiles.prune();
 
     const server = new PtyHostServer({
         socketPath: options.socketPath,
@@ -271,7 +288,9 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         methods: {
             ...worktreeHandlers(options.worktrees ?? new GitWorktreeService()),
             ...resultHandlers(CHANGES_METHODS, changesMethod, options.changes ?? new GitChangesService(hostTrash(paths.trash)), bulk),
-            ...resultHandlers(CHECKPOINT_METHODS, checkpointMethod, checkpointApi, bulk)
+            ...resultHandlers(CHECKPOINT_METHODS, checkpointMethod, checkpointApi, bulk),
+            [McpConfigMethods.write]: params => mcpFiles.write(params as Parameters<McpConfigFiles['write']>[0]),
+            [McpConfigMethods.remove]: configFile => mcpFiles.remove(configFile)
         }
     });
     await server.start();
@@ -284,9 +303,12 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         throw error;
     }
     const stopCleanup = startCleanupTimer(bulk, paths.trash);
+    const pruneTimer = setInterval(() => void mcpFiles.prune().catch(() => undefined), MCP_PRUNE_INTERVAL_MS);
+    pruneTimer.unref();
     const stopServer = server.stop.bind(server);
     server.stop = () => {
         stopCleanup();
+        clearInterval(pruneTimer);
         relay.stop();
         stopServer();
     };

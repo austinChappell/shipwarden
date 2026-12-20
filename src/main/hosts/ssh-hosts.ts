@@ -25,6 +25,8 @@ export interface SshHostsOptions {
     /** Called after each connect of a host, also the first, with all sessions of the host. */
     onSessions?(hostId: string, sessions: TerminalSession[]): void;
     replay?(hostId: string, sessionId: string, replay: TerminalReplay): void;
+    /** Handles one MCP message of an agent on a host (`SshWorkspaceHostOptions.mcp`). */
+    mcp?(token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
     /** Only the tests change these. */
     transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;
@@ -175,7 +177,8 @@ export class SshHosts {
             ...(this.options.timing ? { timing: this.options.timing } : {}),
             onState: (state, error) => this.options.onState?.(config.id, state, error),
             onSessions: sessions => this.options.onSessions?.(config.id, sessions),
-            replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay)
+            replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay),
+            ...(this.options.mcp ? { mcp: this.options.mcp } : {})
         });
     }
 

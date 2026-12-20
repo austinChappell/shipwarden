@@ -313,7 +313,15 @@ describe('SshWorkspaceHost on the plain test host', () => {
         const call = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
         expect(await send({ relay: 'mcp', token: 't', message: call })).toEqual({
             ok: true,
-            result: { jsonrpc: '2.0', id: 1, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${docker.alias}" yet.` } }
+            result: { jsonrpc: '2.0', id: 1, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${docker.alias}".` } }
+        });
+        // `swr mcp` reads the JSON-RPC lines of an agent on stdin and writes the answers of the app on stdout.
+        const shim = await bulk.run(`printf '%s\\n' ${shellQuote(JSON.stringify(call))} | env SHIPWARDEN_MCP_TOKEN=t ${runtime}/bin/swr mcp`);
+        expect(shim.code).toBe(0);
+        expect(JSON.parse(shim.stdout)).toEqual({
+            jsonrpc: '2.0',
+            id: 1,
+            error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${docker.alias}".` }
         });
         expect(await send({ protocol: 1, token: 't', command: 'agent.list', args: {}, cwd: '/home/tester' })).toMatchObject({
             ok: false,

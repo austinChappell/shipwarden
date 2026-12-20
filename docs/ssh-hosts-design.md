@@ -515,7 +515,7 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
     entry without forwarding never gets the agent of another entry, and its connect does not remove the agent of
     another entry.
 - An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
-  `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
+  `src/main/hosts/remote-sessions.ts`). It also gets the stdio MCP server (see "MCP" below).
 - The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the
   agents that the check does not know. Without a check result, it shows all agents. The app refuses to start an agent
   that the check did not find, and the error gives the agents on the host.
@@ -544,13 +544,27 @@ So the agent gets a **stdio MCP server** in place of the HTTP URL:
 2. The runtime sends a `relay/mcp` request to the connected app.
 3. The app gives the message to `McpHttpServer` with the token, as for an HTTP request, and sends the answer back.
 
-Claude Code, Codex, Gemini CLI, and opencode all support stdio MCP servers. `McpTokens.issue` gets a `content`
-function for the stdio form, and the runtime writes the session config file on the host (mode 0600). The token file on
-the Mac keeps only the hash, as today. The worktree key of a token is the remote worktree ID (section 8).
+Claude Code, Codex, Gemini CLI, and opencode all support stdio MCP servers. `McpTokens.issueStdio` is the stdio form
+of `issue`. The token file on the Mac keeps only the hash, as today. The worktree key of a token is the `sw-ssh://`
+worktree path (section 8).
+
+Before an agent starts in a remote worktree, the app calls `mcp/writeConfig` of the runtime with the agent and the
+token (`McpConfigFiles` in `src/main/host-runtime/mcp-config.ts`):
+
+- Claude Code gets a config file for `--mcp-config`. Gemini CLI gets a copy of the hook settings file of the host with
+  the server. Each file is in `~/.shipwarden/host/mcp/` (mode 0700), with mode 0600 and the full path of `swr`.
+- Codex and opencode get no file. They give `SHIPWARDEN_MCP_TOKEN` from the environment of the session to `swr mcp`
+  (`env_vars` of Codex, `{env:...}` of opencode). So the token is not in the command line.
+- The app calls `mcp/removeConfig` when the agent exits. The runtime removes the files that are older than the maximum
+  age of a token (30 days), for example when the host was not connected at the exit.
+
+The app gives each relayed message to `McpHttpServer.handleRelayed` with the token. The tools then act on the
+`sw-ssh://` worktree of the token. When the agent goes away, the runtime cancels the request, and the tool stops.
 
 When no app is connected, `swr mcp` answers each tool call with the error "ShipWarden is not connected to this host.
 Try again later." A write tool that waits for an approval waits on the Mac, so the link must stay up during the wait.
-If the link drops, the call fails with the same error.
+If the link drops, the call fails with the same error. The app then stops the tool call, so the change does not occur
+after the agent got the error, also when the user approves later.
 
 ### The `shipwarden` CLI
 
