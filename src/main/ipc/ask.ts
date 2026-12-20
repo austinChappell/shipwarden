@@ -19,6 +19,7 @@ import type { PullRequestTask } from '@shared/pr-template';
 import type { TaskLink } from '@shared/tasks';
 import { reviewAgent } from '@shared/review-agent';
 import { agentForRepo, type AgentDefinition } from '@shared/settings';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { HostChanges } from '../hosts/workspace-host';
 import type { Services } from '../services';
 import { repoRefOf } from './args';
@@ -94,7 +95,7 @@ async function draft(deps: AskIpcDependencies, request: DraftRequest): Promise<D
             ? pullRequestDraftPrompt({ ...(await host.changes.pullRequestDraftInput(path)), ...(await linkedTask(deps, cwd)), settings: draftSettings })
             : commitDraftPrompt({ ...(await host.changes.commitDraftInput(path, request?.amend === true)), settings: draftSettings });
     const agent = agentForRepo(settings, repoPath);
-    const answer = await runPrint(deps, String(request?.id ?? ''), agent, printCommand(agent.command), prompt, cwd);
+    const answer = await runPrint(deps, String(request?.id ?? ''), agent, printCommand(agent.command), prompt, localFolder(cwd));
     const text = cleanDraft(answer);
     if (!text) throw new Error(`${agent.name} gave an empty draft.`);
     return { agent: agent.name, text };
@@ -122,10 +123,18 @@ async function summary(deps: AskIpcDependencies, request: DraftRequest, cwd: str
         if (!title) throw error;
     }
     const prompt = pullRequestSummaryPrompt({ title, body, git });
-    const answer = await runPrint(deps, String(request.id ?? ''), agent, printCommand(agent.command), prompt, cwd);
+    const answer = await runPrint(deps, String(request.id ?? ''), agent, printCommand(agent.command), prompt, localFolder(cwd));
     const text = cleanSummary(answer);
     if (!text) throw new Error(`${agent.name} gave an empty summary.`);
     return { agent: agent.name, text };
+}
+
+/**
+ * The folder on this Mac for a draft agent. A remote worktree gives no folder, so the agent runs in the temporary
+ * folder. The prompt of a draft has the diff, so the agent does not need the worktree.
+ */
+export function localFolder(cwd: string): string | undefined {
+    return isRemoteWorkspacePath(cwd) ? undefined : cwd;
 }
 
 /** Runs an agent in print mode with the prompt on stdin, and returns its output. Without a folder, the agent runs in an empty temporary folder. */
