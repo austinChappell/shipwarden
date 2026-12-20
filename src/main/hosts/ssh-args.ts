@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { lstat, mkdir, chmod } from 'fs/promises';
 import { join } from 'path';
+import { isSshAlias } from '@shared/hosts';
 
 /** The `ssh` of macOS. The app does not use another `ssh` from the PATH. */
 export const SSH_BINARY = '/usr/bin/ssh';
@@ -40,11 +41,16 @@ export function sshControlFolder(appDataFolder: string, uid: number = process.ge
 }
 
 /**
- * Returns the ControlPath of a host: a short hash of the alias and the config file in the control folder.
- * `ssh` expands the `%` tokens in the path, so a `%` of the folder becomes `%%`.
+ * Returns the ControlPath of a host: a short hash of the alias, the config file, and the agent forwarding in the control
+ * folder. `ssh` expands the `%` tokens in the path, so a `%` of the folder becomes `%%`.
+ *
+ * A master keeps the agent forwarding of its first connection, and sshd gives its agent socket to each later session.
+ * So a host with agent forwarding gets a different master. A host without agent forwarding keeps the path of earlier
+ * versions.
  */
-export function sshControlPath(controlFolder: string, alias: string, configFile = ''): string {
-    const name = createHash('sha256').update(`${alias.trim()}\0${configFile}`).digest('hex').slice(0, CONTROL_NAME_BYTES);
+export function sshControlPath(controlFolder: string, alias: string, configFile = '', agentForwarding = false): string {
+    const key = `${alias.trim()}\0${configFile}${agentForwarding ? '\0agent' : ''}`;
+    const name = createHash('sha256').update(key).digest('hex').slice(0, CONTROL_NAME_BYTES);
     return join(controlFolder, name).replaceAll('%', '%%');
 }
 
@@ -80,7 +86,6 @@ export interface SshTarget {
     connectTimeout?: number;
 }
 
-const SAFE_ALIAS = /^[A-Za-z0-9._@:%[\]-]+$/;
 const HOST_AND_PORT = /^((?:[^@\s:]+@)?)([^@\s:[\]]+):(\d{1,5})$/;
 
 /**
@@ -90,7 +95,7 @@ const HOST_AND_PORT = /^((?:[^@\s:]+@)?)([^@\s:[\]]+):(\d{1,5})$/;
  */
 export function sshDestination(alias: string): string {
     const value = alias.trim();
-    if (!value || value.startsWith('-') || !SAFE_ALIAS.test(value)) {
+    if (!isSshAlias(value)) {
         throw new Error(`The SSH host "${alias}" is not valid. Use an alias of ~/.ssh/config, user@host, or user@host:port.`);
     }
     const match = HOST_AND_PORT.exec(value);
@@ -108,7 +113,7 @@ export function sshDestination(alias: string): string {
 export function sshOptions(target: SshTarget): string[] {
     const options = [
         'ControlMaster=auto',
-        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile)}`,
+        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile, target.agentForwarding)}`,
         `ControlPersist=${CONTROL_PERSIST}`,
         `ServerAliveInterval=${SERVER_ALIVE_INTERVAL}`,
         `ServerAliveCountMax=${SERVER_ALIVE_COUNT_MAX}`,
@@ -137,12 +142,27 @@ export function sshMasterArgs(target: SshTarget): string[] {
         ...(target.configFile ? ['-F', target.configFile] : []),
         ...[
             'ControlMaster=yes',
-            `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile)}`,
+            `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile, target.agentForwarding)}`,
             `ControlPersist=${CONTROL_PERSIST}`
         ].flatMap(option => ['-o', option]),
         '-o',
         `ForwardAgent=${target.agentForwarding ? 'yes' : 'no'}`,
         '-N',
+        sshDestination(target.alias)
+    ];
+}
+
+/**
+ * Returns the arguments of `ssh -O <operation>` for the master of a host. "check" exits with 0 when the master runs.
+ * "exit" stops the master. Neither opens a new connection.
+ */
+export function sshControlArgs(target: SshTarget, operation: 'check' | 'exit'): string[] {
+    return [
+        ...(target.configFile ? ['-F', target.configFile] : []),
+        '-o',
+        `ControlPath=${sshControlPath(target.controlFolder, target.alias, target.configFile, target.agentForwarding)}`,
+        '-O',
+        operation,
         sshDestination(target.alias)
     ];
 }

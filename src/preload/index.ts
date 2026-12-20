@@ -5,6 +5,7 @@ import type { FilesChangedEvent } from '@shared/files';
 import type { LspInstallState, LspServerMessage } from '@shared/lsp';
 import type { AgentUpdate } from '@shared/agents';
 import type { SlackStatus } from '@shared/slack';
+import type { HostStatus } from '@shared/hosts';
 import type { AgentProgram } from '@shared/agent-programs';
 import type { UpdateState } from '@shared/updates';
 import type { ProviderUsage } from '@shared/usage';
@@ -355,6 +356,16 @@ const api: ShipWardenApi = {
         status: () => ipcRenderer.invoke(IpcChannels.networkStatus),
         test: () => ipcRenderer.invoke(IpcChannels.networkTest),
         chooseCaFile: () => ipcRenderer.invoke(IpcChannels.networkChooseCaFile)
+    },
+    hosts: {
+        list: () => ipcRenderer.invoke(IpcChannels.hostsList),
+        suggestions: () => ipcRenderer.invoke(IpcChannels.hostsSuggestions),
+        add: input => ipcRenderer.invoke(IpcChannels.hostsAdd, input),
+        check: id => ipcRenderer.invoke(IpcChannels.hostsCheck, id),
+        setAgentForwarding: (id, on) => ipcRenderer.invoke(IpcChannels.hostsSetAgentForwarding, id, on),
+        remove: id => ipcRenderer.invoke(IpcChannels.hostsRemove, id),
+        connectInTerminal: id => ipcRenderer.invoke(IpcChannels.hostsConnectInTerminal, id),
+        onChanged: listener => subscribe<[HostStatus[]]>(IpcChannels.hostsChanged, listener)
     },
     remote: {
         status: () => ipcRenderer.invoke(IpcChannels.remoteStatus),

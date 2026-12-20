@@ -1,6 +1,6 @@
 import { spawn } from 'child_process';
 import { loginShellSshAuthSock } from '../shell-env';
-import { SSH_BINARY, sshArgs, sshEnv, type SshTarget } from './ssh-args';
+import { SSH_BINARY, sshArgs, sshControlArgs, sshEnv, type SshTarget } from './ssh-args';
 import { parseSshError, type SshError } from './ssh-errors';
 
 export interface SshCommandResult {
@@ -72,5 +72,31 @@ export function runSshCommand(target: SshTarget, command: string, options: SshCo
         // A command that does not read stdin can close it first. The error event of stdin is not a failure of ssh.
         child.stdin.on('error', () => {});
         child.stdin.end(options.input ?? '');
+    });
+}
+
+/**
+ * Runs `ssh -O check` or `ssh -O exit` for the master of a host. Returns true when `ssh` exits with 0: the master runs
+ * ("check"), or the master stopped ("exit"). The function does not throw.
+ */
+export function runSshControl(target: SshTarget, operation: 'check' | 'exit', options: Pick<SshCommandOptions, 'binary' | 'env'> = {}): Promise<boolean> {
+    return new Promise(resolve => {
+        let args: string[];
+        try {
+            args = sshControlArgs(target, operation);
+        } catch {
+            resolve(false);
+            return;
+        }
+        const child = spawn(options.binary ?? SSH_BINARY, args, { env: options.env ?? sshEnv(process.env, loginShellSshAuthSock()), stdio: 'ignore' });
+        const timer = setTimeout(() => child.kill('SIGTERM'), 10_000);
+        child.on('error', () => {
+            clearTimeout(timer);
+            resolve(false);
+        });
+        child.on('close', code => {
+            clearTimeout(timer);
+            resolve(code === 0);
+        });
     });
 }

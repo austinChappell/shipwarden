@@ -1,4 +1,5 @@
 import {
+    ENABLE_LINGER_COMMAND,
     PREFLIGHT_AGENTS,
     type HostArchitecture,
     type HostFacts,
@@ -181,7 +182,15 @@ export function checkHostFacts(facts: HostFacts): HostPreflight {
             level: 'warning',
             code: 'kill-user-processes',
             message: 'Agents stop when you log out of the host. Run this command on the host to keep them alive.',
-            command: 'loginctl enable-linger'
+            command: ENABLE_LINGER_COMMAND
+        });
+    } else if (facts.linger === false) {
+        problems.push({
+            level: 'note',
+            code: 'linger-off',
+            message:
+                'Linger is off for your user on this host. So systemd does not keep the runtime alive, and a logind setting can stop the agents when you log out. Run this command on the host to keep them alive.',
+            command: ENABLE_LINGER_COMMAND
         });
     }
     if (facts.os === 'Linux' && facts.agents.length === 0) {

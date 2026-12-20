@@ -10,6 +10,7 @@ import { registerEditorIpc } from './editors';
 import { registerFileIpc } from './files';
 import { registerGitIpc } from './git';
 import { registerGitHubIpc } from './github';
+import { registerHostIpc } from './hosts';
 import { registerMcpIpc } from './mcp';
 import { registerNotesIpc } from './notes';
 import { registerPlanIpc } from './plans';
@@ -63,6 +64,7 @@ export function registerIpc(services: Services, runAppKey: (action: AppKeyAction
     registerPinIpc(services);
     registerRemoteIpc(services);
     registerSlackIpc(services);
+    registerHostIpc(services);
     registerGitIpc(services);
     registerAppIpc({ ...services, runAppKey });
 }
