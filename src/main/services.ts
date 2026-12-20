@@ -226,7 +226,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const statsTokens = new TokenCounter();
     const stats = new StatsRecorder({
         store: statsStore,
-        session: async id => (await terminalSessions()).find(session => session.id === id),
+        // Each agent state event calls this. A local session needs no request to the SSH hosts, and a remote session uses
+        // the state that its host keeps. So a slow host does not delay the stats.
+        session: async id => {
+            const host = hosts.ofSession(id);
+            if (host !== localHost) return sshHosts.get(host.id)?.knownSession(id);
+            return shellAgents.annotate(await localSessions()).find(session => session.id === id);
+        },
         repoOf: worktree => reviewProviders.repoFor(worktree),
         tokens: async transcript => (await statsTokens.count(transcript, 0)).tokens,
         programOf: async name => {

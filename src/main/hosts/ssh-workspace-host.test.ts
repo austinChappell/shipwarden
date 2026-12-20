@@ -318,6 +318,9 @@ describe('SshWorkspaceHost', () => {
         const session = await host.terminals.create({ cwd: link.home, title: 'echo', cols: 80, rows: 24, command: 'echo hello-remote' }, SHELL_ENV);
         await until(() => (recorded.data[session.id] ?? '').includes('hello-remote'));
         expect(router.hostOf(session.id)).toBe(host);
+        // The kept state comes without a request.
+        expect(host.knownSession(session.id)).toMatchObject({ id: session.id, exited: false });
+        expect(host.knownSession('other')).toBeUndefined();
         expect(router.hostOf('other')).not.toBe(host);
 
         const repo = join(link.home, 'repo');

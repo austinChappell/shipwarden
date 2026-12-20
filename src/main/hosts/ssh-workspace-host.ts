@@ -245,6 +245,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return this.currentState;
     }
 
+    /**
+     * Returns the last known state of a session. It sends no request. The events, the lists, and the reconcile keep the
+     * state current. Use it for a frequent lookup, for example at each agent state event.
+     */
+    knownSession(id: string): TerminalSession | undefined {
+        return this.sessions.get(id);
+    }
+
     /** Starts the connection. The host then keeps it and connects again when the link drops. */
     start(): Promise<void> {
         if (!this.stopped) return this.connecting ?? Promise.resolve();
