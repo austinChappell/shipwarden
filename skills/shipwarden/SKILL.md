@@ -34,6 +34,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 |---|---|
 | `shipwarden status` | Shows the app, the current worktree, and the number of agents |
 | `shipwarden project list` | Lists the projects and their repository folders |
+| `shipwarden project repo add <path> [--host <host>] [--project <project>]` | Adds a folder to a project. With `--host`, the folder is on an SSH host of Settings › Hosts |
 | `shipwarden worktree list [--all]` | Lists the worktrees of this repository, or of all projects |
 | `shipwarden worktree create <branch> [--repo <path>] [--base <ref>] [--agent <id>] [--prompt <text>] [--wait]` | Creates a worktree. With `--prompt`, an agent starts in it and gets the prompt |
 | `shipwarden worktree create <branch> --task <id> [--connection <name>] [--task-status <status> \| --keep-task-status]` | Creates a worktree for a task and links it. The task moves to the start status of its task manager, to `--task-status`, or keeps its status |
@@ -84,6 +85,18 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 - `pr` commands without a number use the pull request of the branch of the worktree. `--repo` is a project folder,
   its name, or `owner/name`.
 - `-` as a value reads stdin. A JSON value can be `@<file>`. `--input @<file>` gives all values as one JSON object.
+
+## Remote repositories
+
+A repository on an SSH host has the key `sw-ssh://<host id>/<path>`. The worktrees and the agents of that repository
+run on the host.
+
+- Use the `sw-ssh://` key as `--repo`, or the branch or the name as `--worktree`.
+- The host must be connected. If a command fails because the host is "Reconnecting" or "Offline", wait, and try again.
+  Do not retry in a fast loop.
+- Start only an agent that the error or the check lists for the host.
+- `pr`, `review`, `chat`, and the git and file features do not work for a remote worktree yet. They fail with "Not
+  available for remote worktrees yet". Tell the user. Do not try a workaround.
 
 ## Plans and PR groups
 

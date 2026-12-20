@@ -1,7 +1,7 @@
 # Design: remote worktrees on SSH hosts
 
-Plan item 2.4. Status: draft for review. This document has no code. Each phase in "Phased delivery" is a separate pull
-request.
+Plan item 2.4. Status: phase 1 is done (pull requests #348 to #356, and the docs). Phases 2 to 6 are not started. Each phase in
+"Phased delivery" is a separate set of pull requests. The user guide is [remote-hosts.md](remote-hosts.md).
 
 ## 1. Summary
 
@@ -684,16 +684,37 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 
 | Phase | Content | Size | Useful on its own |
 |---|---|---|---|
-| 0 | This design doc | S | Decisions for review |
-| 1 | **Terminal-only remote worktrees.** Settings › Hosts (add, check, remove). The runtime build in CI for linux x64 and arm64. Download, upload, and versions. `swr daemon` with systemd and `setsid`. `SshWorkspaceHost` with `terminals` and `worktrees`. A remote repository in a project. Create and remove worktrees. Agent tabs and shell tabs with hook states. Reconnect and replay. The Docker test job. | L | Yes: agents run on the host, and the user sees their state and output |
+| 0 | This design doc. **Done.** | S | Decisions for review |
+| 1 | **Done.** **Terminal-only remote worktrees.** Settings › Hosts (add, check, remove). The runtime build in CI for linux x64 and arm64. Download, upload, and versions. `swr daemon` with systemd and `setsid`. `SshWorkspaceHost` with `terminals` and `worktrees`. A remote repository in a project. Create and remove worktrees. Agent tabs and shell tabs with hook states. Reconnect and replay. The Docker test job. | L | Yes: agents run on the host, and the user sees their state and output |
 | 2 | **Git.** The `WorkspaceHost` move of `gitChanges`, checkpoints, and the git users in review providers. Changes tab, diffs, commit, push, rebase, branch summaries, and checkpoints for remote worktrees. | L | Yes: review and ship the work of a remote agent |
 | 3 | **Files.** File explorer, editor (read and write), search, file watch (recursive `fs.watch` on Linux, Node 20 and newer), media files through `files/readRange`. | M | Yes |
 | 4 | **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
 | 5 | **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
 | 6 | **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
 
-Phase 1 is the smallest useful slice. Until phase 2, a remote worktree shows "Not available for remote worktrees yet"
-in the Changes, Files, and Chat tabs.
+Phase 1 is the smallest useful slice. Until the later phases, a remote worktree shows "Not available for remote
+worktrees yet" in the Changes and Files tabs and in the chat view of an agent tab.
+
+### Phase 1 (done)
+
+Phase 1 shipped in ten pull requests:
+
+1. `WorkspaceHost`, with terminals and worktrees through it (#348).
+2. The runtime bundle: `swr daemon` and `swr connect` (#349).
+3. The linux runtime packages in CI and in the release (#350).
+4. The SSH transport, the preflight check, and the Docker test host (#351).
+5. The runtime install on a host and the version rules (#352).
+6. `SshWorkspaceHost` with terminals, worktrees, and reconnect (#353).
+7. Settings › Hosts (#354).
+8. Remote repositories and remote worktrees (#355).
+9. Agents and shells in remote worktrees (#356).
+10. The user guide, the architecture notes, and the manual tests.
+
+Differences from the design above:
+
+- `WorkspaceHost` has only `terminals` and `worktrees`. The other groups come with their phases.
+- The app has no button to install a runtime package from a file. When the download fails, the user copies the file
+  into `<app data>/host-runtime/` with its package name. `HostRuntimeStore.importFile` exists for a later button.
 
 ### Test strategy
 
@@ -737,6 +758,19 @@ in the Changes, Files, and Chat tabs.
 | One channel for all traffic | A large diff delays terminal output | Bulk data on a second `ssh` command. Limit the size of one message. |
 
 ## 13. Open questions
+
+Decisions for phase 1:
+
+| Question | Decision |
+|---|---|
+| 1. Runtime in the DMG or a download | A download from the GitHub release of the app version. The DMG does not contain it. |
+| 2. Development builds | A development build installs the package of `dist/host-runtime/`. `npm run runtime:package -- <x64\|arm64>` makes it in Docker. `npm run runtime:pty` can fill the cache of `pty.node` (`~/.cache/shipwarden/host-runtime/pty/`) first. |
+| 3. The URI form | `sw-ssh://<host id>/<path>`. `Project` gets no new field. |
+| 4. Clone on the host | Not in phase 1. The user adds a folder that exists on the host. |
+| 5. Agent forwarding | Off by default, with a setting for each host. |
+| 8. Linger | The app shows the `loginctl enable-linger` command with a copy button. It does not run it. |
+
+Questions 6, 7, and 9 are still open.
 
 1. **Runtime in the DMG or a download?** This design downloads the package from the GitHub release on the first use.
    The DMG then stays small, but the first host needs a network connection to GitHub from the Mac. The other choice adds
