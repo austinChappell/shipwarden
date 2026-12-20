@@ -968,6 +968,27 @@ export function withLinkedPullRequest(step: PlanStep, link: StepPullRequestLink,
     };
 }
 
+/** Returns a new done step for a pull request that exists. The step has the title of the pull request. */
+export function pullRequestStep(title: string, link: StepPullRequestLink, now: number): PlanStep {
+    const step = { ...newStep(link.repo), title: title.slice(0, MAX_TITLE_LENGTH), reviewed: true };
+    return withLinkedPullRequest(step, link, now);
+}
+
+/**
+ * Returns a new plan for pull requests that exist. Each pull request is a done step, in the order of the list. The plan
+ * does not run, and no agent starts. Thus the plan starts as done, as a plan that ran all its steps.
+ */
+export function planFromPullRequests(projectId: string, title: string, steps: readonly PlanStep[], now: number): Plan {
+    return {
+        ...newPlan(projectId, now),
+        title: title.trim().slice(0, MAX_TITLE_LENGTH) || NEW_PLAN_TITLE,
+        steps: [...steps],
+        status: 'done',
+        executedAt: now,
+        finishedAt: now
+    };
+}
+
 /**
  * What Resume does with a plan:
  * - "advance": no step is active. The runner starts the next step.

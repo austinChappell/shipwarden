@@ -50,6 +50,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden agent stop [session] [--worktree <w>]` | Stops an agent and closes its tab |
 | `shipwarden plan list` / `plan get <plan>` | Lists the plans, or shows one plan with its steps |
 | `shipwarden plan create <title> [--steps <json>]` | Creates a draft plan |
+| `shipwarden plan create <title> --pull-requests <pr>` | Creates a plan for pull requests that exist. It does not run |
 | `shipwarden plan step add <plan> --title <text> [--description <text>] [--repo <repo>] [--position <n>]` | Adds a step to a plan |
 | `shipwarden plan step update <plan> <step> [--title ...]` / `step remove` / `step move --to <n>` | Changes the steps that did not start. `step move` and `step remove` also work for a step that started, when the plan does not run |
 | `shipwarden plan update <plan> [--title <text>] [--idea <text>] [--no-stack] [--no-pr-group]` / `plan duplicate <plan>` / `plan decision confirm <plan> <n>` | Changes a plan, makes a draft copy, or confirms one decision |
@@ -114,10 +115,12 @@ plan has its own PR group.
 2. Select the command:
    - The pull request does the work of a step in the plan: `plan step pr link`.
    - The pull request is more work for the plan: `plan pr add`.
-   - The pull requests have no plan: `group create`, then `group pr add`.
+   - The pull requests have no plan, and the user wants a plan: `plan create --pull-requests`.
+   - The pull requests have no plan, and the user wants only a group: `group create`, then `group pr add`.
 3. Use `plan step pr link` and `plan pr add` for a plan with a PR group. They update the plan and the group.
    `group pr add` changes only the group.
-4. A draft cannot get pull requests. Tell the user, or create a PR group. Do not run a plan only to assign pull requests.
+4. A draft cannot get pull requests. Create a new plan with `plan create --pull-requests`, or create a PR group. Do not
+   run a plan only to assign pull requests.
 5. If the plan runs, the order and the steps that started cannot change. Ask the user before you pause the plan.
 6. Read the plan or the group again, and tell the user what changed.
 

@@ -142,7 +142,7 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 | Projects and worktrees | `project_list`, `project_repo_add`, `project_repo_clone`, `worktree_create`, `worktree_remove`, `worktree_task_link`, `worktree_task_unlink` |
 | Scripts of a repository | `script_list`, `script_add`, `script_update` |
 | Agents | `agent_list`, `agent_start`, `agent_send`, `agent_wait`, `agent_answer`, `agent_stop` |
-| Plans | `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_duplicate`, `plan_remove`, `plan_pr_add`, `plan_decision_confirm`, `plan_task_target`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
+| Plans | `plan_list`, `plan_get`, `plan_create` (with `pullRequests` for pull requests that exist), `plan_update`, `plan_duplicate`, `plan_remove`, `plan_pr_add`, `plan_decision_confirm`, `plan_task_target`, `plan_approve`, `plan_run`, `plan_pause`, `plan_resume` |
 | Steps of a plan | `plan_step_add`, `plan_step_update`, `plan_step_remove`, `plan_step_move`, `plan_step_task`, `plan_step_pr_link`, `plan_step_continue`, `plan_step_done`, `plan_step_skip` |
 | PR groups | `group_list`, `group_get`, `group_create`, `group_update`, `group_remove`, `group_pr_add`, `group_pr_move`, `group_pr_remove` |
 | Reviews and prompts of a PR group | `group_review_run`, `group_review_get`, `group_review_send`, `group_prompt`, `group_review_comment_edit`, `group_review_comment_remove`, `group_review_clear` |

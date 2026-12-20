@@ -31,7 +31,7 @@ import {
 import { applyItemChatProposal, clearItemChat, itemChatSnapshot, sendItemChat, stopItemChat } from '../chat/item-chat-store';
 import { cachedPlan, createPlan, loadPlans, removePlan, updatePlan } from '../plans/plan-queries';
 import { deleteGroup, moveGroupPullRequest, openPlanGroup, removeGroupPullRequest, removePlanStep, syncGroupOrder } from '../plans/plan-group';
-import { addPullRequestStep, changePlanTitle, linkStepPullRequest } from '../plans/plan-actions';
+import { addPullRequestStep, createPlanFromPullRequests, changePlanTitle, linkStepPullRequest } from '../plans/plan-actions';
 import { adoptSavedPlan, flushDraftEditor } from '../plans/draft-editors';
 import { isStackRunning } from '../plans/stack-actions';
 import { planRunner } from '../plans/plan-runner';
@@ -177,6 +177,7 @@ export async function runCliRequest(
         case 'plan.step':
         case 'plan.step.pr.link':
         case 'plan.pr.add':
+        case 'plan.create.prs':
             return runPlanRequest(request);
         case 'group.review.send':
         case 'group.prompt':
@@ -385,6 +386,11 @@ async function runPlanRequest(request: Extract<CliPageRequest, { action: `plan.$
         case 'plan.pr.add':
             await addPullRequestStep(request.planId, request.link, request.repos);
             return { message: 'Added the pull request to the plan.', plan: planOf(request.planId) };
+        case 'plan.create.prs': {
+            // The same function as "From pull requests" in the Plans view.
+            const plan = await createPlanFromPullRequests(request.projectId, request.title, request.links, request.repos);
+            return { message: 'Created the plan.', plan };
+        }
         case 'plan.remove': {
             const plan = planOf(request.planId);
             if (plan.status === 'running' && !plan.coordinator) await planRunner.pause(plan.id);

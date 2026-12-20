@@ -112,7 +112,7 @@ export function planChangeProblem(plan: Pick<Plan, 'status' | 'coordinator'>): s
 export function planPullRequestProblem(plan: Pick<Plan, 'steps' | 'status' | 'coordinator'>): string | undefined {
     if (plan.coordinator) return 'The plan is a coordinator run. Its agent changes the steps.';
     if (plan.status === 'draft')
-        return 'The plan is a draft. Only a plan that ran can get a pull request. To keep pull requests together now, create a PR group.';
+        return 'The plan is a draft. Only a plan that ran can get a pull request. To make a plan of pull requests that exist, use plan.create with pullRequests.';
     if (plan.steps.length >= MAX_PLAN_STEPS) return `A plan can have ${MAX_PLAN_STEPS} steps or fewer.`;
     return undefined;
 }
@@ -121,7 +121,7 @@ export function planPullRequestProblem(plan: Pick<Plan, 'steps' | 'status' | 'co
 export function stepPullRequestProblem(plan: Pick<Plan, 'steps' | 'status' | 'coordinator'>, stepId: string): string | undefined {
     if (plan.coordinator) return 'The plan is a coordinator run. Its agent changes the steps.';
     if (plan.status === 'draft')
-        return 'The plan is a draft. Only a step of a plan that ran can get a pull request. To keep pull requests together now, create a PR group.';
+        return 'The plan is a draft. Only a step of a plan that ran can get a pull request. To make a plan of pull requests that exist, use plan.create with pullRequests.';
     const index = plan.steps.findIndex(step => step.id === stepId);
     if (index < 0) return 'The step does not exist anymore.';
     if (plan.steps[index].status === 'running') return `The agent of step ${index + 1} is working. Wait until the step stops.`;

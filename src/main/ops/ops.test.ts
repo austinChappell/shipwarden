@@ -790,6 +790,30 @@ describe('the pull requests, the copies, and the decisions of a plan', () => {
         expect(pages).toEqual([{ action: 'plan.pr.add', planId: 'plan1', link: 'o/app#7', repos: ['/r/app', '/r/api'] }]);
     });
 
+    it('creates a plan for pull requests that exist, without a run', async () => {
+        const { run, pages, approvals } = setup();
+        await run('plan.create', { title: ' Login work ', pullRequests: ['o/app#7', 'https://github.com/o/app/pull/8'] });
+        expect(approvals[0].summary).toBe('Create the plan "Login work" in Shop with 2 pull requests as done steps: o/app#7, o/app#8');
+        expect(pages).toEqual([
+            {
+                action: 'plan.create.prs',
+                projectId: 'p1',
+                title: 'Login work',
+                links: ['o/app#7', 'https://github.com/o/app/pull/8'],
+                repos: ['/r/app', '/r/api']
+            }
+        ]);
+    });
+
+    it('refuses a wrong list of pull requests for a new plan, before the approval', async () => {
+        const { run, approvals } = setup();
+        await expect(run('plan.create', { title: 'X', pullRequests: [] })).rejects.toThrow('Give one pull request or more');
+        await expect(run('plan.create', { title: 'X', pullRequests: ['o/app#7', 'O/App#7'] })).rejects.toThrow('in the list two times');
+        await expect(run('plan.create', { title: 'X', pullRequests: ['x/web#1'] })).rejects.toThrow('has no clone of x/web');
+        await expect(run('plan.create', { title: 'X', pullRequests: ['o/app#7'], stack: true })).rejects.toThrow('Do not give stack with pullRequests');
+        expect(approvals).toEqual([]);
+    });
+
     it('makes a draft copy', async () => {
         const { run, pages } = setup({ plans: [ran()] });
         await run('plan.duplicate', { plan: 'plan1' });
