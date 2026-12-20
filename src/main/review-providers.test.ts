@@ -26,6 +26,9 @@ const REMOTES: Record<string, string> = {
     '/work/berg': 'https://codeberg.org/dana/notes.git'
 };
 
+/** A repository on an SSH host that is offline. Its remote cannot be read. */
+const OFFLINE = 'sw-ssh://build-box/work/api';
+
 describe('ReviewProviders', () => {
     let folder: string;
     let legacyOwners: string[] | 'all' | undefined;
@@ -38,7 +41,10 @@ describe('ReviewProviders', () => {
             ready: Promise.resolve(),
             legacyReviewOwners: async () => legacyOwners,
             onChanged: () => undefined,
-            readRemote: async root => REMOTES[root] ?? '',
+            readRemote: async root => {
+                if (root === OFFLINE) throw new Error('The host is not connected.');
+                return REMOTES[root] ?? '';
+            },
             projectRepos: async () => projectRepos,
             probeGitea: async url => {
                 probed.push(url);
@@ -103,6 +109,49 @@ describe('ReviewProviders', () => {
         expect(await providers.repoFor('/work/none')).toBeNull();
         // The task plugins read only GitHub repositories.
         expect(await providers.githubRepoFor('/work/shop')).toBeNull();
+    });
+
+    it('reads the remote of a remote worktree with git, and tries again after a failed read on the host', async () => {
+        const calls: string[] = [];
+        let online = false;
+        const providers = new ReviewProviders({
+            file: join(folder, 'providers.json'),
+            secretsFile: join(folder, 'secrets.json'),
+            ready: Promise.resolve(),
+            legacyReviewOwners: async () => undefined,
+            onChanged: () => undefined,
+            projectRepos: async () => [],
+            git: async (cwd, args) => {
+                calls.push(`${cwd}: git ${args.join(' ')}`);
+                if (!online) throw new Error('The host "build-1" is offline.');
+                return 'git@github.com:acme/api.git';
+            }
+        });
+        const remote = 'sw-ssh://build-1/home/me/api';
+        await expect(providers.repoFor(remote)).rejects.toThrow('offline');
+        online = true;
+        expect(await providers.repoFor(remote)).toEqual({ owner: 'acme', name: 'api' });
+        expect(await providers.repoFor(remote)).toEqual({ owner: 'acme', name: 'api' });
+        expect(calls).toEqual([`${remote}: git remote get-url origin`, `${remote}: git remote get-url origin`]);
+    });
+
+    it('keeps an empty remote for a local folder whose read fails', async () => {
+        let reads = 0;
+        const providers = new ReviewProviders({
+            file: join(folder, 'providers.json'),
+            secretsFile: join(folder, 'secrets.json'),
+            ready: Promise.resolve(),
+            legacyReviewOwners: async () => undefined,
+            onChanged: () => undefined,
+            projectRepos: async () => [],
+            git: async () => {
+                reads++;
+                throw new Error('No such remote.');
+            }
+        });
+        expect(await providers.repoFor('/work/plain')).toBeNull();
+        expect(await providers.repoFor('/work/plain')).toBeNull();
+        expect(reads).toBe(1);
     });
 
     it('selects the GitHub provider whose scope has the owner', async () => {
@@ -208,6 +257,18 @@ describe('ReviewProviders', () => {
         probed.length = 0;
         expect((await providers.add('gitea', 'Gitea 2')).baseUrl).toBeUndefined();
         expect(probed).toEqual(['https://git.example.com']);
+    });
+
+    it('finds the server of a Gitea provider when a repository is on an offline host', async () => {
+        projectRepos = [OFFLINE, '/work/tea'];
+        const tea = await create().add('gitea', 'Gitea');
+        expect(tea.baseUrl).toBe('https://git.acme.dev');
+    });
+
+    it('rejects the remote of a worktree on an offline host', async () => {
+        const providers = create();
+        await providers.add('github', 'GitHub');
+        await expect(providers.repoFor(OFFLINE)).rejects.toThrow('The host is not connected.');
     });
 
     it('selects the Gitea provider of the server of the remote', async () => {

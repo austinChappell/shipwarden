@@ -1,4 +1,3 @@
-import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -83,24 +82,13 @@ import {
     type AzTimelineRecord,
     type AzViewer
 } from './azure-mapping';
+import { localGit, originForCache, type RunGit } from '../git/repo-git';
 
 /** The diff view does not load file versions that are larger than this limit. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 /** The empty identity. Azure DevOps turns off auto-complete when `autoCompleteSetBy` has this ID. */
 const NO_IDENTITY = '00000000-0000-0000-0000-000000000000';
-
-function git(cwd: string, args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile('git', args, { cwd }, (error, stdout, stderr) => {
-            if (error) {
-                reject(new Error(`The command "git ${args.join(' ')}" failed: ${(stderr || error.message).trim()}`));
-            } else {
-                resolve(stdout.trim());
-            }
-        });
-    });
-}
 
 /** The host of the profile and account APIs. They are not in an organization. */
 const VSSPS_URL = 'https://app.vssps.visualstudio.com/_apis';
@@ -186,13 +174,15 @@ export class AzureDevOpsService implements SourceHost {
 
     constructor(
         private readonly client: AzureDevOpsClient,
-        private readonly readRemote: (root: string) => Promise<string> = root => git(root, ['remote', 'get-url', 'origin'])
+        private readonly readRemote: (root: string) => Promise<string> = root => localGit(root, ['remote', 'get-url', 'origin']),
+        /** Runs git on the host of the worktree. */
+        private readonly git: RunGit = localGit
     ) {}
 
     /** Returns the Azure repository of a worktree from its "origin" remote. Returns null for other remotes. */
     async repoFor(root: string): Promise<AzureRepoRef | null> {
         if (!this.remotes.has(root)) {
-            const url = await this.readRemote(root).catch(() => '');
+            const url = await originForCache(this.readRemote, root);
             this.remotes.set(root, parseAzureRemote(url) ?? null);
         }
         return this.remotes.get(root)!;
@@ -510,8 +500,8 @@ export class AzureDevOpsService implements SourceHost {
         const ref = await this.repoFor(root);
         if (!ref) return null;
         const repo = await this.resolve(root);
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        const localSha = await git(root, ['rev-parse', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const localSha = await this.git(root, ['rev-parse', 'HEAD']);
         let pullRequest: PullRequest | null = null;
         if (branch !== 'HEAD') {
             const list = await this.client.request<AzList<AzPullRequest>>(
@@ -552,7 +542,7 @@ export class AzureDevOpsService implements SourceHost {
 
     async createPullRequest(root: string, request: NewPullRequest): Promise<number> {
         const repo = await this.resolve(root);
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
         if (branch === 'HEAD') {
             throw new AzureError('The worktree has no branch (detached HEAD).', 0);
         }

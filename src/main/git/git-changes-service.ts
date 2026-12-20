@@ -24,6 +24,7 @@ import {
 } from '@shared/git';
 import { worktreeFileList, type WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
+import { localGit, repoCommandError } from './repo-git';
 
 /** Files larger than this do not show in a diff. */
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
@@ -659,6 +660,18 @@ export class GitChangesService {
             }
         }
         return undefined;
+    }
+
+    /**
+     * Runs one git command of the allow list of `repoCommandError` in the worktree and returns the output without the
+     * white space at the start and at the end. The code host services use it for the branch, the HEAD commit, and the
+     * remotes of a worktree on any host.
+     * @throws An `Error` when the command is not in the allow list, or when git fails.
+     */
+    async repoCommand(worktree: string, args: string[]): Promise<string> {
+        const error = repoCommandError(args);
+        if (error) throw new Error(error);
+        return localGit(worktree, args);
     }
 
     /**

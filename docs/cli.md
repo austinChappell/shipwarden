@@ -93,7 +93,7 @@ shipwarden automation create "When CI fails on an eng-* branch, send the failed 
 shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
 
 # Add a folder on the SSH host "build-1" (Settings › Hosts) to a project, and create a worktree on the host.
-# The repository key is sw-ssh://build-1/home/me/src/api. Git, files, and chat commands refuse a remote worktree for now.
+# The repository key is sw-ssh://build-1/home/me/src/api. The files and chat commands refuse a remote worktree for now.
 # While the host is not connected, a command on a worktree of the host fails and gives the state of the host.
 # "worktree list --all" then shows the repository with the state of its host, and no worktrees.
 shipwarden project repo add /home/me/src/api --host build-1 --project Work
@@ -202,8 +202,9 @@ branch, or a name. See [remote-hosts.md](remote-hosts.md).
   agent that the last check of the host did not find. The error gives the agents on the host.
 - `agent wait` and `--wait` work as for a local worktree. When the link drops, the agent continues on the host, and the
   wait continues after the reconnect or ends at the timeout.
-- The `pr`, `review`, and `chat` commands, and `task pr link` without a pull request, refuse a remote repository or
-  worktree with "Not available for remote worktrees yet".
+- The `pr` and `review` commands, and `task pr link` without a pull request, work for a remote repository or worktree.
+  ShipWarden reads the branch and the remote URL on the host, and calls the code host API from the Mac.
+- The `chat` commands refuse a plan whose repositories are all remote with "Not available for remote worktrees yet".
 - The `shipwarden` command is not available to an agent on the host yet. Run it on the Mac.
 
 Exit codes: 0 when the command worked, 1 when it failed, 2 for a wrong command or value, 3 at the timeout, and 4 when

@@ -28,7 +28,7 @@ import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import { isRemoteWorkspacePath, pathOnHost, remoteHostOf, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
+import { remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
 import type { ApprovalRequest } from '../mcp/approvals';
@@ -150,20 +150,6 @@ export interface OpsService {
 export function worktreeAt(list: readonly McpWorktree[], folder: string): McpWorktree | undefined {
     const path = folder.replace(/\/+$/, '');
     return list.filter(item => path === item.path || path.startsWith(`${item.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
-}
-
-/**
- * Throws before the approval when the repository or the worktree is on an SSH host. Phase 1 of remote worktrees has no
- * git, no files, and no chat for them (`docs/ssh-hosts-design.md`, section 11). `feature` is the text of the feature,
- * for example "Pull requests".
- */
-export function refuseRemote(path: string, feature: string): void {
-    if (!isRemoteWorkspacePath(path)) return;
-    const host = remoteHostOf(path);
-    throw new CliError(
-        'badRequest',
-        `${feature}: ${REMOTE_NOT_AVAILABLE}. "${pathOnHost(path)}" is on the SSH host "${host ?? 'unknown'}". Use a local repository or worktree.`
-    );
 }
 
 /** Finds a repository by its path or its folder name. */

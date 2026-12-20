@@ -1,4 +1,3 @@
-import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -87,6 +86,7 @@ import {
     type GtUser,
     type ThreadPlace
 } from './gitea-mapping';
+import { localGit, originForCache, type RunGit } from '../git/repo-git';
 
 /** The diff view does not load file versions that are larger than this limit. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -96,18 +96,6 @@ const MAX_REVIEWS_WITH_COMMENTS = 30;
 
 /** The most pull requests of the viewer that the Dashboard loads one by one, for their merge state. */
 const MAX_DASHBOARD_PULLS = 20;
-
-function git(cwd: string, args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile('git', args, { cwd }, (error, stdout, stderr) => {
-            if (error) {
-                reject(new Error(`The command "git ${args.join(' ')}" failed: ${(stderr || error.message).trim()}`));
-            } else {
-                resolve(stdout.trim());
-            }
-        });
-    });
-}
 
 /**
  * The Actions API of a repository. "runs": the newer API with runs, jobs, and job logs. "tasks": the older API with
@@ -162,14 +150,16 @@ export class GiteaService implements SourceHost {
 
     constructor(
         private readonly client: GiteaClient,
-        private readonly readRemote: (root: string) => Promise<string> = root => git(root, ['remote', 'get-url', 'origin'])
+        private readonly readRemote: (root: string) => Promise<string> = root => localGit(root, ['remote', 'get-url', 'origin']),
+        /** Runs git on the host of the worktree. */
+        private readonly git: RunGit = localGit
     ) {}
 
     /** Returns the repository of a worktree from its "origin" remote. Returns null for a remote on another server. */
     async repoFor(root: string): Promise<GiteaRepoRef | null> {
         if (!this.remotes.has(root)) {
             const base = this.client.baseUrl();
-            const url = await this.readRemote(root).catch(() => '');
+            const url = await originForCache(this.readRemote, root);
             const ref = base ? parseGiteaRemote(url, [base]) : undefined;
             this.remotes.set(root, ref && ref.host === this.client.host() ? ref : null);
         }
@@ -363,8 +353,8 @@ export class GiteaService implements SourceHost {
         const ref = await this.repoFor(root);
         if (!ref) return null;
         const repo = await this.resolve(root);
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        const localSha = await git(root, ['rev-parse', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const localSha = await this.git(root, ['rev-parse', 'HEAD']);
         let pullRequest: PullRequest | null = null;
         if (branch !== 'HEAD') {
             const list = await this.client.request<GtPullRequest[]>('GET', `${repo.api}/pulls?state=all&sort=recentupdate&limit=50`);
@@ -402,7 +392,7 @@ export class GiteaService implements SourceHost {
 
     async createPullRequest(root: string, request: NewPullRequest): Promise<number> {
         const repo = await this.resolve(root);
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
         if (branch === 'HEAD') throw new GiteaError('The worktree has no branch (detached HEAD).', 0);
         const created = await this.client.request<GtPullRequest>('POST', `${repo.api}/pulls`, {
             head: branch,

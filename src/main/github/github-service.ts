@@ -1,4 +1,3 @@
-import { execFile } from 'child_process';
 import type {
     BranchStatus,
     BranchSummary,
@@ -43,20 +42,9 @@ import { fetchMergeQueue } from './merge-queue';
 import { fetchRepoPullRequests } from './repo-pull-requests';
 import * as reviews from './review-actions';
 import { commentOnGitHub, uploadToGitHub, type UploadFile } from '../screenshots/screenshot-upload';
+import { localGit, type RunGit } from '../git/repo-git';
 
 export { githubViewerRole } from './pull-request-mapping';
-
-function git(cwd: string, args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile('git', args, { cwd }, (error, stdout, stderr) => {
-            if (error) {
-                reject(new Error(`The command "git ${args.join(' ')}" failed: ${(stderr || error.message).trim()}`));
-            } else {
-                resolve(stdout.trim());
-            }
-        });
-    });
-}
 
 /** Returns the owner of the fork when the pull requests go from a fork to its parent, else undefined. */
 function forkOwner(target: PullTarget): string | undefined {
@@ -75,7 +63,11 @@ export class GitHubService {
     /** The parent of each repository: a repository for a fork, else null. The key is "owner/name". */
     private readonly parents = new Map<string, RepoRef | null>();
 
-    constructor(private readonly client: GitHubClient) {
+    constructor(
+        private readonly client: GitHubClient,
+        /** Runs git on the host of the worktree. */
+        private readonly git: RunGit = localGit
+    ) {
         this.dashboard = new DashboardLoader(client);
     }
 
@@ -91,7 +83,7 @@ export class GitHubService {
     private pullTarget(root: string): Promise<PullTarget | null> {
         let target = this.targets.get(root);
         if (!target) {
-            target = resolvePullTarget(git, root, repo => this.parentOf(repo));
+            target = resolvePullTarget(this.git, root, repo => this.parentOf(repo));
             this.targets.set(root, target);
             target.catch(() => this.targets.delete(root));
         }
@@ -121,7 +113,7 @@ export class GitHubService {
             throw new Error('The "origin" remote of this worktree is not a fork.');
         }
         try {
-            await setPullRequestInto(git, root, fork, into);
+            await setPullRequestInto(this.git, root, fork, into);
         } finally {
             this.targets.clear();
         }
@@ -134,8 +126,8 @@ export class GitHubService {
             return null;
         }
         const { repo } = target;
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        const localSha = await git(root, ['rev-parse', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const localSha = await this.git(root, ['rev-parse', 'HEAD']);
         const found =
             branch === 'HEAD'
                 ? []
@@ -147,7 +139,7 @@ export class GitHubService {
         // The branches are always on "origin", also for a fork. The local check sends no request to GitHub.
         const pushed =
             branch !== 'HEAD' &&
-            (await git(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]).then(
+            (await this.git(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]).then(
                 () => true,
                 () => false
             ));
@@ -170,7 +162,7 @@ export class GitHubService {
         if (!target) {
             throw new Error('The "origin" remote of this worktree is not a GitHub repository.');
         }
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
         if (branch === 'HEAD') {
             throw new Error('The worktree has no branch (detached HEAD).');
         }

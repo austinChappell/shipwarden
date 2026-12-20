@@ -176,8 +176,9 @@ shipwarden agent send "Fix the login test" --worktree fix-login --wait
 - The host must be connected. Else the command fails before the approval and tells the state of the host.
 - `agent start`, `agent send`, and `worktree create` with an agent refuse an agent that the check did not find. The
   error gives the agents on the host.
-- The git, pull request, review, and chat commands refuse a remote worktree with "Not available for remote worktrees
-  yet".
+- The pull request and review commands (`pr *`, `review *`, and `task pr link`) work for a remote worktree. ShipWarden
+  reads the branch and the remote URL on the host, and calls the GitHub API from the Mac with the token of the Mac.
+- The chat commands refuse a project with only remote repositories with "Not available for remote worktrees yet".
 
 See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
@@ -188,7 +189,9 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
   files in phase 3, and language servers in phase 4.
 - **No ShipWarden tools for agents on the host.** An agent on the host gets no MCP server and no `shipwarden` command.
   They come in phase 5. The hooks work, so the agent states show.
-- **No pull request features for a remote repository.** The Review view, `pr_*`, and `review_*` refuse it.
+- **Pull requests stay on the Mac.** The sidebar shows the pull request and the checks of a remote branch, and `pr_*`
+  and `review_*` work for a remote worktree. The GitHub API calls use the token of the Mac. The Review view makes its
+  copy of a pull request on the Mac, not on the host.
 - **No clone on the host.** Add a folder that exists on the host.
 - **No setup or teardown scripts** for remote worktrees.
 - **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
