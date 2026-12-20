@@ -1,0 +1,139 @@
+import { closeSync, openSync, statSync, unlinkSync } from 'fs';
+import { connect, type Socket } from 'net';
+import { dirname } from 'path';
+import { ensurePrivateFolder } from './files';
+
+export interface BridgeOptions {
+    socketPath: string;
+    /** Starts the daemon on the socket. The bridge calls it only when no daemon listens. */
+    startDaemon(): Promise<void>;
+    /** The input from the app, normally `process.stdin`. */
+    input: NodeJS.ReadableStream;
+    /** The output to the app, normally `process.stdout`. */
+    output: NodeJS.WritableStream;
+    /** The time that the bridge waits for a new daemon. */
+    timeoutMs?: number;
+}
+
+/** A lock file older than this time is from a bridge that stopped. */
+const STALE_LOCK_MS = 30_000;
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/** Connects to a socket. Returns undefined when no process listens on it. */
+export function tryConnect(socketPath: string): Promise<Socket | undefined> {
+    return new Promise(resolve => {
+        const socket = connect(socketPath);
+        const onError = () => {
+            socket.destroy();
+            resolve(undefined);
+        };
+        socket.once('error', onError);
+        socket.once('connect', () => {
+            socket.off('error', onError);
+            resolve(socket);
+        });
+    });
+}
+
+/**
+ * Makes the lock file. Returns false when another bridge has the lock.
+ * A lock file older than 30 seconds is from a bridge that stopped, so the function removes it.
+ */
+function takeLock(lockPath: string): boolean {
+    try {
+        closeSync(openSync(lockPath, 'wx', 0o600));
+        return true;
+    } catch {
+        try {
+            if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS) {
+                unlinkSync(lockPath);
+            }
+        } catch {
+            // Another bridge removed the lock.
+        }
+        return false;
+    }
+}
+
+function releaseLock(lockPath: string): void {
+    try {
+        unlinkSync(lockPath);
+    } catch {
+        // The lock file is already removed.
+    }
+}
+
+/**
+ * Connects to the daemon. When no daemon listens, it starts one and waits until it listens.
+ * A lock file stops two bridges from starting two daemons at the same time.
+ * @throws An `Error` when the socket folder is not a folder of this user, or when no daemon listens after the time limit.
+ */
+export async function connectToDaemon(options: Pick<BridgeOptions, 'socketPath' | 'startDaemon' | 'timeoutMs'>): Promise<Socket> {
+    const deadline = Date.now() + (options.timeoutMs ?? 15_000);
+    const lockPath = `${options.socketPath}.lock`;
+    let started = false;
+    // Check the folder before the first connect. The name of a folder in /tmp is not secret. Another user can make it
+    // first and listen on the socket to get the token and the terminal input. Only this user can open the folder.
+    ensurePrivateFolder(dirname(options.socketPath));
+    while (Date.now() < deadline) {
+        const socket = await tryConnect(options.socketPath);
+        if (socket) {
+            return socket;
+        }
+        if (!started && takeLock(lockPath)) {
+            try {
+                // Another bridge can start the daemon before this bridge has the lock.
+                const existing = await tryConnect(options.socketPath);
+                if (existing) {
+                    return existing;
+                }
+                started = true;
+                await options.startDaemon();
+                while (Date.now() < deadline) {
+                    const ready = await tryConnect(options.socketPath);
+                    if (ready) {
+                        return ready;
+                    }
+                    await sleep(50);
+                }
+            } finally {
+                releaseLock(lockPath);
+            }
+        }
+        await sleep(100);
+    }
+    throw new Error(`No runtime daemon listens on ${options.socketPath}. See the log of the runtime.`);
+}
+
+/**
+ * Copies bytes between the daemon socket and the streams of the app, until one side closes.
+ * The promise resolves when the connection ends.
+ * @throws An `Error` when the bridge cannot connect to the daemon.
+ */
+export async function runBridge(options: BridgeOptions): Promise<void> {
+    const socket = await connectToDaemon(options);
+    await new Promise<void>(resolve => {
+        let ended = false;
+        const end = () => {
+            if (ended) {
+                return;
+            }
+            ended = true;
+            options.input.unpipe(socket);
+            socket.unpipe(options.output as NodeJS.WritableStream);
+            socket.destroy();
+            resolve();
+        };
+        // When the app closes its side (for example, the SSH session ends), the pipe ends the socket. The daemon then
+        // closes its side too, and the socket closes.
+        options.input.once('close', () => socket.end());
+        // The daemon stopped, or the connection ended.
+        socket.once('close', end);
+        socket.once('error', end);
+        options.input.pipe(socket);
+        socket.pipe(options.output as NodeJS.WritableStream, { end: false });
+    });
+}

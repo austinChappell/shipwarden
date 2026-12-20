@@ -36,13 +36,15 @@ export default defineConfig({
         define: { __SHIPWARDEN_VERSION__: JSON.stringify(version) },
         build: {
             rollupOptions: {
-                // The PTY host, the background helper, and the `shipwarden` CLI are other programs. Each runs as a
-                // separate process. The CLI runs with the Node of the app (ELECTRON_RUN_AS_NODE), see bin/shipwarden.
+                // The PTY host, the background helper, the `shipwarden` CLI, and the runtime of SSH hosts are other
+                // programs. Each runs as a separate process. The CLI runs with the Node of the app (ELECTRON_RUN_AS_NODE),
+                // see bin/shipwarden. The runtime runs with its own Node on a Linux host (docs/ssh-hosts-design.md).
                 input: {
                     index: resolve('src/main/index.ts'),
                     'pty-host': resolve('src/main/pty-host/main.ts'),
                     helper: resolve('src/main/helper/main.ts'),
-                    cli: resolve('src/cli/main.ts')
+                    cli: resolve('src/cli/main.ts'),
+                    'host-runtime': resolve('src/main/host-runtime/main.ts')
                 }
             }
         }

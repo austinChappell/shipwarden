@@ -225,6 +225,7 @@ The Release workflow attaches the two packages to the GitHub release, with their
     runtime-v<protocol>-<buildId>.hook
     relay-<buildId>.sock                 MCP and CLI shims
   agents/                                hook files and shell integration of the runtime
+  token                                  the token that each app sends in `hello` (mode 0600)
   logs/runtime-<buildId>.log
 ~/.shipwarden/worktrees/                 the default worktree folder, as on the Mac
 ```
@@ -232,6 +233,10 @@ The Release workflow attaches the two packages to the GitHub release, with their
 Linux accepts a socket path of at most 108 bytes. When `~/.shipwarden/host/run` makes a path too long, the runtime uses
 `/tmp/sw-<uid>-<hash>/` with mode 0700. This is the same rule as `ptyHostSocketFolder`. The runtime does not use
 `$XDG_RUNTIME_DIR`, because systemd removes that folder when the last session of the user ends without linger.
+
+`swr daemon` and `swr connect` can run without a socket argument. They then use the socket of their own build in this
+folder. The daemon reads the `token` file at each `hello` and refuses each other call before a correct `hello`. It
+sends no events to an app before a correct `hello`, and it closes a connection with no correct `hello` after 10 seconds.
 
 ### Versions and upgrades
 
@@ -358,6 +363,9 @@ order:
 2. **`setsid` and `nohup`.** When systemd has no user manager, or linger is off, the bridge starts
    `setsid nohup swr daemon <socket> >> <log> 2>&1 < /dev/null &`. The daemon is not in the session of the SSH login,
    so it gets no SIGHUP.
+   - The daemon gets the same environment as the systemd unit: `HOME`, `USER`, `LOGNAME`, and `SHELL` of the login,
+     plus `PATH`, `LANG`, and `SHIPWARDEN_WORKTREES_DIR`. It does not get `SSH_AUTH_SOCK` or other variables of one SSH
+     session. Else each later app on the host uses the agent of the first SSH session.
    - With logind `KillUserProcesses=yes` (the default on some distributions), the end of the last session stops this
      process. The preflight check reads the logind setting and warns: "Agents stop when you log out of the host. Run
      `loginctl enable-linger` on the host to keep them alive."
