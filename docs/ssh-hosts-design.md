@@ -764,7 +764,7 @@ Decisions for phase 1:
 | Question | Decision |
 |---|---|
 | 1. Runtime in the DMG or a download | A download from the GitHub release of the app version. The DMG does not contain it. |
-| 2. Development builds | `npm run runtime:pty` builds the linux `pty.node` in Docker one time and keeps it in `~/.cache/shipwarden/host-runtime/pty/`. |
+| 2. Development builds | A development build installs the package of `dist/host-runtime/`. `npm run runtime:package -- <x64\|arm64>` makes it in Docker. `npm run runtime:pty` can fill the cache of `pty.node` (`~/.cache/shipwarden/host-runtime/pty/`) first. |
 | 3. The URI form | `sw-ssh://<host id>/<path>`. `Project` gets no new field. |
 | 4. Clone on the host | Not in phase 1. The user adds a folder that exists on the host. |
 | 5. Agent forwarding | Off by default, with a setting for each host. |
