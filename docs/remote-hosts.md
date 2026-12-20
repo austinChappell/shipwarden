@@ -51,9 +51,14 @@ is about 30 MB. It uses the certificates of **Settings › Network**, so it work
 The host downloads nothing: the Mac sends the runtime through SSH.
 
 When the download fails, the error names the package file and the release page, for example
-`shipwarden-runtime-1.4.0-linux-x64.tar.gz`. Download that file in a browser, and copy it into
+`shipwarden-runtime-1.4.0-linux-x64.tar.gz`. You can download that file in a browser, and copy it into
 `~/Library/Application Support/ShipWarden/host-runtime/` with the same name. Then select **Check again**. ShipWarden
-checks the version, the CPU type, and the SHA-256 of each file before it uses the package.
+checks the version, the CPU type, and the SHA-256 of each file. It also compares the SHA-256 of the file with the
+release. When the file is not the file of the release, ShipWarden deletes it.
+
+ShipWarden must reach the release on GitHub to check a copied file. When it cannot reach GitHub, it does not use the
+file, and the error shows the SHA-256 of the file. Phase 1 has no button to confirm a copied file. So a Mac that cannot
+reach GitHub cannot install the runtime on a host yet.
 
 ## The preflight check
 
@@ -189,3 +194,4 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 - **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
 - **The usage view** shows only the logins of the Mac.
 - **Linux hosts only.** macOS and Windows hosts do not work.
+- **A Mac that cannot reach GitHub** cannot install the runtime. See [The first runtime download](#the-first-runtime-download).
