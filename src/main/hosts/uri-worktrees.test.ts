@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BranchDetails } from '@shared/branches';
 import type { Worktree } from '@shared/worktrees';
 import { uriWorktrees } from './uri-worktrees';
-import type { HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
 
 const worktree = (path: string, isMain = false): Worktree => ({ path, head: 'abc', isMain, isBare: false, locked: false, prunable: false });
@@ -24,9 +24,24 @@ function fakeWorktrees(root: string): HostWorktrees {
     } as unknown as HostWorktrees;
 }
 
+/** The git groups of a fake host. These tests do not use them. */
+const noGit = { changes: {} as HostChanges, checkpoints: {} as HostCheckpoints };
+
 function setup() {
-    const local = { id: 'local', state: 'connected', terminals: {} as HostTerminals, worktrees: fakeWorktrees('/Users/me/app') } satisfies WorkspaceHost;
-    const remote = { id: 'build-1', state: 'connected', terminals: {} as HostTerminals, worktrees: fakeWorktrees('/home/me/api') } satisfies WorkspaceHost;
+    const local = {
+        id: 'local',
+        state: 'connected',
+        terminals: {} as HostTerminals,
+        worktrees: fakeWorktrees('/Users/me/app'),
+        ...noGit
+    } satisfies WorkspaceHost;
+    const remote = {
+        id: 'build-1',
+        state: 'connected',
+        terminals: {} as HostTerminals,
+        worktrees: fakeWorktrees('/home/me/api'),
+        ...noGit
+    } satisfies WorkspaceHost;
     const hosts = new WorkspaceHostRegistry(local, () => [remote]);
     return { local, remote, worktrees: uriWorktrees(hosts) };
 }

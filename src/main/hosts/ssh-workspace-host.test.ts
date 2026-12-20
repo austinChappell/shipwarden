@@ -21,7 +21,7 @@ import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from 
 import { listSocketsScript, parseSockets } from './outdated-daemon';
 import { retryDelay, SshWorkspaceHost, worktreeProxy, type HostCarryOver, type HostTiming } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
-import type { HostTerminals, HostWorktrees } from './workspace-host';
+import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
 
 const TOKEN = 'b'.repeat(48);
@@ -278,7 +278,7 @@ const FAST: Partial<HostTiming> = {
 
 function fakeLocal(): LocalWorkspaceHost {
     const terminals = { list: async () => [], isConnected: () => true } as unknown as HostTerminals;
-    return new LocalWorkspaceHost({ terminals, worktrees: {} as HostWorktrees });
+    return new LocalWorkspaceHost({ terminals, worktrees: {} as HostWorktrees, changes: {} as HostChanges, checkpoints: {} as HostCheckpoints });
 }
 
 describe('SshWorkspaceHost', () => {
