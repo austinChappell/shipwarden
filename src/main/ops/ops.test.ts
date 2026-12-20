@@ -107,9 +107,10 @@ const TEST_AGENTS = [
 ];
 
 const REMOTE_REPO = 'sw-ssh://build-1/home/me/src/api';
+const REMOTE_WORKTREE = 'sw-ssh://build-1/home/me/.shipwarden/worktrees/api/fix';
 const remoteWorktrees: McpWorktree[] = [
     { path: REMOTE_REPO, branch: 'main', name: 'main', repo: REMOTE_REPO, isMain: true, agents: [] },
-    { path: 'sw-ssh://build-1/home/me/.shipwarden/worktrees/api/fix', branch: 'fix', name: 'fix', repo: REMOTE_REPO, isMain: false, agents: [] }
+    { path: REMOTE_WORKTREE, branch: 'fix', name: 'fix', repo: REMOTE_REPO, isMain: false, agents: [] }
 ];
 
 function group(change: Partial<PrGroup> = {}): PrGroup {
@@ -217,7 +218,9 @@ function setup(options: SetupOptions = {}) {
             connections: async () => [{ id: 'c1', name: 'ClickUp' }]
         },
         pullRequests: {
-            branchStatus: async worktree => (worktree === '/w/app/login' ? ({ pullRequest: { number: 7, ...options.branchPullRequest } } as never) : null),
+            // The branch of the remote worktree has a pull request too: the app reads its branch on the host.
+            branchStatus: async worktree =>
+                worktree === '/w/app/login' || worktree === REMOTE_WORKTREE ? ({ pullRequest: { number: 7, ...options.branchPullRequest } } as never) : null,
             repoOf: async () => ({ owner: 'o', name: 'app' }),
             list: async () => [],
             get: async (target, number) => {
@@ -1714,17 +1717,35 @@ describe('remote repositories and worktrees', () => {
         expect(pages.filter(page => page.action !== 'agent.dialog')).toEqual([]);
     });
 
-    it('refuses git operations on a remote repository or worktree before the approval', async () => {
-        const { run, approvals, prCalls } = setup({ remote: true });
-        await expect(run('pr.get', {}, remoteWorktree)).rejects.toThrow('Pull requests and reviews: Not available for remote worktrees yet');
-        await expect(run('pr.list', { repo: REMOTE_REPO })).rejects.toThrow('"/home/me/src/api" is on the SSH host "build-1"');
-        await expect(run('pr.merge', { number: 7 }, remoteWorktree)).rejects.toThrow('Not available for remote worktrees yet');
-        await expect(run('review.run', { number: 7 }, remoteWorktree)).rejects.toThrow('Not available for remote worktrees yet');
-        await expect(run('task.pr.link', { task: 't1' }, remoteWorktree)).rejects.toThrow(
-            'The pull request of a branch: Not available for remote worktrees yet'
-        );
+    it('reads the pull request and the checks of the branch of a remote worktree', async () => {
+        const { run, approvals, prCalls } = setup({ remote: true, pullRequest: { ...pullRequest, reviews: [], issueComments: [] } as PullRequest });
+        const result = await run('pr.get', {}, REMOTE_WORKTREE);
+        expect(result.message).toContain('#7  Add login');
+        expect((await run('pr.checks', {}, REMOTE_WORKTREE)).message).toBeTruthy();
+        expect(prCalls).toEqual([`get ${REMOTE_WORKTREE} #7`, `get ${REMOTE_WORKTREE} #7`]);
         expect(approvals).toEqual([]);
-        expect(prCalls).toEqual([]);
+    });
+
+    it('lists the pull requests of a remote repository', async () => {
+        const { run } = setup({ remote: true });
+        expect(await run('pr.list', { repo: REMOTE_REPO })).toMatchObject({ repository: 'o/app', message: 'No open pull requests in api.' });
+        expect(await run('pr.list', { repo: 'api' })).toMatchObject({ repository: 'o/app' });
+    });
+
+    it('merges and reviews the pull request of a remote worktree after the approval', async () => {
+        const { run, approvals, prCalls, pages } = setup({ remote: true });
+        await run('pr.merge', { number: 7, method: 'squash' }, REMOTE_WORKTREE);
+        expect(approvals.at(-1)).toMatchObject({ tool: 'pr.merge', once: true });
+        expect(prCalls).toContain('merge #7 abc squash');
+        await run('review.run', {}, REMOTE_WORKTREE);
+        expect(approvals.at(-1)).toMatchObject({ tool: 'review.run' });
+        expect(pages).toContainEqual(expect.objectContaining({ action: 'review.run', repo: { owner: 'o', name: 'app' }, number: 7 }));
+    });
+
+    it('links the pull request of the branch of a remote worktree to a task', async () => {
+        const { run, approvals } = setup({ remote: true, branchPullRequest: { url: 'https://github.com/o/app/pull/7' } });
+        expect((await run('task.pr.link', { task: 't1', connection: 'ClickUp' }, REMOTE_WORKTREE)).message).toBe('Linked o/app#7 to ENG-1: Login.');
+        expect(approvals.at(-1)).toMatchObject({ tool: 'task.pr.link' });
     });
 
     it('refuses the chat of a plan whose repositories are all remote before the approval', async () => {

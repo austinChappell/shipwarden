@@ -83,6 +83,7 @@ const CHANGES_METHOD_SET: Record<keyof HostChanges, true> = {
     pullRequestDraftInput: true,
     worktreeFiles: true,
     defaultBranch: true,
+    repoCommand: true,
     rebase: true,
     rebaseCheck: true,
     rebaseContinue: true,

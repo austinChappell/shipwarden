@@ -1,4 +1,3 @@
-import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -75,6 +74,7 @@ import {
     type BbStep,
     type BbUser
 } from './bitbucket-mapping';
+import { localGit, originForCache, type RunGit } from '../git/repo-git';
 
 /** The diff view does not load file versions that are larger than this limit. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -87,18 +87,6 @@ const LIST_FIELDS = `fields=${encodeURIComponent('+values.participants,+values.r
 
 /** The largest number of workspaces that the Review view and the Dashboard read without a scope. */
 const MAX_WORKSPACES = 10;
-
-function git(cwd: string, args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile('git', args, { cwd }, (error, stdout, stderr) => {
-            if (error) {
-                reject(new Error(`The command "git ${args.join(' ')}" failed: ${(stderr || error.message).trim()}`));
-            } else {
-                resolve(stdout.trim());
-            }
-        });
-    });
-}
 
 /** A repository with its API path and its data from Bitbucket. */
 interface ResolvedRepo {
@@ -171,13 +159,15 @@ export class BitbucketService implements SourceHost {
 
     constructor(
         private readonly client: BitbucketClient,
-        private readonly readRemote: (root: string) => Promise<string> = root => git(root, ['remote', 'get-url', 'origin'])
+        private readonly readRemote: (root: string) => Promise<string> = root => localGit(root, ['remote', 'get-url', 'origin']),
+        /** Runs git on the host of the worktree. */
+        private readonly git: RunGit = localGit
     ) {}
 
     /** Returns the Bitbucket repository of a worktree from its "origin" remote. Returns null for other remotes. */
     async repoFor(root: string): Promise<BitbucketRepoRef | null> {
         if (!this.remotes.has(root)) {
-            const url = await this.readRemote(root).catch(() => '');
+            const url = await originForCache(this.readRemote, root);
             this.remotes.set(root, parseBitbucketRemote(url) ?? null);
         }
         return this.remotes.get(root)!;
@@ -369,8 +359,8 @@ export class BitbucketService implements SourceHost {
         const ref = await this.repoFor(root);
         if (!ref) return null;
         const repo = await this.resolve(root);
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        const localSha = await git(root, ['rev-parse', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const localSha = await this.git(root, ['rev-parse', 'HEAD']);
         let pullRequest: PullRequest | null = null;
         if (branch !== 'HEAD') {
             const list = await this.pullRequestPage(
@@ -406,7 +396,7 @@ export class BitbucketService implements SourceHost {
 
     async createPullRequest(root: string, request: NewPullRequest): Promise<number> {
         const repo = await this.resolve(root);
-        const branch = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const branch = await this.git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
         if (branch === 'HEAD') throw new BitbucketError('The worktree has no branch (detached HEAD).', 0);
         const created = await this.client.request<BbPullRequest>('POST', `${repo.api}/pullrequests`, {
             title: request.title,

@@ -1,7 +1,7 @@
 import { parseGitHubRemote, type ForkTarget, type PullRequestInto, type RepoRef } from '@shared/github';
+import { GH_RESOLVED_KEY, originForCache, type RunGit } from '../git/repo-git';
 
-/** Runs git in the folder and returns the output. A failed command rejects. */
-export type RunGit = (cwd: string, args: string[]) => Promise<string>;
+export type { RunGit };
 
 /** The repository that gets the pull requests of a worktree, and the owner of the branches. */
 export interface PullTarget {
@@ -14,7 +14,7 @@ export interface PullTarget {
 }
 
 /** The git config key that `gh repo set-default` writes. The value "base" marks the remote that gets the pull requests. */
-const RESOLVED_KEY = 'gh-resolved';
+const RESOLVED_KEY = GH_RESOLVED_KEY;
 
 export function sameRepo(a: RepoRef, b: RepoRef): boolean {
     return a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase();
@@ -63,7 +63,7 @@ export async function selectedRepo(git: RunGit, root: string): Promise<RepoRef |
  * - "origin" is a fork: the pull requests go to the parent, except when `gh repo set-default` selected the fork.
  */
 export async function resolvePullTarget(git: RunGit, root: string, parentOf: (repo: RepoRef) => Promise<RepoRef | null>): Promise<PullTarget | null> {
-    const origin = parseGitHubRemote(await git(root, ['remote', 'get-url', 'origin']).catch(() => ''));
+    const origin = parseGitHubRemote(await originForCache(folder => git(folder, ['remote', 'get-url', 'origin']), root));
     if (!origin) return null;
     const parent = await parentOf(origin);
     if (!parent) return { repo: origin, headOwner: origin.owner };

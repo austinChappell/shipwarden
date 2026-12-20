@@ -255,6 +255,7 @@ describe('the results of the git changes and checkpoint methods', () => {
             pullRequestDraftInput: () => service.pullRequestDraftInput(repo),
             worktreeFiles: () => service.worktreeFiles(repo, [{ path: repo, branch: 'feature' } as never]),
             defaultBranch: () => service.defaultBranch(repo),
+            repoCommand: () => service.repoCommand(repo, ['remote', 'get-url', 'origin']),
             discard: () => service.discard(repo, ['new.txt']),
             commit: () => service.commit(repo, 'empty', true),
             pull: () => service.pull(repo).catch(error => ({ error: String(error) })),
@@ -507,6 +508,11 @@ describe('SshWorkspaceHost', () => {
         await host.changes.stage(uri, ['a.txt']);
         expect(await host.changes.commit(uri, 'first')).toMatchObject({ summary: 'first' });
         expect(await host.changes.lastMessage(uri)).toBe('first');
+        // The code host services read the branch and the remote on the host.
+        git(repo, 'remote', 'add', 'origin', 'git@github.com:acme/api.git');
+        expect(await host.changes.repoCommand(uri, ['remote', 'get-url', 'origin'])).toBe('git@github.com:acme/api.git');
+        expect(await host.changes.repoCommand(uri, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('main');
+        await expect(host.changes.repoCommand(uri, ['remote', 'remove', 'origin'])).rejects.toThrow('ShipWarden does not run this git command');
 
         writeFileSync(join(repo, 'a.txt'), 'two\n');
         const created = await host.checkpoints.create(uri, { session: 's1', kind: 'prompt' });

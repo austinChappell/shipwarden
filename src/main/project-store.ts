@@ -133,10 +133,12 @@ async function plainFolder(folder: string): Promise<string> {
 }
 
 /**
- * Returns the root folder of the main worktree of the repository that contains the folder.
- * Returns undefined when the folder is not in a git repository.
+ * Returns the root folder of the main worktree of the repository that contains the local folder.
+ * Returns undefined when the folder is not in a git repository, or when the folder is on an SSH host.
  */
 export function mainWorktreeRoot(folder: string): Promise<string | undefined> {
+    // A folder on an SSH host has no git on this Mac. The host finds its repository (`remoteRepoRoot`).
+    if (isRemoteWorkspacePath(folder)) return Promise.resolve(undefined);
     return new Promise(resolve => {
         // The common git directory is the .git folder of the main worktree, also when the folder is in a linked worktree.
         execFile('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: folder }, (error, stdout) => {

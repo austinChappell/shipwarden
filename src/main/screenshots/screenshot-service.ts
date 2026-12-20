@@ -1,4 +1,3 @@
-import { execFile } from 'child_process';
 import {
     pageUrl,
     parseWait,
@@ -13,18 +12,13 @@ import {
     type ScreenshotState
 } from '@shared/screenshots';
 import type { CaptureOptions } from '../browser/browser-views';
+import { localGit, type RunGit } from '../git/repo-git';
 import type { SourceHost } from '../source-host';
 import { mergeCapture, type ScreenshotStore } from './screenshot-store';
 import type { UploadFile } from './screenshot-upload';
 
-function git(cwd: string, args: string[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile('git', args, { cwd, timeout: 10000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
-    });
-}
-
 /** The branch of a worktree, or "HEAD" for a detached HEAD. */
-function branchOf(worktree: string): Promise<string> {
+function branchOf(git: RunGit, worktree: string): Promise<string> {
     return git(worktree, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => 'HEAD');
 }
 
@@ -42,6 +36,8 @@ export interface ScreenshotServiceOptions {
     hostFor(worktree: string): Promise<SourceHost>;
     /** Tells the page the progress of a capture. */
     onProgress(progress: ScreenshotProgress): void;
+    /** Runs git on the host of the worktree. The default runs git on this Mac. */
+    git?: RunGit;
 }
 
 /**
@@ -57,9 +53,13 @@ export class ScreenshotService {
 
     constructor(private readonly options: ScreenshotServiceOptions) {}
 
+    private get git(): RunGit {
+        return this.options.git ?? localGit;
+    }
+
     async state(worktree: unknown): Promise<ScreenshotState> {
         const { root, repo, branch } = await this.resolve(worktree);
-        const baseBranch = await branchOf(repo);
+        const baseBranch = await branchOf(this.git, repo);
         return { repo, branch, baseBranch, isMain: root === repo, set: await this.options.store.read(repo, branch) };
     }
 
@@ -72,8 +72,8 @@ export class ScreenshotService {
         this.running.add(root);
         try {
             const source = side === 'branch' ? root : repo;
-            const sourceBranch = await branchOf(source);
-            const sha = await git(source, ['rev-parse', 'HEAD']);
+            const sourceBranch = await branchOf(this.git, source);
+            const sha = await this.git(source, ['rev-parse', 'HEAD']);
             const width = viewportWidthOf(settings);
             const wait = parseWait(settings.wait);
             const shots = new Map<string, ScreenshotShot>();
@@ -92,7 +92,7 @@ export class ScreenshotService {
             }
             const set = mergeCapture(await this.options.store.read(repo, branch), settings.pages, width, side, shots);
             await this.options.store.write(repo, branch, set);
-            return { repo, branch, baseBranch: await branchOf(repo), isMain: root === repo, set };
+            return { repo, branch, baseBranch: await branchOf(this.git, repo), isMain: root === repo, set };
         } finally {
             this.running.delete(root);
         }
@@ -147,6 +147,6 @@ export class ScreenshotService {
     private async resolve(worktree: unknown): Promise<{ root: string; repo: string; branch: string }> {
         const root = await this.options.checkWorktree(worktree);
         const repo = (await this.options.repoOf(root)) ?? root;
-        return { root, repo, branch: await branchOf(root) };
+        return { root, repo, branch: await branchOf(this.git, root) };
     }
 }

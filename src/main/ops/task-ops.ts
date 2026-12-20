@@ -16,7 +16,7 @@ import {
 } from '@shared/tasks';
 import { CliError } from '../cli/cli-server';
 import { clip, MAX_COMMENTS, matchStatus, taskSummary, type McpWorktree } from '../mcp/tools';
-import { refuseRemote, type OpCall, type OpHandler } from './ops-runner';
+import type { OpCall, OpHandler } from './ops-runner';
 
 /** The most tasks that task.list returns. */
 const MAX_LIST = 100;
@@ -87,7 +87,6 @@ async function pullRequestToLink(call: OpCall): Promise<{ ref: { repo: RepoRef; 
     const wanted = call.text('pr');
     if (!wanted) {
         const worktree = await call.target();
-        refuseRemote(worktree.path, 'The pull request of a branch');
         const pr = (await call.service.pullRequests.branchStatus(worktree.path).catch(() => null))?.pullRequest;
         const ref = pr ? parsePullRequestLink(pr.url) : undefined;
         if (!pr || !ref) {

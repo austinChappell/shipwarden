@@ -63,6 +63,7 @@ export const CHANGES_PATHS: PathArgs<HostChanges> = {
     pullRequestDraftInput: worktree => [worktree],
     worktreeFiles: (repo, worktrees) => [repo, ...worktrees.map(worktree => worktree.path)],
     defaultBranch: worktree => [worktree],
+    repoCommand: worktree => [worktree],
     rebase: worktree => [worktree],
     rebaseCheck: worktree => [worktree],
     rebaseContinue: worktree => [worktree],

@@ -105,6 +105,49 @@ describe('ReviewProviders', () => {
         expect(await providers.githubRepoFor('/work/shop')).toBeNull();
     });
 
+    it('reads the remote of a remote worktree with git, and tries again after a failed read on the host', async () => {
+        const calls: string[] = [];
+        let online = false;
+        const providers = new ReviewProviders({
+            file: join(folder, 'providers.json'),
+            secretsFile: join(folder, 'secrets.json'),
+            ready: Promise.resolve(),
+            legacyReviewOwners: async () => undefined,
+            onChanged: () => undefined,
+            projectRepos: async () => [],
+            git: async (cwd, args) => {
+                calls.push(`${cwd}: git ${args.join(' ')}`);
+                if (!online) throw new Error('The host "build-1" is offline.');
+                return 'git@github.com:acme/api.git';
+            }
+        });
+        const remote = 'sw-ssh://build-1/home/me/api';
+        await expect(providers.repoFor(remote)).rejects.toThrow('offline');
+        online = true;
+        expect(await providers.repoFor(remote)).toEqual({ owner: 'acme', name: 'api' });
+        expect(await providers.repoFor(remote)).toEqual({ owner: 'acme', name: 'api' });
+        expect(calls).toEqual([`${remote}: git remote get-url origin`, `${remote}: git remote get-url origin`]);
+    });
+
+    it('keeps an empty remote for a local folder whose read fails', async () => {
+        let reads = 0;
+        const providers = new ReviewProviders({
+            file: join(folder, 'providers.json'),
+            secretsFile: join(folder, 'secrets.json'),
+            ready: Promise.resolve(),
+            legacyReviewOwners: async () => undefined,
+            onChanged: () => undefined,
+            projectRepos: async () => [],
+            git: async () => {
+                reads++;
+                throw new Error('No such remote.');
+            }
+        });
+        expect(await providers.repoFor('/work/plain')).toBeNull();
+        expect(await providers.repoFor('/work/plain')).toBeNull();
+        expect(reads).toBe(1);
+    });
+
     it('selects the GitHub provider whose scope has the owner', async () => {
         const { providers } = await createWithBoth();
         const work = await providers.add('github', 'Work');

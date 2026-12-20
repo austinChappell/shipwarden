@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { RepoRef } from '@shared/github';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { sameRepo } from '../ipc/args';
 
 /** The parts that `ProjectWorktrees` needs. */
@@ -62,9 +63,14 @@ export class ProjectWorktrees {
         return { worktree, absolute };
     }
 
-    /** Returns the main worktree of a project repository whose "origin" remote is the repository. */
+    /**
+     * Returns the main worktree of a project repository of this Mac whose "origin" remote is the repository. A
+     * repository on an SSH host is not in the result: the Review view, the checkouts, and the questions to agents need
+     * the files on this Mac.
+     */
     async localClone(repo: RepoRef): Promise<string | undefined> {
         for (const root of new Set(await this.options.projectRepos())) {
+            if (isRemoteWorkspacePath(root)) continue;
             const ref = await this.options.repoFor(root).catch(() => null);
             if (ref && sameRepo(ref, repo)) {
                 return root;

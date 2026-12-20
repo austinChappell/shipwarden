@@ -1,4 +1,3 @@
-import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import { azureRepoOf, azureRepoRef, parseAzureRemote } from '@shared/azure-devops';
 import { bitbucketRepoOf, bitbucketRepoRef, parseBitbucketRemote } from '@shared/bitbucket';
@@ -40,16 +39,10 @@ import { GitHubClient } from './github/github-client';
 import { GitHubService } from './github/github-service';
 import { GitLabClient } from './gitlab/gitlab-client';
 import { GitLabService } from './gitlab/gitlab-service';
+import { localGit, originForCache, type RunGit } from './git/repo-git';
 import { GitHubHost, type SourceHost } from './source-host';
 import { JsonStore } from './tasks/json-store';
 import { PluginSettings } from './tasks/plugin-settings';
-
-/** Returns the URL of the "origin" remote of a worktree. */
-function originUrl(root: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-        execFile('git', ['remote', 'get-url', 'origin'], { cwd: root, timeout: 10000 }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
-    });
-}
 
 /** The token of a provider is a secret setting with this key. The key is the same as the key of the old Azure DevOps token. */
 const TOKEN_KEY = 'pat';
@@ -135,6 +128,11 @@ export interface ReviewProvidersOptions {
     /** Reads the "origin" remote of a worktree. Tests replace it. */
     readRemote?(root: string): Promise<string>;
     /**
+     * Runs git on the host of a worktree: the branch, the HEAD commit, and the remotes. The default runs git on this Mac.
+     * The app gives `hostGit`, so a `sw-ssh://` worktree runs git on its SSH host.
+     */
+    git?: RunGit;
+    /**
      * Returns the repositories of the projects. Their Azure Repos remotes tell which Azure DevOps organizations to read
      * when a provider has all organizations.
      */
@@ -154,6 +152,8 @@ export class ReviewProviders {
     private readonly secrets: PluginSettings;
     private readonly runtimes = new Map<string, Runtime>();
     private readonly remotes = new Map<string, Promise<string>>();
+    /** Runs git on the host of a worktree. */
+    private readonly git: RunGit;
     /** The GitHub CLI account of each GitHub provider, for the token of its client. */
     private readonly accounts = new Map<string, string | undefined>();
     /** The username of each Bitbucket provider, for the Basic auth of its client. */
@@ -161,6 +161,7 @@ export class ReviewProviders {
     private seeding: Promise<StoredReviewProvider[]> | undefined;
 
     constructor(private readonly options: ReviewProvidersOptions) {
+        this.git = options.git ?? localGit;
         this.store = new JsonStore(options.file, () => ({}));
         this.secrets = new PluginSettings(options.secretsFile);
     }
@@ -682,9 +683,11 @@ export class ReviewProviders {
     private remoteOf(root: string): Promise<string> {
         let remote = this.remotes.get(root);
         if (!remote) {
-            const read = this.options.readRemote ?? originUrl;
-            remote = read(root).catch(() => '');
+            const read = this.options.readRemote ?? ((folder: string) => this.git(folder, ['remote', 'get-url', 'origin']));
+            remote = originForCache(read, root);
             this.remotes.set(root, remote);
+            // A failed read on an SSH host is not kept, so the next call tries again.
+            remote.catch(() => this.remotes.delete(root));
         }
         return remote;
     }
@@ -718,7 +721,7 @@ export class ReviewProviders {
             // The client reads the account at each new token, so a change of the account applies after `reset`.
             this.accounts.set(id, provider.cliAccount);
             const client = new GitHubClient({ ready: this.options.ready, savedToken, cliAccount: () => this.accounts.get(id) });
-            const service = new GitHubService(client);
+            const service = new GitHubService(client, this.git);
             const repoOf = async (target: RepoTarget): Promise<RepoRef> => {
                 if (typeof target === 'object' && target && typeof target.owner === 'string' && typeof target.name === 'string') {
                     return { owner: target.owner, name: target.name };
@@ -733,19 +736,19 @@ export class ReviewProviders {
         } else if (provider.kind === 'gitlab') {
             const baseUrl = provider.baseUrl;
             const client = new GitLabClient({ ready: this.options.ready, savedToken, baseUrl: () => baseUrl });
-            runtime = { kind: 'gitlab', client, host: new GitLabService(client, root => this.remoteOf(root)) };
+            runtime = { kind: 'gitlab', client, host: new GitLabService(client, root => this.remoteOf(root), this.git) };
         } else if (provider.kind === 'gitea') {
             const baseUrl = provider.baseUrl;
             const client = new GiteaClient({ ready: this.options.ready, savedToken, baseUrl: () => baseUrl });
-            runtime = { kind: 'gitea', client, host: new GiteaService(client, root => this.remoteOf(root)) };
+            runtime = { kind: 'gitea', client, host: new GiteaService(client, root => this.remoteOf(root), this.git) };
         } else if (provider.kind === 'bitbucket') {
             // The client reads the username at each new token, so a change of the username applies after `reset`.
             this.usernames.set(id, provider.username);
             const client = new BitbucketClient({ ready: this.options.ready, savedToken, username: () => this.usernames.get(id) });
-            runtime = { kind: 'bitbucket', client, host: new BitbucketService(client, root => this.remoteOf(root)) };
+            runtime = { kind: 'bitbucket', client, host: new BitbucketService(client, root => this.remoteOf(root), this.git) };
         } else {
             const client = new AzureDevOpsClient({ ready: this.options.ready, savedToken });
-            runtime = { kind: 'azure', client, host: new AzureDevOpsService(client) };
+            runtime = { kind: 'azure', client, host: new AzureDevOpsService(client, root => this.git(root, ['remote', 'get-url', 'origin']), this.git) };
         }
         this.runtimes.set(id, runtime);
         return runtime;

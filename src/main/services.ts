@@ -59,6 +59,7 @@ import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
 import { uriWorktrees } from './hosts/uri-worktrees';
 import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
+import { hostGit } from './git/repo-git';
 import { TerminalRouter } from './hosts/terminal-router';
 import { SshHosts } from './hosts/ssh-hosts';
 import { ensureSshControlFolder, sshControlFolder } from './hosts/ssh-args';
@@ -198,7 +199,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         ready: networkReady,
         legacyReviewOwners: async () => (await settings.get()).reviewOwners,
         onChanged: () => window.send(IpcChannels.reviewProvidersChanged),
-        projectRepos: async () => (await projects.get()).projects.flatMap(project => project.repos)
+        projectRepos: async () => (await projects.get()).projects.flatMap(project => project.repos),
+        // The remote URL, the branch, and the HEAD commit come from the host of the worktree. The GitHub API calls stay on
+        // this Mac with its token. `hosts` is made below. The providers call git only after `createServices` returns.
+        git: (cwd, args) => hostGit(hosts)(cwd, args)
     });
 
     const tasks = new TaskHost({
@@ -730,7 +734,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         settingsOf: async repo => (await settings.get()).repos[repo]?.screenshots,
         capture: (url, options) => browserViews.capture(url, options),
         hostFor: worktree => reviewProviders.for(worktree),
-        onProgress: progress => window.send(IpcChannels.screenshotsProgress, progress)
+        onProgress: progress => window.send(IpcChannels.screenshotsProgress, progress),
+        git: hostGit(hosts)
     });
 
     /**

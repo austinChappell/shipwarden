@@ -596,9 +596,15 @@ sw-ssh://<host id>/<absolute path on the host>
 - In phase 1, a new remote worktree goes into `~/.shipwarden/worktrees/<repo>` on the host. The parent folder of the
   settings, the setup script, and the teardown script are folders and scripts of the Mac, so a remote worktree does
   not use them yet. The commit graph and the branches buttons do not show for a remote repository.
-- The operations that need git, the files, or the chat on this Mac (`pr_*`, `review_*`, `task_pr_link` without a pull
-  request, and `chat_send` for a project with only remote repositories) refuse a remote repository or worktree before
-  the approval. The plan chat gets only the local repositories.
+- `chat_send` for a project with only remote repositories refuses before the approval. The plan chat gets only the
+  local repositories.
+- Phase 2: the code host services (GitHub, GitLab, Azure DevOps, Bitbucket, and Gitea) and the screenshots read the
+  branch, the HEAD commit, and the remotes through `hostGit` (`src/main/git/repo-git.ts`). It calls `git/repoCommand`
+  on the host of the worktree. That method runs only the commands of the allow list `repoCommandError`. So `pr_*`,
+  `review_*`, `task_pr_link`, and the branch status of the sidebar work for a remote worktree. The API calls stay on
+  the Mac. A failed read on a host is not cached, so the next call tries again when the host connects.
+- The Review view, the review checkouts, `ask_agent` with a repository, and the pull request groups use only the local
+  clones (`ProjectWorktrees.localClone` skips a remote repository).
 
 ### The interface
 

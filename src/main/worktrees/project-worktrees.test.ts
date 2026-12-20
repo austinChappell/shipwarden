@@ -75,6 +75,13 @@ describe('ProjectWorktrees.localClone', () => {
         });
         await expect(projectWorktrees.localClone({ owner: 'acme', name: 'web' })).resolves.toBe('/code/web');
     });
+    it('ignores a repository on an SSH host', async () => {
+        const { projectWorktrees } = service({
+            projectRepos: async () => ['sw-ssh://build-1/home/me/api', '/code/api'],
+            repoFor: async () => ({ owner: 'acme', name: 'api' })
+        });
+        await expect(projectWorktrees.localClone({ owner: 'acme', name: 'api' })).resolves.toBe('/code/api');
+    });
 });
 
 describe('ProjectWorktrees.repoOf', () => {

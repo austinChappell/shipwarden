@@ -1335,8 +1335,10 @@ with the services of today, and a `sw-ssh://<host id>/<path>` URI goes to its `S
 knows the host of each session ID. `uriWorktrees` wraps the worktree methods, so the page and the stores keep one key
 for each repository and worktree.
 
-- An operation that needs git, the files, or the chat on the Mac calls `refuseRemote` before the approval. The error is
-  "Not available for remote worktrees yet".
+- `chat.send` refuses a plan whose repositories are all remote before the approval. The error is "Not available for
+  remote worktrees yet".
+- The code host services read the branch and the remote URL of a worktree with `hostGit` (`src/main/git/repo-git.ts`):
+  `git/repoCommand` on the host, with an allow list of commands. The GitHub API calls stay on the Mac.
 - `checkRemoteAgent` refuses an agent when the host is not connected, or when the last check did not find the agent.
 - A remote session gets the hook files of the host (`remoteSessionCommand`) and no MCP config. The process list, the
   stale shell closer, and the checkpoints use only the local sessions.
