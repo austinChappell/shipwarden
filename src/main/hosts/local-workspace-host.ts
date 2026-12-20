@@ -1,5 +1,5 @@
 import { isRemoteWorkspacePath, LOCAL_HOST } from '@shared/workspace-path';
-import type { HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /**
  * For each method of a service, a function that returns the path arguments of a call. The guard checks only these
@@ -41,6 +41,48 @@ export const WORKTREE_PATHS: PathArgs<HostWorktrees> = {
     copyIgnored: (repoPath, worktreePath) => [repoPath, worktreePath]
 };
 
+/** The path arguments of the git changes methods. The first argument is the worktree. `worktreeFiles` gets the repository. */
+export const CHANGES_PATHS: PathArgs<HostChanges> = {
+    fetch: worktree => [worktree],
+    status: worktree => [worktree],
+    rebaseState: worktree => [worktree],
+    stage: worktree => [worktree],
+    unstage: worktree => [worktree],
+    contents: worktree => [worktree],
+    branchDiff: worktree => [worktree],
+    branchContents: worktree => [worktree],
+    blame: worktree => [worktree],
+    fileHistory: worktree => [worktree],
+    commitFileContents: worktree => [worktree],
+    commit: worktree => [worktree],
+    log: worktree => [worktree],
+    lastMessage: worktree => [worktree],
+    discard: worktree => [worktree],
+    pull: worktree => [worktree],
+    commitDraftInput: worktree => [worktree],
+    pullRequestDraftInput: worktree => [worktree],
+    worktreeFiles: (repo, worktrees) => [repo, ...worktrees.map(worktree => worktree.path)],
+    defaultBranch: worktree => [worktree],
+    rebase: worktree => [worktree],
+    rebaseCheck: worktree => [worktree],
+    rebaseContinue: worktree => [worktree],
+    rebaseSkip: worktree => [worktree],
+    rebaseAbort: worktree => [worktree],
+    rebaseConflictInput: worktree => [worktree],
+    pushWithLease: worktree => [worktree],
+    push: worktree => [worktree]
+};
+
+/** The path arguments of the checkpoint functions. A ref, a session, and the options are not paths. */
+export const CHECKPOINT_PATHS: PathArgs<HostCheckpoints> = {
+    create: cwd => [cwd],
+    list: cwd => [cwd],
+    preview: cwd => [cwd],
+    rewind: cwd => [cwd],
+    removeWorktree: (repo, worktree) => [repo, worktree],
+    prune: repo => [repo]
+};
+
 /** The terminal methods that do not return a Promise. A guard of these methods throws. The other methods reject. */
 const SYNC_TERMINAL_METHODS = new Set(['write', 'resize', 'isConnected']);
 
@@ -74,15 +116,22 @@ export function localOnly<T extends object>(target: T, group: string, paths: Par
     });
 }
 
-/** The services of this Mac. It uses the PTY host client and the worktree service of the app, with no change in behavior. */
+/**
+ * The services of this Mac. It uses the PTY host client, the worktree service, the git changes service, and the
+ * checkpoint functions of the app, with no change in behavior.
+ */
 export class LocalWorkspaceHost implements WorkspaceHost {
     readonly id = LOCAL_HOST;
     readonly state = 'connected' as const;
     readonly terminals: HostTerminals;
     readonly worktrees: HostWorktrees;
+    readonly changes: HostChanges;
+    readonly checkpoints: HostCheckpoints;
 
-    constructor(services: { terminals: HostTerminals; worktrees: HostWorktrees }) {
+    constructor(services: { terminals: HostTerminals; worktrees: HostWorktrees; changes: HostChanges; checkpoints: HostCheckpoints }) {
         this.terminals = localOnly(services.terminals, 'terminals', TERMINAL_PATHS, SYNC_TERMINAL_METHODS);
         this.worktrees = localOnly(services.worktrees, 'worktrees', WORKTREE_PATHS);
+        this.changes = localOnly(services.changes, 'git changes', CHANGES_PATHS);
+        this.checkpoints = localOnly(services.checkpoints, 'checkpoints', CHECKPOINT_PATHS);
     }
 }

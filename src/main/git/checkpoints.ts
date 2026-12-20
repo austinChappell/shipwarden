@@ -417,3 +417,18 @@ export async function pruneCheckpoints(repo: string, now = Date.now()): Promise<
     }
     return deleteRefs(repo, doomed);
 }
+
+/**
+ * The checkpoint functions of one host (`WorkspaceHost.checkpoints`). Each function takes the path of a worktree or a
+ * repository on that host as its first argument.
+ */
+export const checkpointApi = {
+    create: createCheckpoint,
+    list: listCheckpoints,
+    preview: previewRewind,
+    rewind: rewindToCheckpoint,
+    removeWorktree: removeWorktreeCheckpoints,
+    prune: pruneCheckpoints
+};
+
+export type CheckpointApi = typeof checkpointApi;

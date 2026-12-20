@@ -2,16 +2,17 @@ import { posix } from 'path';
 import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
-import { LOCAL_HOST, parseWorkspacePath, workspacePath } from '@shared/workspace-path';
+import { LOCAL_HOST, parseWorkspacePath, REMOTE_NOT_AVAILABLE, workspacePath } from '@shared/workspace-path';
 import { AGENT_KEY_ENV, maxSocketPathBytes, runtimeSocketFolder, WORKTREE_METHODS, worktreeMethod, type RuntimeHello } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import type { TerminalEvents } from '../terminal/terminal-manager';
+import { CHANGES_PATHS, CHECKPOINT_PATHS } from './local-workspace-host';
 import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import { shellQuote } from './ssh-args';
 import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
-import type { HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /** The time between two `hello` pings on a connected link. */
 export const PING_INTERVAL_MS = 30_000;
@@ -125,6 +126,18 @@ export function worktreeProxy(request: (method: string, params: unknown[]) => Pr
 }
 
 /**
+ * Returns a group of methods that a host does not have yet. Each method rejects with `REMOTE_NOT_AVAILABLE`.
+ * `methods` gives the names of the methods.
+ */
+export function unavailableGroup<T>(methods: readonly string[]): T {
+    const group: Record<string, () => Promise<never>> = {};
+    for (const name of methods) {
+        group[name] = () => Promise.reject(new Error(REMOTE_NOT_AVAILABLE));
+    }
+    return group as T;
+}
+
+/**
  * The services of one SSH host (`docs/ssh-hosts-design.md`, sections 5, 6, and 8). The terminals and the worktrees use
  * one JSON-RPC connection on the stdin and stdout of `ssh host swr connect`. Large data uses a second `ssh` command on
  * the same ControlMaster.
@@ -140,6 +153,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly id: string;
     readonly terminals: HostTerminals;
     readonly worktrees: HostWorktrees;
+    /** The git changes. The runtime does not run them yet, so each method rejects with `REMOTE_NOT_AVAILABLE`. */
+    readonly changes = unavailableGroup<HostChanges>(Object.keys(CHANGES_PATHS));
+    /** The checkpoints. The runtime does not run them yet, so each method rejects with `REMOTE_NOT_AVAILABLE`. */
+    readonly checkpoints = unavailableGroup<HostCheckpoints>(Object.keys(CHECKPOINT_PATHS));
     /** The `hello` answer of the daemon on the last connection. */
     hello: RuntimeHello | undefined;
     /** Why the last try failed, or why the link dropped. */

@@ -53,7 +53,7 @@ import { StaleShellCloser } from './terminal/stale-shells';
 import { bundlePathOf, UpdateService } from './updates/update-service';
 import { findPullRequestTemplate, GitChangesService } from './git/git-changes-service';
 import { CheckpointRecorder } from './git/checkpoint-recorder';
-import { createCheckpoint, pruneCheckpoints } from './git/checkpoints';
+import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
@@ -264,14 +264,21 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         // A checkpoint runs git on this Mac, so a worktree on an SSH host gets none. Only the local host: a list of the
         // SSH hosts at each agent turn is a round trip with no use.
         session: async id => shellAgents.annotate(await localSessions()).find(session => session.id === id),
-        create: createCheckpoint,
+        create: (cwd, input) => {
+            const { host, path } = hosts.resolve(cwd);
+            return host.checkpoints.create(path, input);
+        },
         onSaved: cwd => window.send(IpcChannels.checkpointsChanged, cwd)
     });
     /** Removes the checkpoints that are older than 7 days. It runs one time, at the start of the app. */
     const pruneOldCheckpoints = async () => {
         const repos = new Set((await projects.get()).projects.flatMap(project => project.repos));
         for (const repo of repos) {
-            await pruneCheckpoints(repo).catch(error => console.warn(`[checkpoints] The cleanup of ${repo} failed: ${String(error)}`));
+            const prune = async () => {
+                const { host, path } = hosts.resolve(repo);
+                await host.checkpoints.prune(path);
+            };
+            await prune().catch(error => console.warn(`[checkpoints] The cleanup of ${repo} failed: ${String(error)}`));
         }
     };
 
@@ -325,13 +332,16 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         };
     }
 
+    /** The git changes of the local worktrees: status, stage, commit, and push. */
+    const gitChanges = new GitChangesService(file => shell.trashItem(file));
+
     /**
      * The machines that have worktrees (`docs/ssh-hosts-design.md`, section 8). A local path goes to the local host,
-     * which uses the PTY host and the worktree service above. The SSH hosts come from `hosts.json`. Without hosts in
-     * the file, the app opens no SSH connection.
+     * which uses the PTY host, the worktree service, the git changes, and the checkpoint functions above. The SSH hosts
+     * come from `hosts.json`. Without hosts in the file, the app opens no SSH connection.
      */
     const hostStore = new HostStore(join(userData, 'hosts.json'));
-    const localHost = new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees });
+    const localHost = new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees, changes: gitChanges, checkpoints: checkpointApi });
     const terminalRouter = new TerminalRouter(localHost);
     /** The runtime packages for the SSH hosts, from the GitHub release of this app version. */
     const hostRuntimes = new HostRuntimeStore({
@@ -434,9 +444,6 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         onState: state => window.send(IpcChannels.updatesChanged, state),
         quit: () => app.quit()
     });
-
-    /** The local git changes of the worktrees: status, stage, commit and push. */
-    const gitChanges = new GitChangesService(file => shell.trashItem(file));
 
     /** The processes and ports of the worktrees. */
     const processes = new ProcessService({ sessions: () => localSessions(), hostPids: () => ptyHost.hostPids() });
@@ -868,7 +875,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             overlap: async caller => {
                 const repo = await projectWorktrees.repoOf(caller);
                 if (!repo) return undefined;
-                const files = await gitChanges.worktreeFiles(repo, await listWorktrees(repo));
+                const { host, path } = hosts.resolve(repo);
+                const files = await host.changes.worktreeFiles(path, await listWorktrees(repo));
                 return findOverlaps(files)[caller];
             },
             ask: async (target, prompt, { timeoutMs, signal }) => {
@@ -1077,7 +1085,6 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         reviewProviders,
         tasks,
         updates,
-        gitChanges,
         processes,
         shellAgents,
         terminalSessions,

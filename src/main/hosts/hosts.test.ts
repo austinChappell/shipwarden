@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalSession } from '@shared/terminal';
 import { HostStore } from './host-store';
 import { LocalWorkspaceHost, localOnly } from './local-workspace-host';
-import type { HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
+import { CHANGES_PATHS, CHECKPOINT_PATHS } from './local-workspace-host';
+import { unavailableGroup } from './ssh-workspace-host';
+import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
 
 function fakeTerminals(): HostTerminals {
@@ -30,11 +33,28 @@ function fakeWorktrees(): HostWorktrees {
     } as unknown as HostWorktrees;
 }
 
+function fakeChanges(): HostChanges {
+    return {
+        status: vi.fn(async () => ({ files: [] })),
+        worktreeFiles: vi.fn(async () => [])
+    } as unknown as HostChanges;
+}
+
+function fakeCheckpoints(): HostCheckpoints {
+    return {
+        list: vi.fn(async () => []),
+        removeWorktree: vi.fn(async () => 0)
+    } as unknown as HostCheckpoints;
+}
+
+/** The git groups of a fake host. The tests of the terminals and the worktrees do not use them. */
+const noGit = () => ({ changes: fakeChanges(), checkpoints: fakeCheckpoints() });
+
 describe('LocalWorkspaceHost', () => {
     it('calls the local services with local paths', async () => {
         const terminals = fakeTerminals();
         const worktrees = fakeWorktrees();
-        const host = new LocalWorkspaceHost({ terminals, worktrees });
+        const host = new LocalWorkspaceHost({ terminals, worktrees, ...noGit() });
         await host.worktrees.list('/Users/me/app');
         expect(worktrees.list).toHaveBeenCalledWith('/Users/me/app');
         await host.terminals.create({ cwd: '/Users/me/app', title: 'Shell', cols: 80, rows: 24 }, {});
@@ -49,7 +69,7 @@ describe('LocalWorkspaceHost', () => {
     it('rejects a sw-ssh path and does not call the service', async () => {
         const terminals = fakeTerminals();
         const worktrees = fakeWorktrees();
-        const host = new LocalWorkspaceHost({ terminals, worktrees });
+        const host = new LocalWorkspaceHost({ terminals, worktrees, ...noGit() });
         await expect(host.worktrees.list('sw-ssh://h1/home/me/app')).rejects.toThrow(/local worktrees cannot use the path "sw-ssh:\/\/h1\/home\/me\/app"/);
         await expect(host.terminals.create({ cwd: 'sw-ssh://h1/home/me', title: 'Shell', cols: 80, rows: 24 }, {})).rejects.toThrow(/SSH host/);
         await expect(host.terminals.killWorktree('sw-ssh://h1/home/me')).rejects.toThrow(/SSH host/);
@@ -60,7 +80,7 @@ describe('LocalWorkspaceHost', () => {
 
     it('rejects a sw-ssh path in each path argument of the worktree methods', async () => {
         const worktrees = fakeWorktrees();
-        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees });
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees, ...noGit() });
         await expect(host.worktrees.remove('/Users/me/app', 'sw-ssh://h1/home/me/wt')).rejects.toThrow(/SSH host/);
         await expect(host.worktrees.create({ repoPath: '/Users/me/app', branch: 'b' }, 'sw-ssh://h1/home')).rejects.toThrow(/SSH host/);
         await expect(host.terminals.create({ cwd: '/Users/me', worktreePath: 'sw-ssh://h1/home/me', title: 'Shell', cols: 80, rows: 24 }, {})).rejects.toThrow(
@@ -70,12 +90,48 @@ describe('LocalWorkspaceHost', () => {
 
     it('passes a sw-ssh key in terminal input, in a command, and in the env', async () => {
         const terminals = fakeTerminals();
-        const host = new LocalWorkspaceHost({ terminals, worktrees: fakeWorktrees() });
+        const host = new LocalWorkspaceHost({ terminals, worktrees: fakeWorktrees(), ...noGit() });
         host.terminals.write('s1', 'sw-ssh://h1/home');
         expect(terminals.write).toHaveBeenCalledWith('s1', 'sw-ssh://h1/home');
         const options = { cwd: '/Users/me/app', title: 'Agent', cols: 80, rows: 24, command: 'claude "fix sw-ssh://h1/home/me/app"' };
         await host.terminals.create(options, { PROMPT: 'sw-ssh://h1/home' });
         expect(terminals.create).toHaveBeenCalledWith(options, { PROMPT: 'sw-ssh://h1/home' });
+    });
+});
+
+describe('LocalWorkspaceHost git groups', () => {
+    it('calls the git changes and the checkpoints with local paths', async () => {
+        const changes = fakeChanges();
+        const checkpoints = fakeCheckpoints();
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), changes, checkpoints });
+        await host.changes.status('/Users/me/app');
+        expect(changes.status).toHaveBeenCalledWith('/Users/me/app');
+        await host.checkpoints.list('/Users/me/app');
+        expect(checkpoints.list).toHaveBeenCalledWith('/Users/me/app');
+    });
+
+    it('rejects a sw-ssh path and does not call the git changes or the checkpoints', async () => {
+        const changes = fakeChanges();
+        const checkpoints = fakeCheckpoints();
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), changes, checkpoints });
+        await expect(host.changes.status('sw-ssh://h1/home/me/app')).rejects.toThrow(/local git changes cannot use the path/);
+        await expect(host.changes.worktreeFiles('/Users/me/app', [{ path: 'sw-ssh://h1/home/me/wt' } as never])).rejects.toThrow(/SSH host/);
+        await expect(host.checkpoints.list('sw-ssh://h1/home/me/app')).rejects.toThrow(/local checkpoints cannot use the path/);
+        await expect(host.checkpoints.removeWorktree('/Users/me/app', 'sw-ssh://h1/home/me/wt')).rejects.toThrow(/SSH host/);
+        expect(changes.status).not.toHaveBeenCalled();
+        expect(changes.worktreeFiles).not.toHaveBeenCalled();
+        expect(checkpoints.list).not.toHaveBeenCalled();
+        expect(checkpoints.removeWorktree).not.toHaveBeenCalled();
+    });
+});
+
+describe('unavailableGroup', () => {
+    it('gives each git method of an SSH host, and each method rejects with the "not available" text', async () => {
+        const changes = unavailableGroup<HostChanges>(Object.keys(CHANGES_PATHS));
+        const checkpoints = unavailableGroup<HostCheckpoints>(Object.keys(CHECKPOINT_PATHS));
+        expect(Object.keys(changes).sort()).toEqual(Object.keys(CHANGES_PATHS).sort());
+        await expect(changes.status('/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+        await expect(checkpoints.list('/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
     });
 });
 
@@ -107,7 +163,7 @@ describe('localOnly', () => {
 });
 
 describe('WorkspaceHostRegistry', () => {
-    const local = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees() });
+    const local = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), ...noGit() });
 
     it('gives the local host for a local path', () => {
         const hosts = new WorkspaceHostRegistry(local);
@@ -122,7 +178,7 @@ describe('WorkspaceHostRegistry', () => {
     });
 
     it('gives a remote host and the path on it', () => {
-        const remote = { id: 'h1', state: 'connected', terminals: fakeTerminals(), worktrees: fakeWorktrees() } satisfies WorkspaceHost;
+        const remote = { id: 'h1', state: 'connected', terminals: fakeTerminals(), worktrees: fakeWorktrees(), ...noGit() } satisfies WorkspaceHost;
         const hosts = new WorkspaceHostRegistry(local, () => [remote]);
         expect(hosts.resolve('sw-ssh://h1/home/me')).toEqual({ host: remote, path: '/home/me' });
         expect(hosts.all()).toEqual([local, remote]);

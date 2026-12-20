@@ -1,6 +1,8 @@
 import type { HostConnectionState } from '@shared/hosts';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { LOCAL_HOST } from '@shared/workspace-path';
+import type { CheckpointApi } from '../git/checkpoints';
+import type { GitChangesService } from '../git/git-changes-service';
 import type { GitWorktreeService } from '../worktrees/git-worktree-service';
 
 /**
@@ -31,9 +33,15 @@ export interface HostTerminals {
 /** The worktree and branch functions of one host. */
 export type HostWorktrees = Remote<GitWorktreeService>;
 
+/** The git changes of the worktrees of one host: status, diffs, commit, push, and rebase. */
+export type HostChanges = Remote<GitChangesService>;
+
+/** The checkpoints of the agent turns of one host. */
+export type HostCheckpoints = Remote<CheckpointApi>;
+
 /**
  * The services of one machine that has worktrees (`docs/ssh-hosts-design.md`, section 8).
- * This version has only the terminals and the worktrees. Later versions add the git changes, the files, and LSP.
+ * This version has the terminals, the worktrees, the git changes, and the checkpoints. Later versions add the files and LSP.
  */
 export interface WorkspaceHost {
     /** `local` for this Mac. Else the ID of an entry in `hosts.json`. */
@@ -43,6 +51,8 @@ export interface WorkspaceHost {
     readonly home?: string;
     readonly terminals: HostTerminals;
     readonly worktrees: HostWorktrees;
+    readonly changes: HostChanges;
+    readonly checkpoints: HostCheckpoints;
 }
 
 /** All hosts of the app. */

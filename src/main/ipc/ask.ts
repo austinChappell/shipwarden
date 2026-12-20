@@ -19,12 +19,13 @@ import type { PullRequestTask } from '@shared/pr-template';
 import type { TaskLink } from '@shared/tasks';
 import { reviewAgent } from '@shared/review-agent';
 import { agentForRepo, type AgentDefinition } from '@shared/settings';
+import type { HostChanges } from '../hosts/workspace-host';
 import type { Services } from '../services';
 import { repoRefOf } from './args';
 
 type AskIpcDependencies = Pick<
     Services,
-    'askRunner' | 'answers' | 'codeAnswers' | 'projectWorktrees' | 'settings' | 'certificates' | 'shellReady' | 'networkReady' | 'gitChanges' | 'tasks'
+    'askRunner' | 'answers' | 'codeAnswers' | 'projectWorktrees' | 'settings' | 'certificates' | 'shellReady' | 'networkReady' | 'hosts' | 'tasks'
 >;
 
 /** Registers the IPC handlers of the "Ask agent" boxes and their saved answers. */
@@ -87,10 +88,11 @@ async function draft(deps: AskIpcDependencies, request: DraftRequest): Promise<D
     const settings = await deps.settings.get();
     if (request?.kind === 'pullRequestSummary') return summary(deps, request, cwd, agentForRepo(settings, repoPath));
     const draftSettings = resolveDraftSettings(settings.drafts, repoPath ? settings.repos[repoPath]?.drafts : undefined);
+    const { host, path } = deps.hosts.resolve(cwd);
     const prompt =
         request?.kind === 'pullRequest'
-            ? pullRequestDraftPrompt({ ...(await deps.gitChanges.pullRequestDraftInput(cwd)), ...(await linkedTask(deps, cwd)), settings: draftSettings })
-            : commitDraftPrompt({ ...(await deps.gitChanges.commitDraftInput(cwd, request?.amend === true)), settings: draftSettings });
+            ? pullRequestDraftPrompt({ ...(await host.changes.pullRequestDraftInput(path)), ...(await linkedTask(deps, cwd)), settings: draftSettings })
+            : commitDraftPrompt({ ...(await host.changes.commitDraftInput(path, request?.amend === true)), settings: draftSettings });
     const agent = agentForRepo(settings, repoPath);
     const answer = await runPrint(deps, String(request?.id ?? ''), agent, printCommand(agent.command), prompt, cwd);
     const text = cleanDraft(answer);
@@ -112,9 +114,10 @@ async function linkedTask(deps: AskIpcDependencies, worktree: string): Promise<{
 async function summary(deps: AskIpcDependencies, request: DraftRequest, cwd: string, agent: AgentDefinition): Promise<DraftResult> {
     const title = typeof request.pullRequest?.title === 'string' ? request.pullRequest.title : undefined;
     const body = typeof request.pullRequest?.body === 'string' ? request.pullRequest.body : undefined;
-    let git: Awaited<ReturnType<typeof deps.gitChanges.pullRequestDraftInput>> | undefined;
+    let git: Awaited<ReturnType<HostChanges['pullRequestDraftInput']>> | undefined;
     try {
-        git = await deps.gitChanges.pullRequestDraftInput(cwd);
+        const { host, path } = deps.hosts.resolve(cwd);
+        git = await host.changes.pullRequestDraftInput(path);
     } catch (error) {
         if (!title) throw error;
     }
