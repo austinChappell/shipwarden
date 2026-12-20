@@ -5,6 +5,8 @@ import type { ViewRoute } from '@shared/nav-history';
 import type { ProjectsState, PullRepoTarget } from '@shared/projects';
 import type { SplitGroups } from '@shared/panes';
 import type { Worktree } from '@shared/worktrees';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { isRemoteHostConnected, useOnHostConnected } from '../hosts/host-queries';
 import { confirmDialog } from '../components/ConfirmDialog';
 import { pruneLayout, readLayout, writeLayout } from '../layout-store';
 import { keepOpenFileTabs, type TabKey } from './tabs';
@@ -52,6 +54,8 @@ export function useProjects(options: Options) {
     const allRepos = useMemo(() => [...new Set(projects?.projects.flatMap(project => project.repos) ?? [])], [projects]);
     /** The worktrees of each repository, by the root of its main worktree. */
     const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, Worktree[]>>({});
+    const worktreesByRepoRef = useRef(worktreesByRepo);
+    worktreesByRepoRef.current = worktreesByRepo;
     /** All worktrees of the active project. */
     const worktrees = useMemo(() => repos.flatMap(repo => worktreesByRepo[repo] ?? []), [repos, worktreesByRepo]);
     /** True until the first project shows. The first restore shows the saved view and its page, as the user left them. */
@@ -70,6 +74,10 @@ export function useProjects(options: Options) {
                 queryClient.setQueryData([...keyRoots.worktrees, repo], list);
                 return list;
             } catch (err) {
+                // The host of a remote repository can be offline. The sidebar shows the host state, and the list loads
+                // again when the host connects. So the old list stays, with no error. When the host is connected, the
+                // error is not about the connection (for example, the folder is missing), so it shows as for a local repository.
+                if (isRemoteWorkspacePath(repo) && !isRemoteHostConnected(repo)) return worktreesByRepoRef.current[repo] ?? [];
                 setWorktreesByRepo(map => ({ ...map, [repo]: [] }));
                 setError(`${repoLabelRef.current(repo)}: ${errorText(err)}`);
                 return [];
@@ -80,6 +88,9 @@ export function useProjects(options: Options) {
 
     /** Loads the worktrees of all repositories of a project. Returns all of them, in sidebar order. */
     const refreshAll = useCallback(async (repoList: readonly string[]) => (await Promise.all(repoList.map(refreshWorktrees))).flat(), [refreshWorktrees]);
+
+    // The worktrees of a remote repository load again when its host connects.
+    useOnHostConnected(repos, list => void refreshAll(list));
 
     /** The layout key of the project whose saved layout is restored. Until then, the layout is not saved. */
     const restoredKey = useRef<string>(undefined);
@@ -215,6 +226,23 @@ export function useProjects(options: Options) {
     };
 
     /**
+     * Adds the repository of a folder to a project, without a dialog: a local path, or a `sw-ssh://` URI of a folder on
+     * an SSH host. The "Add a folder on a host" dialog and the `project.repo.add` operation use it. Resolves the key of
+     * the new repository, or undefined when the project has it already. Throws the error of the main process.
+     */
+    const addRepoFolder = async (projectId: string, folder: string): Promise<string | undefined> => {
+        const before = projects?.projects.find(item => item.id === projectId)?.repos ?? [];
+        const state = await api.projects.addRepo(projectId, folder);
+        const added = (state.projects.find(item => item.id === projectId)?.repos ?? []).filter(repo => !before.includes(repo));
+        setProjects(state);
+        if (projectId === state.activeId && added.length > 0) {
+            const list = await refreshAll(added);
+            if (!selectedPath && list[0]) setSelectedPath(list[0].path);
+        }
+        return added[0];
+    };
+
+    /**
      * Adds a GitHub repository to a project, with a clone when no project has one. That project becomes active, and
      * the main view stays the same. The clone goes into the code folder. Resolves false when the main process adds no
      * repository. Throws the error of a failed pull.
@@ -307,6 +335,7 @@ export function useProjects(options: Options) {
         refreshWorktrees,
         showProject,
         addRepo,
+        addRepoFolder,
         pullRepo,
         removeRepo,
         switchProject,

@@ -17,6 +17,8 @@ import { CheckpointsPanel } from '../checkpoints/CheckpointsPanel';
 import { ScreenshotsPanel } from '../screenshots/ScreenshotsPanel';
 import type { ScreenshotSettings } from '@shared/screenshots';
 import { moveTabFocus } from '../tablist';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { RemoteNotAvailable } from '../hosts/RemoteNotAvailable';
 import type { OpenMode } from '../app/tabs';
 
 export type PanelTab = 'files' | 'changes' | 'pr' | 'checks' | 'pipelines' | 'processes' | 'checkpoints' | 'screenshots';
@@ -58,6 +60,8 @@ interface Props {
 
 /** The tabs that a folder without git can show. The other tabs need git or a pull request. */
 const NO_GIT_TABS: readonly PanelTab[] = ['files', 'processes'];
+/** The tabs of a worktree on an SSH host. In phase 1 they show "Not available for remote worktrees yet". */
+const REMOTE_TABS: readonly PanelTab[] = ['files', 'changes'];
 
 /** True when the text is the name of a tab of the right panel. */
 export function isPanelTab(value: string | undefined): value is PanelTab {
@@ -94,9 +98,12 @@ export function writePanelTab(tab: PanelTab): void {
 
 /** The right panel: the file explorer, the pull request of the branch and its checks. */
 export function RightPanel(props: Props) {
-    const noGit = props.noGit === true;
+    const remote = isRemoteWorkspacePath(props.root);
+    // Git and the files of an SSH host are not available yet, so a remote worktree loads no changes.
+    const noGit = props.noGit === true || remote;
     // A git tab that the user selected for another worktree shows the files in a folder without git.
-    const tab = noGit && !NO_GIT_TABS.includes(props.tab) ? 'files' : props.tab;
+    const allowed = remote ? REMOTE_TABS : noGit ? NO_GIT_TABS : undefined;
+    const tab = allowed && !allowed.includes(props.tab) ? 'files' : props.tab;
     const status = props.github.status;
     const pr = status?.pullRequest;
     const review = reviewOfUrl(useRunningReviews(), pr?.url);
@@ -135,6 +142,7 @@ export function RightPanel(props: Props) {
         <aside className="explorer" data-tour="rightPanel">
             <div className="panel-tabs" role="tablist" aria-label="Right panel">
                 {tabButton('files', 'Files', <Files size={17} strokeWidth={1.5} />)}
+                {remote && tabButton('changes', 'Changes', <GitCommitVertical size={17} strokeWidth={1.5} />)}
                 {!noGit &&
                     tabButton(
                         'changes',
@@ -159,11 +167,13 @@ export function RightPanel(props: Props) {
                     )}
                 {!noGit && tabButton('checks', 'Checks', <CircleCheck size={17} strokeWidth={1.5} />)}
                 {!noGit && tabButton('pipelines', 'Pipelines of this repository', <Workflow size={17} strokeWidth={1.5} />)}
-                {tabButton('processes', 'Processes and ports', <Plug size={17} strokeWidth={1.5} />)}
+                {!remote && tabButton('processes', 'Processes and ports', <Plug size={17} strokeWidth={1.5} />)}
                 {!noGit && tabButton('checkpoints', 'Checkpoints of the agent turns', <History size={17} strokeWidth={1.5} />)}
                 {!noGit && tabButton('screenshots', 'Screenshots of visual changes', <Camera size={17} strokeWidth={1.5} />)}
             </div>
-            {tab === 'files' && (
+            {remote && tab === 'files' && <RemoteNotAvailable feature="the files" />}
+            {remote && tab === 'changes' && <RemoteNotAvailable feature="the changes" />}
+            {!remote && tab === 'files' && (
                 <FileExplorer
                     key={props.root}
                     root={props.root}
@@ -189,7 +199,7 @@ export function RightPanel(props: Props) {
                     renderAutomations={props.renderPrAutomations}
                 />
             )}
-            {tab === 'changes' && (
+            {!remote && tab === 'changes' && (
                 <ChangesPanel
                     key={props.root}
                     worktree={props.root}

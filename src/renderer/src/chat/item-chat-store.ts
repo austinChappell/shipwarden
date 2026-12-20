@@ -13,7 +13,7 @@ import {
     type ItemChatSubject
 } from '@shared/item-chat';
 import { PlanEditError } from '@shared/plan-edits';
-import type { Plan, PromptRepo } from '@shared/plans';
+import { localPromptRepos, type Plan, type PromptRepo } from '@shared/plans';
 import type { PrGroup } from '@shared/pr-groups';
 import { reportAgentAnswer } from '../agent-answers';
 import { cachedGroup } from '../github/pr-group-store';
@@ -118,8 +118,9 @@ async function stepWorktrees(plan: Plan): Promise<string[]> {
     return [...new Set(wanted.map(item => item.path))].filter(path => existing.has(path));
 }
 
-async function askAboutPlan(run: string, plan: Plan, repos: readonly PromptRepo[], history: ItemChatMessage[], message: string): Promise<Answer> {
-    const worktrees = await stepWorktrees(plan);
+async function askAboutPlan(run: string, plan: Plan, allRepos: readonly PromptRepo[], history: ItemChatMessage[], message: string): Promise<Answer> {
+    const repos = localPromptRepos(allRepos);
+    const worktrees = localPromptRepos((await stepWorktrees(plan)).map(path => ({ path }))).map(item => item.path);
     const prompt = planChatPrompt({ plan, repos, worktrees, history, message });
     const folders = [...new Set([...repos.map(repo => repo.path), ...worktrees])];
     if (!isRun({ kind: 'plan', id: plan.id }, run)) return { text: '' };

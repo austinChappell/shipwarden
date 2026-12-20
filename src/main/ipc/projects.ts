@@ -4,6 +4,7 @@ import { IpcChannels } from '@shared/api';
 import { withoutRepos } from '@shared/factories';
 import { cleanProjectName, type ProjectsState, type PullRepoResult, type PullRepoTarget } from '@shared/projects';
 import { checkRepoRef } from '@shared/review-checkout';
+import { isWorkspacePathKey } from '@shared/workspace-path';
 import type { Services } from '../services';
 import { mainWorktreeRoot } from '../project-store';
 import { cloneRepo, expandHome } from '../repo-clone';
@@ -71,6 +72,13 @@ export function registerProjectIpc({
             return projects.get();
         }
         return projects.addRepo(id, result.filePaths[0]);
+    });
+    ipcMain.handle(IpcChannels.projectsAddRepo, (_event, id: string, folder: string) => {
+        const text = String(folder ?? '').trim();
+        if (!isWorkspacePathKey(text)) {
+            throw new Error(`The folder "${text}" is not an absolute path. Use a path that starts with "/", or a sw-ssh://<host id>/<path> URI.`);
+        }
+        return projects.addRepo(String(id), text);
     });
     ipcMain.handle(IpcChannels.projectsFindRepo, async (_event, repo: unknown) => (await projectWorktrees.localClone(checkRepoRef(repo))) ?? null);
     ipcMain.handle(IpcChannels.projectsPullRepo, async (_event, value: unknown, targetValue: unknown): Promise<PullRepoResult | null> => {

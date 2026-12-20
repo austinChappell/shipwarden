@@ -4,6 +4,7 @@ import {
     cleanProjectName,
     createProject,
     deleteProject,
+    localProjects,
     moveProject,
     moveRepo,
     normalizeProjects,
@@ -30,6 +31,14 @@ const state: ProjectsState = {
 describe('normalizeProjects', () => {
     it('makes a default project when nothing is stored', () => {
         expect(normalizeProjects(undefined, ids())).toEqual({ projects: [{ id: 'id-1', name: 'Default', repos: [] }], activeId: 'id-1' });
+    });
+
+    it('keeps the repositories on SSH hosts, and removes a sw-ssh:// URI that is not valid', () => {
+        const value = {
+            projects: [{ id: 'a', name: 'Work', repos: ['/r/api', 'sw-ssh://build-1/home/me/api', 'sw-ssh://build-1', 'sw-ssh://local/x'] }],
+            activeId: 'a'
+        };
+        expect(normalizeProjects(value, ids()).projects[0].repos).toEqual(['/r/api', 'sw-ssh://build-1/home/me/api']);
     });
 
     it('removes bad entries, duplicate IDs and duplicate or relative repos', () => {
@@ -104,5 +113,24 @@ describe('order changes', () => {
     it('rejects a repository or project that does not exist', () => {
         expect(() => moveRepo(state, 'a', '/r/game', 0)).toThrow(/not in the project/);
         expect(() => moveProject(state, 'x', 0)).toThrow(/does not exist/);
+    });
+});
+
+describe('localProjects', () => {
+    it('removes the repositories on SSH hosts and keeps the local repositories', () => {
+        const mixed: ProjectsState = {
+            projects: [
+                { id: 'a', name: 'Work', repos: ['/r/api', 'sw-ssh://box/home/me/web'] },
+                { id: 'b', name: 'Remote', repos: ['sw-ssh://box/srv/game'] }
+            ],
+            activeId: 'b'
+        };
+        expect(localProjects(mixed)).toEqual({
+            projects: [
+                { id: 'a', name: 'Work', repos: ['/r/api'] },
+                { id: 'b', name: 'Remote', repos: [] }
+            ],
+            activeId: 'b'
+        });
     });
 });
