@@ -584,7 +584,8 @@ export class ReviewProviders {
     /** Returns the Azure DevOps organizations of the Azure Repos remotes of the project repositories. */
     private async projectOrganizations(): Promise<string[]> {
         const repos = (await this.options.projectRepos?.().catch((): string[] => [])) ?? [];
-        const organizations = await Promise.all(repos.map(async root => parseAzureRemote(await this.remoteOf(root))?.organization));
+        // A repository on an offline SSH host gives no organization. It does not stop the other repositories.
+        const organizations = await Promise.all(repos.map(async root => parseAzureRemote(await this.remoteOf(root).catch(() => ''))?.organization));
         return [...new Set(organizations.filter((name): name is string => !!name))];
     }
 
@@ -635,7 +636,8 @@ export class ReviewProviders {
         const [gitlabServers, giteaServers] = await Promise.all([this.gitlabServers(), this.giteaServers()]);
         const guesses = new Set<string>();
         for (const root of roots) {
-            const url = await this.remoteOf(root);
+            // A repository on an offline SSH host gives no guess. It does not stop the other repositories.
+            const url = await this.remoteOf(root).catch(() => '');
             if (!url || parseGitHubRemote(url) || parseAzureRemote(url) || parseBitbucketRemote(url)) continue;
             if (parseGitLabRemote(url, gitlabServers) || parseGiteaRemote(url, giteaServers)) continue;
             const guess = remoteServerGuess(url);
