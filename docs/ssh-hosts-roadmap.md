@@ -14,8 +14,8 @@ connection. The Mac does not need a fast link or a strong CPU.
 | Phase | Name | Status | Size |
 |---|---|---|---|
 | 1 | Terminal-only remote worktrees | Done (#348 to #357) | L |
-| 2 | Git | Next | L |
-| 5 | Agent tools | After phase 2 | M |
+| 2 | Git | Done (#363 to #367, and the docs) | L |
+| 5 | Agent tools | Next | M |
 | 3 | Files | Later | M |
 | 4 | LSP | Later | M |
 | 6 | Background work | Later | M |
@@ -35,7 +35,7 @@ The order is not the order of the numbers. Phase 5 comes before phases 3 and 4 (
 - Agent tabs and shell tabs run on the host and show their hook states.
 - The agents continue to work when the Mac sleeps. The tabs replay their output after a reconnect.
 
-### Phase 2: git
+### Phase 2: git (done)
 
 - The Changes tab, diffs, commit, push, and rebase for remote worktrees.
 - Branch summaries and checkpoints for remote worktrees.
@@ -43,6 +43,9 @@ The order is not the order of the numbers. Phase 5 comes before phases 3 and 4 (
 - "Clone on host": `git clone` runs on the host, so it uses the network link of the host.
 
 With phase 2, the user can review and ship the work of a remote agent from the app.
+
+Differences from the plan: an agent turn on a host does not make a checkpoint yet. The Review view, `ask_agent` with a
+repository, and the PR groups still need a clone on the Mac. The details are in section 11 of the design.
 
 ### Phase 5: agent tools
 
@@ -87,6 +90,17 @@ Test phase 1 on a real host, not only in Docker:
 - A work network with TLS inspection.
 
 The checklist is in the pull request of phase 1 step 10 (#357).
+
+## Before phase 5
+
+Test phase 2 on a real host:
+
+- A commit and a push from the Changes tab.
+- A push that needs a login on the host.
+- A large diff while an agent writes output.
+- A clone of a large repository on the host.
+
+The checklist is in the pull request of phase 2 step 6.
 
 ## After the phases
 
