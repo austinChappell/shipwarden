@@ -1,6 +1,7 @@
 import { clipboard, ClipboardItem, ipcMain, nativeImage } from 'electron';
 import { CTRL_V } from '@shared/shortcuts';
 import { MCP_TOKEN_ENV } from '@shared/mcp';
+import { isRemoteWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { IpcChannels } from '@shared/api';
 import type { CreateTerminalOptions } from '@shared/terminal';
 import { shellIntegrationEnv } from '../agents/shell-integration';
@@ -30,6 +31,15 @@ type TerminalIpcDependencies = Pick<
     | 'opencodeVersions'
 >;
 
+/**
+ * Throws when the folder or the worktree of a new terminal is on an SSH host. Shells and agents in remote worktrees come
+ * in a later version.
+ */
+export function refuseRemoteTerminal(options: Pick<CreateTerminalOptions, 'cwd' | 'worktreePath'>): void {
+    const remote = [options.cwd, options.worktreePath].find(path => typeof path === 'string' && isRemoteWorkspacePath(path));
+    if (remote) throw new Error(`Terminals: ${REMOTE_NOT_AVAILABLE}. "${remote}" is on an SSH host. Open a terminal in a local worktree.`);
+}
+
 /** Registers the IPC handlers of the terminal sessions and the processes of the worktrees. */
 export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
     const { hosts, terminalSizes, shellAgents, remote, processes } = deps;
@@ -38,6 +48,9 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
     ipcMain.handle(IpcChannels.terminalsSettings, () => loadGhosttySettings());
     ipcMain.handle(IpcChannels.terminalsList, deps.terminalSessions);
     ipcMain.handle(IpcChannels.terminalsCreate, async (_event, options: CreateTerminalOptions) => {
+        // The environment below has the variables of this Mac and the MCP token. They must not go to an SSH host. So
+        // this version refuses a terminal on a host, before it issues a token.
+        refuseRemoteTerminal(options);
         // An agent tab gets the MCP server, with a token for its worktree. A failure only leaves out the server.
         const issued = options.isAgent
             ? await deps.mcp.issue(options.command, options.worktreePath).catch(error => {
