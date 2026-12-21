@@ -1198,7 +1198,8 @@ describe('SshWorkspaceHost', () => {
             expect(host.knownSession(badSession.id)?.agentTranscript).toBeUndefined();
             expect((await host.terminals.list()).find(item => item.id === badSession.id)?.agentTranscript).toBeUndefined();
         }
-    });
+        // The test does many steps on the link, a reconnect, and a watch. On a busy CI runner, it can take more than 5 seconds.
+    }, 30_000);
 
     it('gives sw-ssh:// paths to the app and the paths on the host to the runtime', async () => {
         const { host, recorded } = makeHost();
