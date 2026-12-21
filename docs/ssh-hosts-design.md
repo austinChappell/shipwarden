@@ -739,6 +739,9 @@ do:
   a rebase), the runner lists the worktrees of the repository again. When the host does not answer, the step keeps
   its state with a wait text (`hostNoAnswer`). Only a list that loads and does not contain the worktree fails the
   step.
+- The runtime on the host can make a new worktree after the link dropped. So a step that waits for the host after
+  "make the worktree" keeps its branch name. The next try looks for a worktree with that branch in the list of the
+  repository, and uses it. Only when no worktree has the branch does the runner make a new worktree.
 - The timer also checks again the steps that "Continue" or "Try again" sent to an offline host, and the restacks
   that wait for a host (`isHostWait`).
 - The `hello` answer of the runtime gives the time of the host. `SshWorkspaceHost` keeps the difference to the clock

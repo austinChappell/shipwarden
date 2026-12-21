@@ -429,20 +429,27 @@ export class PlanRunner {
         // starts from an experiment branch gets no old base, because that branch is not the target.
         const recordBase = !!baseBranch && baseBranch === pullRequestBaseOf(plan.steps, index, !plan.noStack);
         await this.patchStep(plan.id, step.id, { status: 'running', startedAt: Date.now(), detail: 'ShipWarden is making the branch name.' });
-        const branch = await this.branchName(plan, index, repo, context.branchTemplate);
+        // A pending step with a branch and no worktree kept its branch from a try that a down host stopped. The host
+        // possibly made the worktree before the link dropped, so the step uses the same branch again.
+        const keptBranch = step.branch && !step.worktreePath ? step.branch : undefined;
+        const branch = keptBranch ?? (await this.branchName(plan, index, repo, context.branchTemplate));
         await this.patchStep(plan.id, step.id, { branch, ...(baseBranch ? { baseBranch } : {}), detail: 'ShipWarden is making the worktree.' });
         let worktree: CreatedWorktree;
         try {
-            worktree = await api.worktrees.create({ repoPath: repo, branch, ...(baseBranch ? { baseRef: baseBranch } : {}) });
+            const existing = keptBranch ? (await api.worktrees.list(repo)).find(item => item.branch === keptBranch) : undefined;
+            worktree = existing
+                ? { ...existing, copied: [] }
+                : await api.worktrees.create({ repoPath: repo, branch, ...(baseBranch ? { baseRef: baseBranch } : {}) });
         } catch (error) {
-            // The branch possibly does not exist. A later step must not start from it.
-            await this.patchStep(plan.id, step.id, { branch: undefined, baseBranch: undefined });
             // A host that went down is not a failure. The step is pending again, and the timer starts it after the connect.
+            // The step keeps its branch: the host possibly made the worktree, and the next try uses that worktree.
             const down = await remoteHostDown(repo, repo, 'start');
             if (down) {
                 await this.patchStep(plan.id, step.id, { status: 'pending', startedAt: undefined, detail: down });
                 return;
             }
+            // The branch possibly does not exist. A later step must not start from it.
+            await this.patchStep(plan.id, step.id, { branch: undefined, baseBranch: undefined });
             await this.fail(plan, step, `The worktree was not made: ${errorText(error)}`);
             return;
         }
