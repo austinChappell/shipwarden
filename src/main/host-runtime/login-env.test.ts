@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_ROOT_ENV_KEYS, loginEnvScript, parseLoginEnv, readLoginAgentEnv } from './login-env';
+import { AGENT_ROOT_ENV_KEYS, loginEnvScript, parseLoginEnv, readLoginAgentEnv, runShell } from './login-env';
 
 describe('readLoginAgentEnv', () => {
     it('reads the variables of the login shell between the markers, also after the text of a profile', async () => {
@@ -23,5 +23,27 @@ describe('readLoginAgentEnv', () => {
             env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/tmp/a b', CODEX_HOME: '/tmp/codex' }
         }).toString();
         expect(parseLoginEnv(output, AGENT_ROOT_ENV_KEYS)).toEqual({ CLAUDE_CONFIG_DIR: '/tmp/a b', CODEX_HOME: '/tmp/codex' });
+    });
+});
+
+describe('runShell', () => {
+    it('returns the output of the shell', async () => {
+        expect(await runShell('/bin/sh', ['-c', 'printf hello'], 5000)).toBe('hello');
+    });
+
+    it('stops at the time limit, also when the shell ignores SIGTERM', async () => {
+        const start = Date.now();
+        expect(await runShell('/bin/sh', ['-c', "trap '' TERM; printf early; sleep 30"], 300)).toBe('early');
+        expect(Date.now() - start).toBeLessThan(2000);
+    });
+
+    it('does not wait for a child of the shell that keeps the output open', async () => {
+        const start = Date.now();
+        expect(await runShell('/bin/sh', ['-c', 'sleep 30 & printf done'], 10_000)).toBe('done');
+        expect(Date.now() - start).toBeLessThan(2000);
+    });
+
+    it('gives an empty output when the shell does not exist', async () => {
+        expect(await runShell('/no/such/shell', ['-c', 'true'], 1000)).toBe('');
     });
 });

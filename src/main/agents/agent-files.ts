@@ -28,8 +28,9 @@ export interface HostAgentFiles extends AgentFileIo {
     roots(): AgentFileRoots;
     /**
      * Watches a transcript on the host. `onChange` gets each change. The host watches the file again after a reconnect.
+     * While the host is not connected, the watch starts after the connect, and `onChange` then gets one call.
      * @returns A function that stops the watch.
-     * @throws An `Error` when the host is not connected, or when the runtime cannot watch the file.
+     * @throws An `Error` when the app was never connected to the host, or when the runtime cannot watch the file.
      */
     watch(file: string, onChange: () => void): Promise<() => void>;
 }

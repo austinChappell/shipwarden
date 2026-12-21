@@ -442,11 +442,15 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         sessionRuns: async id => (await localHost.terminals.list()).some(session => session.id === id && !session.exited),
         control: (target, operation) => runSshControl(target, operation),
         onArchitecture: (id, architecture) => hostArchitectures.set(id, architecture),
-        // The search index holds the session text of the host. It must not stay on the Mac.
-        onRemoved: id =>
+        onRemoved: id => {
+            // The search index holds the session text of the host. It must not stay on the Mac.
             void transcriptIndex
                 .removeHost(id)
-                .catch(error => console.warn(`[transcript-index] The rows of the host ${id} were not removed: ${String(error)}`)),
+                .catch(error => console.warn(`[transcript-index] The rows of the host ${id} were not removed: ${String(error)}`));
+            // A new host can get the same ID. Its agents and its CLI must not get the approvals of the removed host.
+            // The MCP host starts later in this function. A remove comes after the start.
+            void mcp.approvals.revokeHost(id).catch(error => console.warn(`[mcp] The approvals of the host ${id} were not removed: ${String(error)}`));
+        },
         onChanged: list => window.send(IpcChannels.hostsChanged, list)
     });
     // Starts the connections of the checked hosts. The app opens no SSH connection without hosts in hosts.json.

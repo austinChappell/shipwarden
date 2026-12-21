@@ -31,6 +31,20 @@ describe('McpApprovalStore', () => {
         expect(await approvals.has('/w/a', 'ask_agent')).toBe(false);
         expect(changed).toHaveBeenLastCalledWith({ '/w/b': ['ask_agent'] });
     });
+
+    it('revokes the approvals of all worktrees of a host, and keeps the other approvals', async () => {
+        const changed = vi.fn();
+        const approvals = store(changed);
+        await approvals.add('sw-ssh://build-1/srv/api', 'create_pull_request');
+        await approvals.add('sw-ssh://build-1/srv/web', 'ask_agent');
+        // An ID that starts with the same text is another host.
+        await approvals.add('sw-ssh://build-10/srv/api', 'ask_agent');
+        await approvals.add('/w/a', 'ask_agent');
+        const left = { 'sw-ssh://build-10/srv/api': ['ask_agent'], '/w/a': ['ask_agent'] };
+        expect(await approvals.revokeHost('build-1')).toEqual(left);
+        expect(await approvals.has('sw-ssh://build-1/srv/api', 'create_pull_request')).toBe(false);
+        expect(changed).toHaveBeenLastCalledWith(left);
+    });
 });
 
 describe('McpApprovalGate', () => {

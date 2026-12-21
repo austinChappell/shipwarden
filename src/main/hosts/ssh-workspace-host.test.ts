@@ -1069,6 +1069,18 @@ describe('SshWorkspaceHost', () => {
         writeFileSync(transcript, '{"d":4}\n', { flag: 'a' });
         await until(() => changes > seen);
         stop();
+
+        // A watch that starts while the link is down starts after the connect, and its listener gets one call.
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        let offlineChanges = 0;
+        const stopOffline = await host.agentFiles.watch(transcript, () => offlineChanges++);
+        await until(() => host.state === 'connected');
+        await until(() => offlineChanges > 0);
+        const seenOffline = offlineChanges;
+        writeFileSync(transcript, '{"e":5}\n', { flag: 'a' });
+        await until(() => offlineChanges > seenOffline);
+        stopOffline();
         await expect(host.agentFiles.watch(join(link.home, 'other.jsonl'), () => undefined)).rejects.toThrow('is not in an agent data folder');
 
         // The transcript of a hook is a path on the host. The app gets its sw-ssh path, in the event and in the list.

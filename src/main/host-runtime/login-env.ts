@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import { userInfo } from 'os';
 import { extractMarkedPath } from '../shell-env';
 
@@ -8,14 +8,54 @@ export const AGENT_ROOT_ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME'] as const;
 /** The longest time of the login shell. A slow profile must not stop the start of the daemon. */
 const LOGIN_SHELL_TIMEOUT_MS = 3000;
 
+/** The time after the exit of the shell for the rest of its output. */
+const EXIT_GRACE_MS = 200;
+
+/** The largest output of the login shell that the function keeps. */
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+
 /** Runs a shell with arguments and returns its output. Returns an empty string when the shell fails. */
 export type RunShell = (shell: string, args: string[], timeoutMs: number) => Promise<string>;
 
-const runShell: RunShell = (shell, args, timeoutMs) =>
+/**
+ * Runs the shell in its own process group. At the end or at the time limit, the function sends SIGKILL to the group
+ * and returns the output that it has. An interactive bash ignores SIGTERM, and a child of the shell can keep the output open, so the
+ * function does not wait for the end of the shell.
+ */
+export const runShell: RunShell = (shell, args, timeoutMs) =>
     new Promise(resolve => {
-        const child = execFile(shell, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (_error, stdout) => resolve(String(stdout ?? '')));
-        // The shell must not wait for input.
-        child.stdin?.end();
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let done = false;
+        const child = spawn(shell, args, { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            // Stop the shell and each child that is still in its group. The shell only reads two variables.
+            if (child.pid !== undefined) {
+                try {
+                    process.kill(-child.pid, 'SIGKILL');
+                } catch {
+                    // The group has no process now.
+                }
+            }
+            child.stdout?.destroy();
+            child.unref();
+            resolve(Buffer.concat(chunks).toString('utf8'));
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        child.stdout?.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size <= MAX_OUTPUT_BYTES) chunks.push(chunk);
+        });
+        // A child of the shell can keep the output open after the shell ends. So the function waits for the end of the
+        // output only for a short time after the exit.
+        child.on('exit', () => {
+            child.stdout?.once('end', finish);
+            setTimeout(finish, EXIT_GRACE_MS).unref();
+        });
+        child.on('error', finish);
     });
 
 /** Returns the marker of one variable in the output of the login shell. */

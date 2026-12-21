@@ -1,4 +1,5 @@
 import { normalizeApprovals, type ApprovalTool, type McpApprovals } from '@shared/mcp';
+import { remoteHostOf } from '@shared/workspace-path';
 import { JsonStore } from '../tasks/json-store';
 
 /** The time that a write tool waits for the answer of the user. */
@@ -36,6 +37,18 @@ export class McpApprovalStore {
                 delete copy[worktree];
                 return copy;
             })
+        );
+        this.onChanged(next);
+        return next;
+    }
+
+    /**
+     * Removes the approvals of all worktrees of an SSH host (the `sw-ssh://<host id>/...` keys). A new host can get the
+     * same ID, so an approval must not move to it.
+     */
+    async revokeHost(hostId: string): Promise<McpApprovals> {
+        const next = normalizeApprovals(
+            await this.store.update(all => Object.fromEntries(Object.entries(all).filter(([worktree]) => remoteHostOf(worktree) !== hostId)))
         );
         this.onChanged(next);
         return next;

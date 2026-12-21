@@ -647,8 +647,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
 
     /**
      * Watches a transcript on the host. The first listener of a file sends `agentFiles/watch`, and the last one sends
-     * `agentFiles/unwatch`. After a reconnect, `rewatchAgentFiles` sends the watches again.
-     * @throws An `Error` when the host is not connected, or when the runtime cannot watch the file.
+     * `agentFiles/unwatch`. After a reconnect, `rewatchAgentFiles` sends the watches again. While the host is not
+     * connected, the function keeps the listener and returns. The watch then starts after the connect.
+     * @throws An `Error` when the runtime cannot watch the file.
      */
     private async watchAgentFile(file: string, onChange: () => void): Promise<() => void> {
         const hostPath = posix.normalize(file);
@@ -663,11 +664,19 @@ export class SshWorkspaceHost implements WorkspaceHost {
             try {
                 await this.request(AgentFileMethods.watch, [hostPath]);
             } catch (error) {
+                // While the host is not connected, the listener stays. `rewatchAgentFiles` then starts the watch after
+                // the connect and calls the listener, so the chat reads the file again.
+                if (this.currentState !== 'connected') return this.unwatchFunction(hostPath, listener);
                 listeners.delete(listener);
                 if (listeners.size === 0 && this.agentWatches.get(hostPath) === listeners) this.agentWatches.delete(hostPath);
                 throw error;
             }
         }
+        return this.unwatchFunction(hostPath, listener);
+    }
+
+    /** Returns the function that removes one listener of a watch. The last listener of a file stops the watch on the host. */
+    private unwatchFunction(hostPath: string, listener: () => void): () => void {
         return () => {
             const current = this.agentWatches.get(hostPath);
             if (!current?.delete(listener) || current.size > 0) return;
