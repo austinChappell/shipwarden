@@ -734,9 +734,20 @@ do:
 - The runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). A pending step
   stays pending, and a running step keeps its state. The timer tries again each 30 seconds. So an offline host does
   not make a step fail.
+- The last known state can be "connected" while the link is down, until the ping finds the problem, for example
+  after the Mac wakes from sleep. So when a call to the host fails (the worktree list, the new worktree, the push, or
+  a rebase), the runner lists the worktrees of the repository again. When the host does not answer, the step keeps
+  its state with a wait text (`hostNoAnswer`). Only a list that loads and does not contain the worktree fails the
+  step.
+- The timer also checks again the steps that "Continue" or "Try again" sent to an offline host, and the restacks
+  that wait for a host (`isHostWait`).
+- The `hello` answer of the runtime gives the time of the host. `SshWorkspaceHost` keeps the difference to the clock
+  of the Mac and corrects the time of each agent state of the host. The runner and `agent send --wait` compare these
+  times with times of the Mac, so a host clock that is wrong does not hide the end of a turn.
 - A PR group sends its prompts to the worktree of the head branch of each pull request. It looks for the branch in
   each clone of the repository, on the Mac and on the hosts, so the branch of a step on a host goes to its worktree on
-  the host.
+  the host. A clone on a host that is not connected can have the branch. So ShipWarden makes a new worktree only
+  when each clone answered. Else the error names the host.
 - The plan chat still gets only the repositories of the Mac (`localPromptRepos`). The chat agent runs on the Mac and
   reads the files of its folders. It cannot read the files on a host before phase 3. `chat_send` for a project with
   only remote repositories refuses before the approval, as in phase 1.

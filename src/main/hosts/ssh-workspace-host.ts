@@ -451,6 +451,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly ask: HostAsk;
     /** The `hello` answer of the daemon on the last connection. */
     hello: RuntimeHello | undefined;
+    /**
+     * The clock of the host minus the clock of this Mac, in milliseconds. The agent states of the host have times of
+     * the host. The plan runner and `agent send --wait` compare them with times of this Mac.
+     */
+    private clockOffsetMs = 0;
     /** Why the last try failed, or why the link dropped. */
     lastError: string | undefined;
 
@@ -526,9 +531,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
             agentState: (id, hostUpdate) => {
                 // The transcript is a file on the host. The app keeps its sw-ssh:// path, so the readers find the host. Each
                 // process on the host with the hook token can send this value, so the app drops a path that is not absolute.
+                // The time comes from the clock of the host. The app compares it with its own times.
                 const { transcript: hostTranscript, ...rest } = hostUpdate;
                 const transcript = this.toAppTranscript(hostTranscript);
-                const update: typeof hostUpdate = transcript ? { ...rest, transcript } : rest;
+                const timed = { ...rest, at: this.toAppTime(hostUpdate.at) };
+                const update: typeof hostUpdate = transcript ? { ...timed, transcript } : timed;
                 const session = this.sessions.get(id);
                 if (session) {
                     this.sessions.set(id, {
@@ -794,6 +801,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const transcript = this.toAppTranscript(agentTranscript);
         return {
             ...rest,
+            ...(session.agentStateAt !== undefined ? { agentStateAt: this.toAppTime(session.agentStateAt) } : {}),
             cwd: uri(session.cwd),
             ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
             ...(transcript ? { agentTranscript: transcript } : {})
@@ -891,6 +899,21 @@ export class SshWorkspaceHost implements WorkspaceHost {
         if (state === this.currentState) return;
         this.currentState = state;
         this.options.onState?.(state, state === 'connected' ? undefined : this.lastError);
+    }
+
+    /**
+     * Saves the difference between the clock of the host and the clock of this Mac, from the time in a `hello` answer.
+     * The time of the host is at the middle of the request. An older runtime sends no time: the difference stays.
+     */
+    private setClock(hello: Partial<RuntimeHello> | undefined, sentAt: number): void {
+        if (typeof hello?.now !== 'number' || !Number.isFinite(hello.now)) return;
+        const receivedAt = Date.now();
+        this.clockOffsetMs = Math.round(hello.now - (sentAt + receivedAt) / 2);
+    }
+
+    /** Returns a time of the clock of the host as a time of the clock of this Mac. */
+    private toAppTime(hostTime: number): number {
+        return hostTime - this.clockOffsetMs;
     }
 
     /** The error of a call while the host is not connected. */
@@ -1107,15 +1130,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
             void opened.closed.then(reason => this.onClosed(opened, reason));
             const connection = this.connection;
             // The list makes the client take the connection and send `hello` with the token.
-            const sessions = (await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.')).map(session =>
-                this.toApp(session)
-            );
+            const hostSessions = await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.');
             // A second `hello` gives the facts of the host. It also shows that the link is still up after the list.
+            const sentAt = Date.now();
             this.hello = await withTimeout(
                 connection.sendRequest<RuntimeHello>(HostMethods.hello, { ...this.helloParams(), token }),
                 this.timing.attachTimeoutMs,
                 'The runtime on the host did not answer.'
             );
+            this.setClock(this.hello, sentAt);
+            // After the clock: the sessions have times of the host.
+            const sessions = hostSessions.map(session => this.toApp(session));
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
             const outdated = await this.discoverOutdated(this.hello, token);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
@@ -1271,11 +1296,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         if (!connection || !channel || this.currentState !== 'connected') return;
         clearTimeout(this.pingTimer);
         try {
-            await withTimeout(
-                connection.sendRequest(HostMethods.hello, this.helloParams()),
+            const sentAt = Date.now();
+            const hello = await withTimeout(
+                connection.sendRequest<RuntimeHello>(HostMethods.hello, this.helloParams()),
                 this.timing.pingTimeoutMs,
                 `The host did not answer in ${Math.round(this.timing.pingTimeoutMs / 1000)} seconds.`
             );
+            // The clock of the host can change, for example after a sync with a time server.
+            if (this.channel === channel) this.setClock(hello, sentAt);
             if (this.channel === channel) this.schedulePing();
         } catch (error) {
             if (this.channel !== channel) return;

@@ -164,6 +164,11 @@ export interface RuntimeHello extends PtyHostHello {
     shellIntegration: ShellIntegration;
     /** The data folders of the agents on the host. The agent files group reads only the files in these folders. */
     agentRoots: AgentFileRoots;
+    /**
+     * The time of the clock of the host when it answered, in milliseconds since 1970. The app uses it to correct the
+     * times of the host, for example the time of an agent state. An older runtime does not send it.
+     */
+    now?: number;
 }
 
 /** The params of the `hello` request to the runtime. */

@@ -347,6 +347,8 @@ class FakeLink {
     build = BUILD;
     /** The idle time of a new daemon. */
     idleMs = 60_000;
+    /** The difference of the clock in the `hello` answer of a new daemon, as the clock of a host that is wrong. */
+    clockSkewMs = 0;
     /** The reasons of the daemons that stopped. */
     readonly stops: string[] = [];
 
@@ -435,6 +437,7 @@ class FakeLink {
                     loginEnv: async () => ({}),
                     idleMs: this.idleMs,
                     startupGraceMs: this.idleMs,
+                    now: () => Date.now() + this.clockSkewMs,
                     onIdle: reason => {
                         this.stops.push(`${buildId}: ${reason}`);
                         server.stop();
@@ -1201,6 +1204,25 @@ describe('SshWorkspaceHost', () => {
         }
         // The test does many steps on the link, a reconnect, and a watch. On a busy CI runner, it can take more than 5 seconds.
     }, 30_000);
+
+    it('gives the times of the agent states in the clock of this Mac when the clock of the host is wrong', async () => {
+        // The clock of the host is 5 minutes slow. A time of the host then is 5 minutes before the same time on the Mac.
+        link.clockSkewMs = -5 * 60_000;
+        try {
+            const { host, recorded } = makeHost();
+            await host.start();
+            const hook =
+                'curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+                `-d '{"prompt":"hi"}' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; exec sleep 30`;
+            const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: hook }, SHELL_ENV);
+            await until(() => recorded.states.some(([id]) => id === session.id));
+            const near = (time: number | undefined) => Math.abs((time ?? 0) - (Date.now() + 5 * 60_000)) < 30_000;
+            expect(near(recorded.states.find(([id]) => id === session.id)?.[1].at)).toBe(true);
+            expect(near((await host.terminals.list()).find(item => item.id === session.id)?.agentStateAt)).toBe(true);
+        } finally {
+            link.clockSkewMs = 0;
+        }
+    });
 
     it('gives sw-ssh:// paths to the app and the paths on the host to the runtime', async () => {
         const { host, recorded } = makeHost();

@@ -76,6 +76,8 @@ export interface RuntimeDaemonOptions {
      * The default runs the login shell of the user.
      */
     loginEnv?: () => Promise<NodeJS.ProcessEnv>;
+    /** The clock of the time in the `hello` answer. The default is `Date.now`. Tests give a clock that is wrong. */
+    now?: () => number;
 }
 
 /** The daemon removes the old MCP config files at this interval. */
@@ -348,7 +350,8 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             platform: `${process.platform}-${process.arch}`,
             home: options.home,
             shellIntegration,
-            agentRoots: agentFiles.roots
+            agentRoots: agentFiles.roots,
+            now: (options.now ?? Date.now)()
         }),
         // The `shipwarden` command of a session sends the app ID of the entry that started it, so the relay selects that
         // entry when one app has two entries for this host.

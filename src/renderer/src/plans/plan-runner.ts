@@ -8,7 +8,10 @@ import {
     activeStepIndex,
     ciWatchPrompt,
     freeBranchName,
+    hostNoAnswer,
     hostWait,
+    type HostWaitAction,
+    isHostWait,
     nextStepIndex,
     planReview,
     pullRequestBaseOf,
@@ -39,6 +42,7 @@ import { taskBranchName } from '../app/task-branch';
 import { saveTaskLink } from '../app/task-links';
 import { taskManagerKeys } from '../components/task-managers-cache';
 import { gitChanged } from '../git/git-store';
+import type { HostStatus } from '@shared/hosts';
 import { loadHostList } from '../hosts/host-queries';
 import { cachedPullRequest } from '../github/pull-request-cache';
 import { changePullRequest } from '../github/pull-request-mutations';
@@ -61,10 +65,27 @@ const TURN_MARGIN_MS = 2000;
  * Returns why the runner cannot use a path on an SSH host now, or undefined. A local path gives undefined. When the host
  * list does not load, the runner tries the step, and the step gives the error of the host.
  */
-async function remoteHostWait(path: string, action: 'start' | 'check'): Promise<string | undefined> {
+async function remoteHostWait(path: string, action: HostWaitAction): Promise<string | undefined> {
     if (!isRemoteWorkspacePath(path)) return undefined;
     const hosts = await loadHostList().catch(() => undefined);
     return hosts ? hostWait(path, hosts, action) : undefined;
+}
+
+/**
+ * After a call to an SSH host failed: returns the wait text when the host is not connected, or when it does not answer
+ * a worktree list of `repo`. The last known state can be "connected" while the link is down, until the ping finds the
+ * problem. Returns undefined for a local path and for a host that answers: then the error is a real error.
+ */
+async function remoteHostDown(path: string, repo: string, action: HostWaitAction): Promise<string | undefined> {
+    if (!isRemoteWorkspacePath(path)) return undefined;
+    const hosts = await loadHostList().catch((): HostStatus[] | undefined => undefined);
+    const wait = hosts ? hostWait(path, hosts, action) : undefined;
+    if (wait) return wait;
+    const answers = await api.worktrees.list(repo).then(
+        () => true,
+        () => false
+    );
+    return answers ? undefined : hostNoAnswer(path, hosts ?? [], action);
 }
 
 /** The functions of the app that the runner uses. They do not show dialogs or banners. They throw an error with a message. */
@@ -290,6 +311,7 @@ export class PlanRunner {
         await queryClient.fetchQuery(plansQuery);
         await this.restackMerged();
         await this.checkRestacks();
+        await this.checkHostWaits();
         for (const plan of runnablePlans()) {
             if (plan.status !== 'running' && plan.status !== 'paused') continue;
             const running = plan.steps.find(step => step.status === 'running');
@@ -304,6 +326,26 @@ export class PlanRunner {
                 await this.advance(plan.id);
             }
         }
+    }
+
+    /**
+     * Checks again the steps that wait for their SSH host. A running step needs nothing here: the timer finishes it
+     * when its agent ended the turn. A step that "Continue" or "Try again" sent here, and a restack, get a new try.
+     * The try does nothing while the host is still not connected.
+     */
+    private async checkHostWaits(): Promise<void> {
+        for (const plan of runnablePlans()) {
+            for (const step of plan.steps) {
+                if (!step.worktreePath || !isHostWait(step.detail)) continue;
+                if (step.restack?.state === 'failed') await this.retryRestack(plan.id, step.id);
+                else if (step.status === 'attention' || step.status === 'failed') await this.finish(plan.id, step.id);
+            }
+        }
+    }
+
+    /** Keeps the state of a step whose host is down, with the wait text. The timer tries the step again. */
+    private async waitForHost(planId: string, step: PlanStep, wait: string): Promise<void> {
+        if (step.detail !== wait) await this.patchStep(planId, step.id, { detail: wait });
     }
 
     /* -------------------------------------------------------------------------------------------------------------- */
@@ -395,6 +437,12 @@ export class PlanRunner {
         } catch (error) {
             // The branch possibly does not exist. A later step must not start from it.
             await this.patchStep(plan.id, step.id, { branch: undefined, baseBranch: undefined });
+            // A host that went down is not a failure. The step is pending again, and the timer starts it after the connect.
+            const down = await remoteHostDown(repo, repo, 'start');
+            if (down) {
+                await this.patchStep(plan.id, step.id, { status: 'pending', startedAt: undefined, detail: down });
+                return;
+            }
             await this.fail(plan, step, `The worktree was not made: ${errorText(error)}`);
             return;
         }
@@ -450,11 +498,18 @@ export class PlanRunner {
         // An offline host gives no worktree list. The step keeps its state, and the timer checks it again after the connect.
         const waitForHost = await remoteHostWait(step.worktreePath, 'check');
         if (waitForHost) {
-            if (step.detail !== waitForHost) await this.patchStep(planId, stepId, { detail: waitForHost });
+            await this.waitForHost(planId, step, waitForHost);
             return;
         }
-        // On an SSH host, the list, the head commit, and the changes come from git on the host.
-        const worktree = (await api.worktrees.list(repo).catch((): Worktree[] => [])).find(item => item.path === step.worktreePath);
+        // On an SSH host, the list, the head commit, and the changes come from git on the host. A list that does not
+        // load is not a missing worktree: the link can be down while the last known state is "connected".
+        const list = await api.worktrees.list(repo).catch((): Worktree[] | undefined => (isRemoteWorkspacePath(repo) ? undefined : []));
+        if (!list) {
+            const hosts = await loadHostList().catch((): HostStatus[] => []);
+            await this.waitForHost(planId, step, hostWait(step.worktreePath, hosts, 'check') ?? hostNoAnswer(step.worktreePath, hosts, 'check'));
+            return;
+        }
+        const worktree = list.find(item => item.path === step.worktreePath);
         if (!worktree) {
             await this.fail(plan, step, 'The worktree does not exist anymore. Skip the step, or mark it as done.');
             return;
@@ -494,6 +549,11 @@ export class PlanRunner {
             const pr = await this.openPullRequest(plan, index, worktree.path);
             await this.patchStep(planId, stepId, { status: 'done', pr, finishedAt: Date.now(), detail: `Opened pull request #${pr.number}.${notes}` });
         } catch (error) {
+            const down = await remoteHostDown(worktree.path, repo, 'check');
+            if (down) {
+                await this.waitForHost(planId, step, down);
+                return;
+            }
             await this.fail(plan, step, `The pull request was not opened: ${errorText(error)} Correct the problem, then select "Try again".`);
             return;
         }
@@ -656,6 +716,12 @@ export class PlanRunner {
                 this.notify(`"${step.title}" needs a rebase`, text, step.worktreePath);
                 return;
             }
+            // A host that is not connected cannot rebase. The restack waits, and the timer tries it again after the connect.
+            const waitForHost = await remoteHostWait(step.worktreePath, 'rebase');
+            if (waitForHost) {
+                await this.patchStep(planId, stepId, { restack: { ...restack, state: 'failed' }, detail: `#${merged} merged. ${waitForHost}` });
+                return;
+            }
             // Undefined: the rebase changed nothing, so nothing waits.
             let state: StepRestack['state'] | undefined;
             let detail: string;
@@ -671,6 +737,11 @@ export class PlanRunner {
                     detail = `#${merged} merged. The branch already has all commits of ${onto}.`;
                 }
             } catch (error) {
+                const down = await remoteHostDown(step.worktreePath, step.repo, 'rebase');
+                if (down) {
+                    await this.patchStep(planId, stepId, { restack: { ...restack, state: 'failed' }, detail: `#${merged} merged. ${down}` });
+                    return;
+                }
                 const text = `#${merged} merged, but the rebase onto ${onto} did not start: ${errorText(error)}`;
                 await this.patchStep(planId, stepId, { restack: { ...restack, state: 'failed' }, detail: text });
                 this.notify(`"${step.title}" needs a rebase`, text, step.worktreePath);
@@ -792,7 +863,9 @@ export class PlanRunner {
                 return false;
             }
         } catch (error) {
-            await this.attention(plan, step, `#${mergedPr.number} merged, but the rebase onto ${onto} did not work: ${errorText(error)}`, worktreePath);
+            const down = step.repo ? await remoteHostDown(worktreePath, step.repo, 'check') : undefined;
+            if (down) await this.waitForHost(plan.id, step, down);
+            else await this.attention(plan, step, `#${mergedPr.number} merged, but the rebase onto ${onto} did not work: ${errorText(error)}`, worktreePath);
             return false;
         }
         await this.patchStep(plan.id, step.id, { stackBase: undefined, baseBranch: newBase });

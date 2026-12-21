@@ -33,7 +33,9 @@ import {
     stepBranch,
     stepBranchTask,
     freeBranchName,
+    hostNoAnswer,
     hostWait,
+    isHostWait,
     localPromptRepos,
     stepPrompt,
     stepStatusLabel,
@@ -748,6 +750,20 @@ describe('steps on an SSH host', () => {
             'Waiting for the host "Build 1" to connect (reconnecting). ShipWarden checks the step when the host is connected.'
         );
         expect(hostWait(REMOTE_API, [], 'start')).toBe('The host "build-1" is not in Settings › Hosts. Add the host again, or skip the step.');
+    });
+
+    it('tells what occurs after the connect, also for a host that does not answer, and finds each wait text', () => {
+        expect(hostWait(REMOTE_API, hosts('offline'), 'rebase')).toBe(
+            'Waiting for the host "Build 1" to connect (offline). ShipWarden rebases the branch when the host is connected.'
+        );
+        const noAnswer = hostNoAnswer(REMOTE_API, hosts('connected'), 'check');
+        expect(noAnswer).toBe('Waiting for the host "Build 1" to answer. ShipWarden checks the step when the host answers.');
+        expect(hostNoAnswer(REMOTE_API, [], 'start')).toBe('Waiting for the host "build-1" to answer. The step starts when the host answers.');
+        expect(isHostWait(noAnswer)).toBe(true);
+        expect(isHostWait(`#4 merged. ${hostWait(REMOTE_API, hosts('reconnecting'), 'rebase')}`)).toBe(true);
+        expect(isHostWait('The worktree does not exist anymore. Skip the step, or mark it as done.')).toBe(false);
+        expect(isHostWait(hostWait(REMOTE_API, [], 'check'))).toBe(false);
+        expect(isHostWait(undefined)).toBe(false);
     });
 
     it('gives the plan chat only the repositories of this Mac', () => {

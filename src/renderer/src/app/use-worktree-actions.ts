@@ -3,6 +3,8 @@ import type { AgentMode } from '@shared/agent-modes';
 import type { NoteTarget } from '@shared/code-note';
 import type { PullRequest, RepoRef } from '@shared/github';
 import type { ProjectsState } from '@shared/projects';
+import type { RepoClones } from '@shared/repo-clones';
+import { remoteHostOf } from '@shared/workspace-path';
 import { agentForRepo, type AppSettings, type AgentDefinition, type RepoScript, withScript } from '@shared/settings';
 import { applyStartStatus, taskPrompt, type StartStatusResult, type Task, type TaskLink, type TaskStatus } from '@shared/tasks';
 import { isOpenShell, openShellCount, type TerminalSession } from '@shared/terminal';
@@ -13,6 +15,7 @@ import type { GraphWorktreeStart } from '../components/GitGraphView';
 import type { NewWorktreeRequest } from '../components/NewWorktreeDialog';
 import type { TaskStatusOptions } from '../components/task-status-choice';
 import { documents } from '../editor/documents';
+import { loadHostList } from '../hosts/host-queries';
 import { agentStateStore, withAgentStore } from '../terminal/agent-state-store';
 import { terminalPool } from '../terminal/terminal-pool';
 import { withoutKey, type ExtraTab } from './tabs';
@@ -421,10 +424,13 @@ export function useWorktreeActions(options: Options) {
      * Finds all repository folders with the GitHub repository as their "origin" remote, on this Mac and on the SSH
      * hosts, in the order of `findRepoPath`. A folder is in the result one time, with the first project that has it.
      */
-    const findRepoPaths = async (repo: RepoRef): Promise<{ projectId: string; repoPath: string }[]> => {
+    const findRepoPaths = async (repo: RepoRef): Promise<RepoClones> => {
         const candidates = repoCandidates().filter((candidate, index, list) => list.findIndex(item => item.repoPath === candidate.repoPath) === index);
         const matches = await Promise.all(candidates.map(candidate => isCloneOf(candidate.repoPath, repo)));
-        return candidates.filter((_candidate, index) => matches[index]);
+        return {
+            clones: candidates.filter((_candidate, index) => matches[index] === true),
+            unchecked: candidates.filter((_candidate, index) => matches[index] === undefined)
+        };
     };
 
     /** The repositories of the projects with their project. The active project comes first. */
@@ -437,9 +443,27 @@ export function useWorktreeActions(options: Options) {
         ];
     };
 
-    /** True when the "origin" remote of the folder is the repository. The result stays in the cache. */
-    const isCloneOf = async (repoPath: string, repo: RepoRef): Promise<boolean> => {
-        const remote = await queryClient.fetchQuery({ queryKey: [...keyRoots.repoOf, repoPath], queryFn: () => api.github.repoOf(repoPath) }).catch(() => null);
+    /**
+     * True when the "origin" remote of the folder is the repository. The result stays in the cache. Undefined when
+     * ShipWarden could not check the folder: the folder is on an SSH host that is not connected, and the cache does not
+     * know its remote.
+     */
+    const isCloneOf = async (repoPath: string, repo: RepoRef): Promise<boolean | undefined> => {
+        const queryKey = [...keyRoots.repoOf, repoPath];
+        const known = queryClient.getQueryData<RepoRef | null>(queryKey);
+        if (known) return sameRepoRef(known, repo);
+        const host = remoteHostOf(repoPath);
+        const hostDown = async () => {
+            const status = (await loadHostList().catch(() => undefined))?.find(item => item.config.id === host);
+            return !!status && status.connection !== 'connected';
+        };
+        if (host && (await hostDown())) return undefined;
+        const remote = await queryClient.fetchQuery({ queryKey, queryFn: () => api.github.repoOf(repoPath) }).catch(() => null);
+        // The main process gives no remote when the host does not answer. Then the cache must not keep "no remote".
+        if (!remote && host && (await hostDown())) {
+            queryClient.removeQueries({ queryKey, exact: true });
+            return undefined;
+        }
         return sameRepoRef(remote, repo);
     };
 

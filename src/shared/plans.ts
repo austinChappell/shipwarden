@@ -1043,19 +1043,45 @@ export function pullRequestBaseOf(steps: readonly PlanStep[], index: number, sta
     return undefined;
 }
 
+/** What the runner does with a step when its host is connected again. */
+export type HostWaitAction = 'start' | 'check' | 'rebase';
+
+/** Each text of a step that waits for its host contains this. The timer checks these steps again. */
+const HOST_WAIT_START = 'Waiting for the host "';
+
+const HOST_WAIT_NEXT: Record<HostWaitAction, string> = {
+    start: 'The step starts',
+    check: 'ShipWarden checks the step',
+    rebase: 'ShipWarden rebases the branch'
+};
+
 /**
  * Returns why the runner cannot use a repository or worktree on an SSH host now, or undefined. A local path and a path
  * of a connected host give undefined. `hosts` is the host list of Settings › Hosts. `action` tells what occurs after the
- * connect: "start" starts the step, and "check" checks the commits of the step.
+ * connect: "start" starts the step, "check" checks the commits of the step, and "rebase" rebases its branch.
  */
-export function hostWait(path: string, hosts: readonly HostStatus[], action: 'start' | 'check'): string | undefined {
+export function hostWait(path: string, hosts: readonly HostStatus[], action: HostWaitAction): string | undefined {
     const id = remoteHostOf(path);
     if (!id) return undefined;
     const status = hosts.find(item => item.config.id === id);
     if (!status) return `The host "${id}" is not in Settings › Hosts. Add the host again, or skip the step.`;
     if (status.connection === 'connected') return undefined;
-    const next = action === 'start' ? 'The step starts' : 'ShipWarden checks the step';
-    return `Waiting for the host "${status.config.displayName}" to connect (${HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase()}). ${next} when the host is connected.`;
+    return `${HOST_WAIT_START}${status.config.displayName}" to connect (${HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase()}). ${HOST_WAIT_NEXT[action]} when the host is connected.`;
+}
+
+/**
+ * Returns the text of a step whose host did not answer, but whose last known state is "connected". This occurs when
+ * the link is down and the ping did not find the problem yet, for example after the Mac wakes from sleep.
+ */
+export function hostNoAnswer(path: string, hosts: readonly HostStatus[], action: HostWaitAction): string {
+    const id = remoteHostOf(path) ?? path;
+    const name = hosts.find(item => item.config.id === id)?.config.displayName ?? id;
+    return `${HOST_WAIT_START}${name}" to answer. ${HOST_WAIT_NEXT[action]} when the host answers.`;
+}
+
+/** True when the text of a step tells that the step or its restack waits for its host. */
+export function isHostWait(detail: string | undefined): boolean {
+    return !!detail?.includes(HOST_WAIT_START);
 }
 
 /**
