@@ -642,7 +642,9 @@ describe('SshWorkspaceHost', () => {
                 }
             })
         });
-        const { host } = makeHost(FAST, undefined, false, undefined, undefined, undefined, undefined, (request, origin, signal) => cli.relay(request, origin, signal));
+        const { host } = makeHost(FAST, undefined, false, undefined, undefined, undefined, undefined, (request, origin, signal) =>
+            cli.relay(request, origin, signal)
+        );
         await host.start();
 
         // The CLI code reads the config file of the runtime without change.
