@@ -464,6 +464,7 @@ describe('the daemon and the bridge', () => {
                     socketPath,
                     buildId: '0123456789abcdef',
                     home,
+                    loginEnv: async () => ({}),
                     idleMs: 50,
                     helloTimeoutMs: 1000,
                     onIdle: () => server?.stop()
@@ -609,7 +610,7 @@ describe('the daemon and the bridge', () => {
 
     it('listens on the relay socket with mode 0600 in the private socket folder, and removes it at the stop', async () => {
         setup();
-        const server = await startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, onIdle: () => undefined });
+        const server = await startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, loginEnv: async () => ({}), onIdle: () => undefined });
         servers.push(server);
         const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
         expect(posix.basename(relayPath)).toBe('relay-0123456789abcdef.sock');
@@ -626,6 +627,7 @@ describe('the daemon and the bridge', () => {
             socketPath,
             buildId: '0123456789abcdef',
             home,
+            loginEnv: async () => ({}),
             swrPath: '/opt/sw runtime/bin/swr',
             version: '1.2.3',
             onIdle: () => undefined
@@ -889,6 +891,6 @@ describe('the daemon and the bridge', () => {
     it('does not start when the token file is missing', async () => {
         setup();
         rmSync(runtimePaths(home).token);
-        await expect(startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, onIdle: () => undefined })).rejects.toThrow('does not exist');
+        await expect(startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, loginEnv: async () => ({}), onIdle: () => undefined })).rejects.toThrow('does not exist');
     });
 });

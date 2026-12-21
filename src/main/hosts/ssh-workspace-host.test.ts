@@ -429,6 +429,7 @@ class FakeLink {
                     socketPath,
                     buildId,
                     home: this.home,
+                    loginEnv: async () => ({}),
                     idleMs: this.idleMs,
                     startupGraceMs: this.idleMs,
                     onIdle: reason => {

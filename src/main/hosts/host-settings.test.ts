@@ -210,7 +210,8 @@ describe('HostSettings', () => {
     });
 
     it('removes a host: stops the connection and the master, and does not touch the host', async () => {
-        const { settings, synced, control } = create();
+        const removed: string[] = [];
+        const { settings, synced, control } = create({ onRemoved: id => removed.push(id) });
         await settings.add({ alias: 'devbox' });
         await settle(settings);
         const list = await settings.remove('devbox');
@@ -218,8 +219,11 @@ describe('HostSettings', () => {
         expect(synced.at(-1)).toEqual([]);
         expect(control).toHaveBeenCalledWith(expect.objectContaining({ alias: 'devbox' }), 'exit');
         expect(await store.list()).toEqual([]);
+        // The app removes the data of the host, for example its rows in the search index.
+        expect(removed).toEqual(['devbox']);
         // A second remove does nothing.
         await expect(settings.remove('devbox')).resolves.toEqual([]);
+        expect(removed).toEqual(['devbox']);
     });
 
     it('opens ssh -N in a terminal, waits for the master, and then checks the host', async () => {

@@ -4,7 +4,7 @@ import { isInsideRoots, localAgentFiles } from '../agents/agent-files';
 import { TranscriptWatcher } from '../agents/transcript-watcher';
 import { AGENT_FILE_CHANGED, type AgentFileChangedParams, type AgentFileEntry, type AgentFileRoots, type AgentFileStat } from './protocol';
 
-/** The largest read of one `agentFiles/readRange` call. The transcript readers read at most 4 MB at a time. */
+/** The largest read of one `agentFiles/readRange` call. The transcript readers read at most 4 MiB at a time. */
 export const MAX_AGENT_FILE_READ_BYTES = 8 * 1024 * 1024;
 
 /** The connection of one app. The runtime sends the change events of its watches on it. */

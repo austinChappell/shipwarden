@@ -1,8 +1,15 @@
 import * as os from 'os';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { transcriptAgentOf } from '@shared/agents';
 import { cacheReadTokens, countedTokens, type TokenCount } from '@shared/automations';
 import { agentDataRoots, isInsideRoots, localAgentFiles, noAgentFileHosts, type AgentFileHosts, type AgentFileIo } from '../agents/agent-files';
+
+/**
+ * The largest part of one read. A host refuses a read of more than `MAX_AGENT_FILE_READ_BYTES` (8 MiB), so the counter
+ * reads a large file in parts.
+ */
+export const TOKEN_READ_PART_BYTES = 4 * 1024 * 1024;
 
 /** One response of the model in a transcript. */
 interface Response {
@@ -17,6 +24,8 @@ interface FileState {
     offset: number;
     /** An incomplete last line, without its end. The next read completes it. */
     rest: string;
+    /** Keeps the bytes of an incomplete UTF-8 character at the end of a part. The next part completes it. */
+    decoder: StringDecoder;
     /** The responses by message ID. Claude Code writes one line for each content block, with the same usage on each. */
     responses: Map<string, Response>;
     /** The last total of a Codex session file. Codex writes totals, so each response is the change from the last total. */
@@ -140,15 +149,18 @@ export class TokenCounter {
         const size = (await io.stat(file))?.size ?? 0;
         if (!state || size < state.offset) {
             // A new file, or a file that is shorter than before (rewritten): read it from the start.
-            state = { offset: 0, rest: '', responses: new Map() };
+            state = { offset: 0, rest: '', decoder: new StringDecoder('utf8'), responses: new Map() };
             this.files.set(key, state);
         }
-        if (size > state.offset) {
-            const buffer = await io.readRange(file, state.offset, size - state.offset);
+        const codex = transcriptAgentOf(file) === 'codex';
+        // Read in parts. The offset moves after each part, so a failed read keeps the parts before it.
+        while (size > state.offset) {
+            const buffer = await io.readRange(file, state.offset, Math.min(size - state.offset, TOKEN_READ_PART_BYTES));
+            if (buffer.length === 0) break;
             state.offset += buffer.length;
-            const lines = (state.rest + buffer.toString('utf8')).split('\n');
+            const lines = (state.rest + state.decoder.write(buffer)).split('\n');
             state.rest = lines.pop() ?? '';
-            if (transcriptAgentOf(file) === 'codex') addCodexResponses(state, lines);
+            if (codex) addCodexResponses(state, lines);
             else addResponses(state.responses, lines);
         }
         return state;

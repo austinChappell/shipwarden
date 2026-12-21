@@ -279,7 +279,12 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * The search index of the Claude Code transcripts (Agents view). It reads the new lines of a transcript at each agent
      * state change and at each change that the chat watch sees. A scan finds the other transcripts.
      */
-    const transcriptIndex = new TranscriptIndex({ file: join(userData, 'transcript-index.db'), hosts: agentFileHosts });
+    const transcriptIndex = new TranscriptIndex({
+        file: join(userData, 'transcript-index.db'),
+        hosts: agentFileHosts,
+        // The registry starts later in this function. The first scan runs after it.
+        connectedHosts: () => hosts.all().flatMap(host => (host.state === 'connected' && host.agentFiles ? [host.id] : []))
+    });
 
     /**
      * Saves a git checkpoint of the worktree at each agent turn (Checkpoints tab). The work runs after the hook answered,
@@ -437,6 +442,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         sessionRuns: async id => (await localHost.terminals.list()).some(session => session.id === id && !session.exited),
         control: (target, operation) => runSshControl(target, operation),
         onArchitecture: (id, architecture) => hostArchitectures.set(id, architecture),
+        // The search index holds the session text of the host. It must not stay on the Mac.
+        onRemoved: id =>
+            void transcriptIndex.removeHost(id).catch(error => console.warn(`[transcript-index] The rows of the host ${id} were not removed: ${String(error)}`)),
         onChanged: list => window.send(IpcChannels.hostsChanged, list)
     });
     // Starts the connections of the checked hosts. The app opens no SSH connection without hosts in hosts.json.

@@ -42,6 +42,8 @@ export interface TranscriptIndexOptions {
     roots?: () => readonly string[];
     /** Finds the host of a `sw-ssh://` transcript. The index then reads the file on the host. */
     hosts?: AgentFileHosts;
+    /** The IDs of the connected SSH hosts. A scan checks the transcripts of these hosts only. */
+    connectedHosts?: () => Iterable<string>;
 }
 
 /** The place of a transcript: the reader of its machine, its path there, and the Claude Code data folders there. */
@@ -102,11 +104,14 @@ function parseSummary(value: string | undefined): TranscriptSummary {
  * - It reads one transcript at a time, in small parts, so that the main process stays free for other work.
  * - A scan finds only the transcripts of this Mac. A transcript of an agent on an SSH host comes in with `update`, and
  *   the index reads it on the host. Its path is the `sw-ssh://` path.
+ * - A scan removes the transcripts of the connected hosts that are gone. The transcripts of an offline host stay.
+ *   `removeHost` removes all transcripts of a host.
  */
 export class TranscriptIndex {
     private readonly file: string;
     private readonly roots: () => readonly string[];
     private readonly hosts: AgentFileHosts;
+    private readonly connectedHosts: () => Iterable<string>;
     private db: DatabaseSync | undefined;
     private statements: Statements | undefined;
     private opening: Promise<void> | undefined;
@@ -123,6 +128,7 @@ export class TranscriptIndex {
         this.file = options.file;
         this.roots = options.roots ?? claudeDataRoots;
         this.hosts = options.hosts ?? noAgentFileHosts;
+        this.connectedHosts = options.connectedHosts ?? (() => []);
     }
 
     /** Starts the scans: the first scan after a short delay, then a scan at a fixed interval. */
@@ -160,6 +166,21 @@ export class TranscriptIndex {
         }
         if (!sessionIdOf(key)) return;
         this.enqueue([key]);
+    }
+
+    /**
+     * Removes all transcripts of an SSH host from the index, for example when the user removes the host. The session
+     * text of the host then does not stay on the Mac.
+     */
+    async removeHost(hostId: string): Promise<void> {
+        for (const file of this.pending) {
+            if (remoteHostOf(file) === hostId) this.pending.delete(file);
+        }
+        await this.open();
+        if (!this.db || this.closed) return;
+        for (const row of this.db.prepare('SELECT path FROM files').all() as unknown as FileRow[]) {
+            if (remoteHostOf(row.path) === hostId) this.removeFile(row.path);
+        }
     }
 
     /** Resolves when the index has read all transcripts in its queue. */
@@ -246,12 +267,9 @@ export class TranscriptIndex {
         await this.open();
         if (!this.db) return;
         const db = this.db;
-        // The scan finds only local transcripts. The transcripts of the hosts stay.
-        const known = new Map(
-            (db.prepare('SELECT path, size, mtime FROM files').all() as unknown as FileRow[])
-                .filter(row => !isRemoteWorkspacePath(row.path))
-                .map(row => [row.path, row])
-        );
+        const rows = db.prepare('SELECT path, size, mtime FROM files').all() as unknown as FileRow[];
+        // The scan finds only local transcripts. The transcripts of the hosts get their own check below.
+        const known = new Map(rows.filter(row => !isRemoteWorkspacePath(row.path)).map(row => [row.path, row]));
         const found: { path: string; mtimeMs: number }[] = [];
         for (const root of this.roots()) {
             const projects = path.join(root, 'projects');
@@ -276,9 +294,33 @@ export class TranscriptIndex {
         if (this.closed) return;
         // The transcripts that are gone leave the index.
         for (const file of known.keys()) this.removeFile(file);
+        await this.removeGoneRemoteFiles(rows.map(row => row.path).filter(isRemoteWorkspacePath));
+        if (this.closed) return;
         found.sort((a, b) => b.mtimeMs - a.mtimeMs);
         this.enqueue(found.map(item => item.path));
         await this.idle();
+    }
+
+    /**
+     * Removes the transcripts of the connected hosts that are gone on the host, for example after the cleanup of Claude
+     * Code (`cleanupPeriodDays`). A finished session gets no more `update`, so only the scan finds them. The transcripts
+     * of an offline host stay. A failed check keeps the transcript.
+     */
+    private async removeGoneRemoteFiles(files: readonly string[]): Promise<void> {
+        const connected = new Set(this.connectedHosts());
+        for (const file of files) {
+            const host = remoteHostOf(file);
+            if (!host || !connected.has(host)) continue;
+            try {
+                const target = this.target(file);
+                const stat = await target.io.stat(target.path);
+                if (this.closed) return;
+                if (!stat?.isFile) this.removeFile(file);
+            } catch {
+                // The host went offline, or the runtime refused the path. The transcript stays.
+            }
+            await nextTurn();
+        }
     }
 
     private enqueue(files: readonly string[]): void {

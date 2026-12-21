@@ -4,6 +4,7 @@ import * as path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SNIPPET_END, SNIPPET_START } from '@shared/transcript-search';
+import { localAgentFiles, type AgentFileHosts, type HostAgentFiles } from './agent-files';
 import { TranscriptIndex } from './transcript-index';
 
 const SESSION_A = 'aaaaaaaa-1111-2222-3333-444444444444';
@@ -175,5 +176,47 @@ describe('TranscriptIndex', () => {
         await index.scan();
         expect((await index.search({ text: 'sidechainword' })).hits).toEqual([]);
         expect((await index.search({ text: 'main' })).hits).toHaveLength(1);
+    });
+
+    it('removes the gone transcripts of a connected host, keeps those of an offline host, and removes all rows of a removed host', async () => {
+        // Each fake host keeps its files in its own folder of this Mac.
+        const hostRoot = (host: string) => path.join(root, 'hosts', host, 'claude');
+        const hosts: AgentFileHosts = file => {
+            const match = /^sw-ssh:\/\/(h\d)(\/.*)$/.exec(file);
+            if (!match) return undefined;
+            return {
+                files: localAgentFiles as HostAgentFiles,
+                path: match[2],
+                roots: { claude: [hostRoot(match[1])], codex: [] },
+                toApp: onHost => `sw-ssh://${match[1]}${onHost}`
+            };
+        };
+        const connected = new Set(['h1', 'h2']);
+        index.close();
+        index = new TranscriptIndex({ file: dbFile, roots: () => [path.join(root, 'claude')], hosts, connectedHosts: () => connected });
+        const files: Record<string, string> = {};
+        for (const [host, session, word] of [
+            ['h1', SESSION_A, 'pelicans'],
+            ['h2', SESSION_B, 'flamingos']
+        ]) {
+            files[host] = path.join(hostRoot(host), 'projects', '-w-app', `${session}.jsonl`);
+            await mkdir(path.dirname(files[host]), { recursive: true });
+            await writeFile(files[host], lines(prompt(`Remote prompt about ${word}`, NOW)));
+            index.update(`sw-ssh://${host}${files[host]}`);
+        }
+        await index.idle();
+        expect((await index.search({ text: 'pelicans' })).hits).toHaveLength(1);
+        expect((await index.search({ text: 'flamingos' })).hits).toHaveLength(1);
+
+        await rm(files.h1);
+        await rm(files.h2);
+        connected.delete('h2');
+        await index.scan();
+        expect((await index.search({ text: 'pelicans' })).hits).toEqual([]);
+        // The host h2 is offline, so its transcript stays.
+        expect((await index.search({ text: 'flamingos' })).hits).toHaveLength(1);
+
+        await index.removeHost('h2');
+        expect((await index.search({ text: 'flamingos' })).hits).toEqual([]);
     });
 });

@@ -102,6 +102,11 @@ export function agentDataRoots(home: string, env: NodeJS.ProcessEnv): AgentFileR
     return { claude, codex: [env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex')] };
 }
 
+/** Returns the data folders of all the environments, without duplicates. */
+export function mergeAgentRoots(...all: AgentFileRoots[]): AgentFileRoots {
+    return { claude: [...new Set(all.flatMap(roots => roots.claude))], codex: [...new Set(all.flatMap(roots => roots.codex))] };
+}
+
 /** Returns true when the absolute path is in one of the folders. A folder itself is not in it. */
 export function isInsideRoots(file: string, roots: readonly string[]): boolean {
     const resolved = path.resolve(file);
