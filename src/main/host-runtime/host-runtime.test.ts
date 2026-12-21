@@ -651,13 +651,20 @@ describe('the daemon and the bridge', () => {
     it('keeps the config of another daemon at the stop, and writes its own config again when an app connects', async () => {
         const { starts } = setup();
         const app = bridge(starts);
-        await app.connection.sendRequest('hello', { token: TOKEN });
+        await app.connection.sendRequest('hello', { token: TOKEN, cli: true });
+        // The write of the hello does not block the answer. Let it finish.
+        await new Promise(resolve => setTimeout(resolve, 100));
         const configPath = join(home, '.shipwarden', 'cli.json');
         const own = cliConfig();
         // Another daemon writes its config.
         writeFileSync(configPath, JSON.stringify({ ...own, token: 'b'.repeat(64) }), { mode: 0o600 });
+        // The link of an app to an outdated daemon sends no `cli`. The daemon does not take the command.
+        const outdated = bridge(starts);
+        await outdated.connection.sendRequest('hello', { token: TOKEN });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(cliConfig().token).toBe('b'.repeat(64));
         const second = bridge(starts);
-        await second.connection.sendRequest('hello', { token: TOKEN });
+        await second.connection.sendRequest('hello', { token: TOKEN, cli: true });
         await until(() => cliConfig().token === own.token);
         writeFileSync(configPath, JSON.stringify({ ...own, token: 'b'.repeat(64) }), { mode: 0o600 });
         servers.forEach(server => server.stop());

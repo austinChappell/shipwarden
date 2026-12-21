@@ -111,7 +111,7 @@ describe('SshWorkspaceHost on the plain test host', () => {
             timing: { retryDelaysMs: [5000, 1000] },
             replay: (id, replay) => replays.push([id, replay]),
             onState: state => hostStates.push(state),
-            cli: (request, signal) => cli.relay(request, signal)
+            cli: (request, origin, signal) => cli.relay(request, origin, signal)
         });
     });
 

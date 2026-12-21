@@ -348,7 +348,9 @@ function setup(options: SetupOptions = {}) {
         runner.run(command, args, { source: 'cli', cwd, signal: new AbortController().signal });
     const runAsAgent = (command: string, args: Record<string, unknown> = {}, caller = '/w/app/login', sessionId?: string) =>
         runner.run(command, args, { source: 'agent', caller, ...(sessionId ? { sessionId } : {}), signal: new AbortController().signal } satisfies OpContext);
-    return { run, runAsAgent, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos, clones };
+    const runFromHost = (command: string, args: Record<string, unknown>, cwd: string) =>
+        runner.run(command, args, { source: 'cli', cwd, host: { id: 'build-1', name: 'Build box' }, signal: new AbortController().signal });
+    return { run, runAsAgent, runFromHost, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos, clones };
 }
 
 describe('the operation list', () => {
@@ -524,6 +526,22 @@ describe('the core operations', () => {
         await expect(run('worktree.create', { branch: 'x', task: 't1', taskStatus: 'Nope' })).rejects.toThrow('The statuses are: "Open", "In review"');
         expect(approvals).toEqual([]);
         expect(pages).toEqual([]);
+    });
+
+    it('asks at each call of the CLI of a host for a worktree that is not on that host, and names the host', async () => {
+        const { runFromHost, approvals } = setup({ remote: true });
+        // A worktree of the Mac: an approval of the Mac must not apply.
+        await runFromHost('agent.start', { worktree: 'feature/login' }, `${REMOTE_WORKTREE}/src`);
+        // The home folder is on the Mac too.
+        await runFromHost('worktree.create', { branch: 'fix/b', repo: 'api' }, '');
+        // A worktree on the same host keeps the normal approval.
+        await runFromHost('agent.start', {}, `${REMOTE_WORKTREE}/src`);
+        expect(approvals).toMatchObject([
+            { worktree: '/w/app/login', tool: 'cli_agent_start', source: 'cli', host: 'Build box', once: true },
+            { tool: 'cli_worktree_create', host: 'Build box', once: true },
+            { worktree: REMOTE_WORKTREE, tool: 'cli_agent_start', host: 'Build box' }
+        ]);
+        expect(approvals[2].once).toBeUndefined();
     });
 
     it('uses the worktree of the agent as the approval key', async () => {

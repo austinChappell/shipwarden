@@ -642,14 +642,14 @@ describe('SshWorkspaceHost', () => {
                 }
             })
         });
-        const { host } = makeHost(FAST, undefined, false, undefined, undefined, undefined, undefined, (request, signal) => cli.relay(request, signal));
+        const { host } = makeHost(FAST, undefined, false, undefined, undefined, undefined, undefined, (request, origin, signal) => cli.relay(request, origin, signal));
         await host.start();
 
         // The CLI code reads the config file of the runtime without change.
         const config = await readConfig(join(link.home, '.shipwarden', 'cli.json'));
         const status = await sendRequest(config, 'status', {}, '/home/dev/repo/src/');
         expect(status).toMatchObject({ ok: true, result: { worktree: 'sw-ssh://h1/home/dev/repo', version: '9.9.9' } });
-        expect(contexts[0]).toMatchObject({ source: 'cli', cwd: 'sw-ssh://h1/home/dev/repo/src/' });
+        expect(contexts[0]).toMatchObject({ source: 'cli', cwd: 'sw-ssh://h1/home/dev/repo/src/', host: { id: 'h1', name: 'devbox' } });
         // A folder outside the worktrees is not a worktree. A relative cwd becomes empty.
         expect(await sendRequest(config, 'status', {}, '/home/dev')).toMatchObject({ ok: true, result: { worktree: null } });
         expect(await sendRequest(config, 'status', {}, 'repo')).toMatchObject({ ok: true, result: { worktree: null } });

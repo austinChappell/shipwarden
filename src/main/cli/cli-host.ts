@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { promises as fs, readFileSync, rmSync } from 'fs';
 import { dirname } from 'path';
 import { CLI_PROTOCOL, type CliConfig, type CliResponse } from '@shared/cli';
-import { answerRequest, checkRelayedRequest, CliServer, type CliHandler } from './cli-server';
+import { answerRequest, checkRelayedRequest, CliServer, type CliHandler, type CliRelayHost } from './cli-server';
 
 export interface CliHostOptions {
     socketPath: string;
@@ -39,11 +39,12 @@ export class CliHost {
 
     /**
      * Runs a request of the `shipwarden` command on an SSH host (`relay/cli`). The runtime of the host checked its own
-     * token. The request runs with the same handler and the same approvals as a local request. The caller changes `cwd`
-     * to the `sw-ssh://` path first.
+     * token. The request runs with the same handler as a local request. The caller changes `cwd` to the `sw-ssh://` path
+     * first. The handler gets `host`, so a write that acts on a worktree that is not on this host asks the user at each
+     * call.
      */
-    relay(request: unknown, signal: AbortSignal): Promise<CliResponse> {
-        return answerRequest(checkRelayedRequest(request), this.options.handler, signal);
+    relay(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse> {
+        return answerRequest(checkRelayedRequest(request), this.options.handler, signal, host);
     }
 
     /**

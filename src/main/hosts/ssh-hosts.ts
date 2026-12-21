@@ -1,4 +1,5 @@
 import type { CliResponse } from '@shared/cli';
+import type { CliRelayHost } from '../cli/cli-server';
 import type { HostConfig, HostConnectionState } from '@shared/hosts';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { TerminalEvents } from '../terminal/terminal-manager';
@@ -29,7 +30,7 @@ export interface SshHostsOptions {
     /** Handles one MCP message of an agent on the host with the ID (`SshWorkspaceHostOptions.mcp`). */
     mcp?(hostId: string, token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
     /** Runs one request of the `shipwarden` command on a host (`SshWorkspaceHostOptions.cli`). */
-    cli?(request: unknown, signal: AbortSignal): Promise<CliResponse>;
+    cli?(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse>;
     /** Only the tests change these. */
     transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;

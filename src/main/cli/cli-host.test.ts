@@ -57,30 +57,35 @@ describe('paths', () => {
 
     it('runs a relayed request of a host with the same handler, without the token of the app', async () => {
         const seen: unknown[] = [];
+        const hosts: unknown[] = [];
         host = new CliHost({
             socketPath: join(folder, 'cli.sock'),
             configPath: join(folder, 'cli.json'),
             version: '1.0.0',
             pid: 7,
             handler: {
-                handle: async request => {
+                handle: async (request, _signal, origin) => {
                     seen.push(request);
+                    hosts.push(origin);
                     if (request.command === 'task.get') throw new CliError('notFound', 'No task.');
                     return { message: `ran ${request.command}` };
                 }
             }
         });
         const signal = new AbortController().signal;
+        const devbox = { id: 'h1', name: 'devbox' };
         // The server does not have to run. The runtime of the host checked its own token.
-        expect(await host.relay({ protocol: CLI_PROTOCOL, command: 'status', args: {}, cwd: 'sw-ssh://h1/home/dev/repo' }, signal)).toEqual({
+        expect(await host.relay({ protocol: CLI_PROTOCOL, command: 'status', args: {}, cwd: 'sw-ssh://h1/home/dev/repo' }, devbox, signal)).toEqual({
             ok: true,
             result: { message: 'ran status' }
         });
         expect(seen).toEqual([{ protocol: CLI_PROTOCOL, token: '', command: 'status', args: {}, cwd: 'sw-ssh://h1/home/dev/repo' }]);
-        expect(await host.relay({ protocol: CLI_PROTOCOL, command: 'task.get' }, signal)).toEqual({
+        // The handler knows the host of the request, for the approvals.
+        expect(hosts).toEqual([devbox]);
+        expect(await host.relay({ protocol: CLI_PROTOCOL, command: 'task.get' }, devbox, signal)).toEqual({
             ok: false,
             error: { code: 'notFound', message: 'No task.' }
         });
-        expect(await host.relay('x', signal)).toMatchObject({ ok: false, error: { code: 'badRequest' } });
+        expect(await host.relay('x', devbox, signal)).toMatchObject({ ok: false, error: { code: 'badRequest' } });
     });
 });

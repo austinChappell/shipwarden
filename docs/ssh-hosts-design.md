@@ -629,16 +629,22 @@ after the agent got the error, also when the user approves later.
 
 - The runtime writes `~/.shipwarden/cli.json` on the host with the path of its relay socket and a new token. It uses
   the same `CliConfig` shape, so the CLI code reads it without change. The file has mode 0600. The daemon writes it at
-  its start and each time an app connects, so the CLI uses the daemon of the newest app. At its stop, the daemon removes
-  the file only when the file still has its token (`HostCliConfig` in `src/main/host-runtime/cli-config.ts`).
+  its start and each time an app connects with `cli: true` in its first `hello`, so the CLI uses the daemon of the newest
+  app. The app sends `cli: true` only to its current daemon. Its link to an outdated daemon (`OutdatedDaemon`) does not
+  send it, so an outdated daemon never takes the file from the current daemon. At its stop, the daemon removes the file
+  only when the file still has its token (`HostCliConfig` in `src/main/host-runtime/cli-config.ts`).
 - The `shipwarden` command on the host is `swr cli`. The daemon writes the script `~/.shipwarden/host/bin/shipwarden`,
   which runs `swr cli` with the full path. This folder has no other command. Each new session gets it at the start of
   its `PATH` (`remoteSessionEnv`). A login profile that sets the `PATH` again can remove it. The full path then still
   works. `shipwarden skill install` works on the host too: it writes the skill into `~/.claude/skills` of the host.
 - The runtime checks the token and sends the request without the token as `relay/cli` to the app. `CliHost.relay` in
-  the app runs it with the same handler and approvals as a local request. `SshWorkspaceHost` changes the `cwd` of the
-  request to the `sw-ssh://` path of the host (`relayedCliRequest`). A `cwd` that is not absolute becomes empty, so a
-  host never gives a path of the Mac. When the CLI goes away or the link drops, the command stops.
+  the app runs it with the same handler as a local request. `SshWorkspaceHost` changes the `cwd` of the request to the
+  `sw-ssh://` path of the host (`relayedCliRequest`). A `cwd` that is not absolute becomes empty, so a host never gives
+  a path of the Mac. When the CLI goes away or the link drops, the command stops.
+- The request also gets the host that relayed it (`OpContext.host`). The host cannot change this value. An approval
+  of the Mac does not apply to the CLI of a host: a write that acts on a worktree that is not on the same host (a
+  worktree of the Mac, another host, or the home folder) asks the user at each call. The dialog names the host. A write
+  on a worktree of the same host uses the normal approval of that worktree.
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 

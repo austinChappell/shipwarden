@@ -17,10 +17,21 @@ export class CliError extends Error {
     }
 }
 
+/** The SSH host that relayed a request of its `shipwarden` command (`relay/cli`). */
+export interface CliRelayHost {
+    /** The ID of the host. The `sw-ssh://` paths of the host have it. */
+    id: string;
+    /** The name of the host. The approval dialog shows it. */
+    name: string;
+}
+
 /** Runs the commands. The app has one. The background helper can have another one later. */
 export interface CliHandler {
-    /** Runs a valid request with a valid token. The signal aborts when the CLI closes the connection. */
-    handle(request: CliRequest, signal: AbortSignal): Promise<CliResult>;
+    /**
+     * Runs a valid request with a valid token. The signal aborts when the CLI closes the connection. `host` is the SSH
+     * host that relayed the request. It is undefined for a request of the local CLI.
+     */
+    handle(request: CliRequest, signal: AbortSignal, host?: CliRelayHost): Promise<CliResult>;
 }
 
 /** Returns true when the two tokens are the same. The time of the check does not tell where they differ. */
@@ -69,11 +80,14 @@ function checkFields(request: Partial<CliRequest>, token: string): CliRequest | 
     return { protocol: CLI_PROTOCOL, token, command: request.command, args, cwd };
 }
 
-/** Runs a checked request, or gives the error answer back. An error of the handler becomes an error answer. */
-export async function answerRequest(checked: CliRequest | CliResponse, handler: CliHandler, signal: AbortSignal): Promise<CliResponse> {
+/**
+ * Runs a checked request, or gives the error answer back. An error of the handler becomes an error answer. `host` is the
+ * SSH host that relayed the request.
+ */
+export async function answerRequest(checked: CliRequest | CliResponse, handler: CliHandler, signal: AbortSignal, host?: CliRelayHost): Promise<CliResponse> {
     if (isResponse(checked)) return checked;
     try {
-        return { ok: true, result: await handler.handle(checked, signal) };
+        return { ok: true, result: await (host ? handler.handle(checked, signal, host) : handler.handle(checked, signal)) };
     } catch (error) {
         const code = error instanceof CliError ? error.code : 'failed';
         return { ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } };

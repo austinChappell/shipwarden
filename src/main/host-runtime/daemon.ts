@@ -300,8 +300,12 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         startupGraceMs: options.startupGraceMs,
         helloTimeoutMs: options.helloTimeoutMs,
         onIdle: options.onIdle,
-        // The `shipwarden` command uses the daemon of the newest app.
-        onAppReady: writeCli,
+        // The `shipwarden` command uses the daemon of the newest app. Only the link of an app to its current daemon sends
+        // `cli`. So an outdated daemon does not write the files, and its `cli.remove()` does not remove the file of the
+        // current daemon.
+        onAppReady: params => {
+            if (params?.cli === true) writeCli();
+        },
         // Read the file at each hello, so a new install can change the token without a restart.
         token: () => readTokenFile(paths.token, uid),
         helloExtra: (): Omit<RuntimeHello, keyof PtyHostHello> => ({

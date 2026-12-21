@@ -397,8 +397,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
         mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal),
-        // The `shipwarden` command on the hosts runs with the same handler and approvals as the local command.
-        cli: (request, signal) => cli.relay(request, signal)
+        // The `shipwarden` command on the hosts runs with the same handler as the local command. A write on a worktree
+        // that is not on the host asks at each call.
+        cli: (request, host, signal) => cli.relay(request, host, signal)
     });
     hostSettings = new HostSettings({
         store: hostStore,
@@ -869,7 +870,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         userData,
         version: app.getVersion(),
         geminiHookSettingsPath: hookSettingsPaths(userData).gemini,
-        askUser: ({ worktree, tool, summary, source, once }, signal) => {
+        askUser: ({ worktree, tool, summary, source, once, host }, signal) => {
             const fromCli = source ? source === 'cli' : isCliWriteAction(tool);
             const scope = once
                 ? 'Allow applies to this call only.'
@@ -880,7 +881,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 {
                     title: `${writeToolLabel(tool)}?`,
                     message: fromCli
-                        ? `A ${CLI_NAME} command wants to act on "${basename(worktree)}".\n\n${summary}\n\n${scope} Without an answer in 2 minutes, the command fails.`
+                        ? `A ${CLI_NAME} command${host ? ` on the host "${host}"` : ''} wants to act on "${basename(worktree)}".\n\n${summary}\n\n${scope} Without an answer in 2 minutes, the command fails.`
                         : `The agent in "${basename(worktree)}" wants to use the ShipWarden tool ${tool}.\n\n${summary}\n\n${scope} Without an answer in 2 minutes, the tool call fails.`,
                     confirmLabel: 'Allow',
                     cancelLabel: 'Deny'

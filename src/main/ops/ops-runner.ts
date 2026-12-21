@@ -30,7 +30,7 @@ import type { TerminalSession } from '@shared/terminal';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import { outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
-import { CliError } from '../cli/cli-server';
+import { CliError, type CliRelayHost } from '../cli/cli-server';
 import type { ApprovalRequest } from '../mcp/approvals';
 import { findWorktree, type McpWorktree } from '../mcp/tools';
 
@@ -43,6 +43,11 @@ export interface OpContext {
     caller?: string;
     /** The terminal session of the agent that calls the MCP tool. */
     sessionId?: string;
+    /**
+     * The SSH host that relayed the request of its `shipwarden` command. It is undefined for the local CLI and for the MCP
+     * server.
+     */
+    host?: CliRelayHost;
     signal: AbortSignal;
 }
 
@@ -283,15 +288,20 @@ export class OpCall {
      *
      * When the agent is in a worktree on an SSH host, and `key` is missing or not on the same host, the call asks at each
      * call.
+     *
+     * The `shipwarden` command of an SSH host must not use an approval of the Mac. So a relayed request asks at each
+     * call when the key is not a worktree on the same host, for example a local worktree or the home folder.
      */
     async approve(summary: string, key?: string, once = false): Promise<void> {
         if (this.spec.kind === 'read') return;
-        const { caller } = this.context;
+        const { caller, host } = this.context;
         const worktree = caller ?? key ?? (await this.here())?.path ?? this.service.home;
         // An agent on an SSH host must not use its approval for work outside the host, as the `shipwarden` command of
         // the host. So a call asks at each call when its key is outside the host of the agent, and when it has no key:
         // such an operation changes the data of the app on the Mac, for example an automation or a plan.
-        const offHost = caller !== undefined && remoteHostOf(caller) !== undefined && (key === undefined || outsideCallerHost(caller, key));
+        const offHost =
+            (caller !== undefined && remoteHostOf(caller) !== undefined && (key === undefined || outsideCallerHost(caller, key))) ||
+            (host !== undefined && remoteHostOf(worktree) !== host.id);
         try {
             await this.service.approve(
                 {
@@ -299,6 +309,7 @@ export class OpCall {
                     tool: opApproval(this.spec),
                     summary,
                     source: this.context.source,
+                    ...(host ? { host: host.name } : {}),
                     ...(this.spec.kind === 'confirm' || once || offHost ? { once: true } : {})
                 },
                 this.signal

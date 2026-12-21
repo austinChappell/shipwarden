@@ -11,6 +11,7 @@ import type { HookAgent } from '@shared/agents';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { Checkpoint, CheckpointMeta } from '@shared/checkpoints';
 import type { CliResponse } from '@shared/cli';
+import type { CliRelayHost } from '../cli/cli-server';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
@@ -141,9 +142,10 @@ export interface SshWorkspaceHostOptions {
     mcp?(token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
     /**
      * Runs one request of the `shipwarden` command on the host (`CliHost.relay`). The runtime checked the token, and the
-     * host changed `cwd` to the `sw-ssh://` path. The signal aborts when the CLI goes away or when the link drops.
+     * host changed `cwd` to the `sw-ssh://` path. `host` is this host, so the approvals know where the request comes
+     * from. The signal aborts when the CLI goes away or when the link drops.
      */
-    cli?(request: unknown, signal: AbortSignal): Promise<CliResponse>;
+    cli?(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse>;
 }
 
 /**
@@ -889,12 +891,13 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
-     * The params of each `hello`: the token, the app ID, and the agent key when agent forwarding is on. With the key, git
-     * on the host uses the forwarded SSH agent, for example for `git push`.
+     * The params of each `hello`: the token, the app ID, `cli`, and the agent key when agent forwarding is on. With the
+     * key, git on the host uses the forwarded SSH agent, for example for `git push`. With `cli`, the `shipwarden` command
+     * of the host uses this daemon. `OutdatedDaemon` does not send `cli`.
      */
     private helloParams(): PtyHostHelloParams {
         const { agentKey, appId } = this.options;
-        return { token: this.token, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
+        return { token: this.token, cli: true, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
     }
 
     /**
@@ -959,7 +962,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
             return { ok: false, error: { code: 'failed', message: `The shipwarden command is not available on the host "${this.options.name}".` } };
         }
         const request = relayedCliRequest(params?.request, this.options.id);
-        return withRelaySignal(cancel, connection, signal => cli(request, signal));
+        const host: CliRelayHost = { id: this.options.id, name: this.options.name };
+        return withRelaySignal(cancel, connection, signal => cli(request, host, signal));
     }
 
     /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */
