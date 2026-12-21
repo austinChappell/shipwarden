@@ -1,4 +1,4 @@
-import { basename } from 'path';
+import { basename, posix } from 'path';
 import type { Automation, AutomationList } from '@shared/automations';
 import type { Factory } from '@shared/factories';
 import type { StatsEvent } from '@shared/stats';
@@ -28,7 +28,7 @@ import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import { outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
+import { outsideCallerHost, remoteHostOf, workspacePath } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
 import type { ApprovalRequest } from '../mcp/approvals';
@@ -290,7 +290,9 @@ export class OpCall {
      * call.
      *
      * The `shipwarden` command of an SSH host must not use an approval of the Mac. So a relayed request asks at each
-     * call when the key is not a worktree on the same host, for example a local worktree or the home folder.
+     * call when the handler gives no `key`, or when `key` is not on the same host. The host selects the `cwd`, so the
+     * current worktree does not show what the operation changes. A handler that acts only on one worktree gives that
+     * worktree as `key`.
      */
     async approve(summary: string, key?: string, once = false): Promise<void> {
         if (this.spec.kind === 'read') return;
@@ -301,7 +303,7 @@ export class OpCall {
         // such an operation changes the data of the app on the Mac, for example an automation or a plan.
         const offHost =
             (caller !== undefined && remoteHostOf(caller) !== undefined && (key === undefined || outsideCallerHost(caller, key))) ||
-            (host !== undefined && remoteHostOf(worktree) !== host.id);
+            (host !== undefined && (key === undefined || remoteHostOf(key) !== host.id));
         try {
             await this.service.approve(
                 {
@@ -324,6 +326,27 @@ export class OpCall {
     }
 }
 
+/** The params that can be a path of a worktree or a repository. `folder` is a path only without `host`. */
+const PATH_PARAMS = ['worktree', 'repo', 'folder'] as const;
+
+/**
+ * Returns the input of a request of the `shipwarden` command of an SSH host, with each absolute path in `worktree`,
+ * `repo`, and `folder` as the `sw-ssh://` path of the host. The host gives paths on the host, and the operations read a
+ * path without a host as a path of the Mac. `folder` does not change when the input has `host`: it is then a path on
+ * that host already. Other values, for example a name, "owner/name", or a `sw-ssh://` path, do not change.
+ */
+export function hostPaths(input: Record<string, unknown>, hostId: string): Record<string, unknown> {
+    const result = { ...input };
+    for (const name of PATH_PARAMS) {
+        const value = result[name];
+        if (typeof value !== 'string' || !value.startsWith('/')) continue;
+        if (name === 'folder' && result.host !== undefined) continue;
+        const path = posix.normalize(value).replace(/(.)\/+$/, '$1');
+        result[name] = workspacePath({ host: hostId, path });
+    }
+    return result;
+}
+
 /** The handler of an operation. It returns `message` for a person and the other values for a script or an agent. */
 export type OpHandler = (call: OpCall) => Promise<CliResult>;
 
@@ -341,6 +364,7 @@ export class OpsRunner {
         if (!spec || !handler) throw new CliError('badRequest', `The app does not know the operation "${name}".`);
         const checked = checkOpInput(spec, raw);
         if ('error' in checked) throw new CliError('badRequest', checked.error);
-        return handler(new OpCall(spec, checked.input, context, this.service));
+        const input = context.host ? hostPaths(checked.input, context.host.id) : checked.input;
+        return handler(new OpCall(spec, input, context, this.service));
     }
 }

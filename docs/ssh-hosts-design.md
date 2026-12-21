@@ -642,9 +642,13 @@ after the agent got the error, also when the user approves later.
   `sw-ssh://` path of the host (`relayedCliRequest`). A `cwd` that is not absolute becomes empty, so a host never gives
   a path of the Mac. When the CLI goes away or the link drops, the command stops.
 - The request also gets the host that relayed it (`OpContext.host`). The host cannot change this value. An approval
-  of the Mac does not apply to the CLI of a host: a write that acts on a worktree that is not on the same host (a
-  worktree of the Mac, another host, or the home folder) asks the user at each call. The dialog names the host. A write
-  on a worktree of the same host uses the normal approval of that worktree.
+  of the Mac does not apply to the CLI of a host. A write uses a saved approval only when its handler gives a key on
+  the same host, for example the target worktree of `agent start`. Each other write asks the user at each call: a
+  write on a worktree of the Mac or of another host, and a write without a key (for example `automation save` or
+  `plan run`). The host selects the `cwd`, so the current worktree is not a safe key. The dialog names the host.
+- An absolute path in `worktree`, `repo`, or `folder` (without `host`) becomes the `sw-ssh://` path of the host
+  (`hostPaths`). So `--worktree "$PWD"` on the host finds the remote worktree, and `project repo add /home/dev/api`
+  adds the folder of the host, not a folder of the Mac.
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 

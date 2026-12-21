@@ -404,7 +404,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
             const asked = dialog.question ? `"${dialog.question}" ` : '';
             throw new CliError('badRequest', `Give the number of a choice for ${asked}in ${session.title}. The choices are: ${choicesText(dialog)}.`);
         }
-        await call.approve(`Answer ${dialog.question ? `"${dialog.question}"` : 'the question'} of ${session.title}: ${choice.label}`);
+        await call.approve(`Answer ${dialog.question ? `"${dialog.question}"` : 'the question'} of ${session.title}: ${choice.label}`, session.worktreePath);
         const result = await call.page({ action: 'agent.answer', sessionId: session.id, choice: choice.number, label: choice.label });
         return { ...result, choice: choice.number, label: choice.label };
     },

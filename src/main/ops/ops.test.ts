@@ -20,7 +20,7 @@ import type { TerminalSession } from '@shared/terminal';
 import type { ApprovalRequest } from '../mcp/approvals';
 import type { McpWorktree } from '../mcp/tools';
 import { OP_HANDLERS } from './index';
-import { findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
+import { findRepo, hostPaths, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
 
 const worktrees: McpWorktree[] = [
     { path: '/r/app', branch: 'main', name: 'main', repo: '/r/app', isMain: true, agents: [] },
@@ -542,6 +542,50 @@ describe('the core operations', () => {
             { worktree: REMOTE_WORKTREE, tool: 'cli_agent_start', host: 'Build box' }
         ]);
         expect(approvals[2].once).toBeUndefined();
+    });
+
+    it('asks at each call of the CLI of a host for a write without a key, also from a worktree on the host', async () => {
+        const reviewed = plan({ steps: plan().steps.map(step => ({ ...step, reviewed: true })) });
+        const { runFromHost, approvals, saved, pages } = setup({ remote: true, plans: [reviewed] });
+        const cwd = `${REMOTE_WORKTREE}/src`;
+        // The automation and the steps of the plan can act on repositories of the Mac.
+        await runFromHost('automation.save', { automation: JSON.stringify(automation({ id: 'new-one', name: 'New one' })) }, cwd);
+        await runFromHost('plan.run', { plan: 'plan1' }, cwd);
+        expect(approvals).toMatchObject([
+            { worktree: REMOTE_WORKTREE, tool: 'automation.save', host: 'Build box', once: true },
+            { worktree: REMOTE_WORKTREE, tool: 'plan.run', host: 'Build box', once: true }
+        ]);
+        expect(saved).toHaveLength(1);
+        expect(pages).toEqual([{ action: 'plan.run', planId: 'plan1' }]);
+    });
+
+    it('reads an absolute path of the CLI of a host as a path on that host', async () => {
+        const { runFromHost, approvals, pages } = setup({ remote: true });
+        // As `--worktree "$PWD"` on the host.
+        await runFromHost('agent.start', { worktree: '/home/me/.shipwarden/worktrees/api/fix/' }, '');
+        await runFromHost('project.repo.add', { folder: '/home/me/src/web', project: 'Shop' }, '');
+        expect(approvals).toMatchObject([
+            { worktree: REMOTE_WORKTREE, tool: 'cli_agent_start' },
+            { summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop"', once: true }
+        ]);
+        expect(approvals[0].once).toBeUndefined();
+        expect(pages.at(-1)).toEqual({ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' });
+    });
+
+    it('changes only the absolute paths of worktree, repo, and folder without host', () => {
+        expect(hostPaths({ worktree: '/home/me/a/../b/', repo: '/srv/api', folder: '/srv/web', branch: '/x', prompt: 'hi' }, 'build-1')).toEqual({
+            worktree: 'sw-ssh://build-1/home/me/b',
+            repo: 'sw-ssh://build-1/srv/api',
+            folder: 'sw-ssh://build-1/srv/web',
+            branch: '/x',
+            prompt: 'hi'
+        });
+        expect(hostPaths({ folder: '/srv/web', host: 'other', repo: 'api', worktree: 'sw-ssh://h2/w' }, 'build-1')).toEqual({
+            folder: '/srv/web',
+            host: 'other',
+            repo: 'api',
+            worktree: 'sw-ssh://h2/w'
+        });
     });
 
     it('uses the worktree of the agent as the approval key', async () => {
