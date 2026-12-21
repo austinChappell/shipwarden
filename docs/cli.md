@@ -240,8 +240,11 @@ shipwarden skill install
 - The runtime writes `~/.shipwarden/cli.json` on the host (mode 0600) each time ShipWarden connects. The file has the
   path of the relay socket of the runtime and a new token. When two Macs connect to the host, the command goes to the
   Mac that connected last.
-- The runtime checks the token and sends the request to ShipWarden on the Mac. ShipWarden runs it with the same
-  approvals as a request on the Mac. The working folder becomes the `sw-ssh://` path of the folder.
+- The runtime checks the token and sends the request to ShipWarden on the Mac. The working folder becomes the
+  `sw-ssh://` path of the folder.
+- A write on a worktree of the same host uses the normal approval of that worktree. A write that acts on the Mac or on
+  another host asks for your approval at each call. An approval on the Mac does not apply to the host. The dialog shows
+  the name of the host.
 - When ShipWarden is not connected to the host, the command fails with "ShipWarden is not connected to this host. Try
   again later." and exit code 4. When the link drops during a command, the command stops with the same error.
 - `shipwarden skill install` writes the skill into `~/.claude/skills` on the host. `--dir` works too.

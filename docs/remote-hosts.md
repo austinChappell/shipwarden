@@ -257,7 +257,9 @@ An agent or a shell tab on the host can run `shipwarden`, for example `shipwarde
 - The runtime writes `~/.shipwarden/cli.json` on the host each time ShipWarden connects. The file has a new token and
   mode 0600.
 - `shipwarden skill install` writes the skill into `~/.claude/skills` on the host. Run it one time on each host.
-- The approvals are the same as on the Mac.
+- A write on a worktree of the same host uses the normal approval of that worktree. A write that acts on the Mac or on
+  another host asks for your approval at each call, also when you approved the command before. The dialog shows the
+  name of the host.
 
 ### The chat view
 
