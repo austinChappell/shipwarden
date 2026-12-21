@@ -575,6 +575,14 @@ describe('the core operations', () => {
         expect(approvals[2]).not.toHaveProperty('once');
     });
 
+    it('asks at each call when an agent on an SSH host calls a write operation without a key', async () => {
+        const { runAsAgent, approvals } = setup({ remote: true });
+        await runAsAgent('project.repo.add', { project: 'p1', folder: '/r/web' }, REMOTE_WORKTREE);
+        expect(approvals[0]).toMatchObject({ worktree: REMOTE_WORKTREE, once: true });
+        await runAsAgent('project.repo.add', { project: 'p1', folder: '/r/web' });
+        expect(approvals[1]).not.toHaveProperty('once');
+    });
+
     it('waits for the turn after a prompt with "wait"', async () => {
         const session: TerminalSession = {
             id: 's1',

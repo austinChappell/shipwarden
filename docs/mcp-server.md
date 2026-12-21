@@ -227,8 +227,10 @@ task. Link a task to the worktree in ShipWarden first."
   `update_pull_request`, `reply_to_comment`, `open_page`, `click`, `type`, and `start_worker`. **Allow** applies to that tool in that
   worktree until you revoke it. **Deny** applies to that call only.
 - The app tools that change something use the same rule. The app tools that only read need no approval.
-- An agent in a worktree on an SSH host gets a dialog at each call when an app tool or `ask_agent` acts on a worktree
-  outside that host, for example a local worktree. An approval in a worktree on a host never applies to work on the Mac.
+- An agent in a worktree on an SSH host gets a dialog at each call in these cases: an app tool acts on a worktree
+  outside that host, an app tool has no worktree (for example `automation_save` or `plan_run`), `ask_agent` asks an
+  agent outside the host, or `start_worker` starts a worker in a repository outside the host. An approval in a worktree
+  on a host never applies to work on the Mac.
 - The app tools that are difficult to undo show a dialog at each call: `worktree_remove`, `agent_answer`, `agent_stop`, `plan_remove`,
   `automation_remove`, and `pr_merge`. **Allow** applies to that call only.
 - Without an answer in 2 minutes, the dialog closes and the tool call fails with this error: "The user did not approve

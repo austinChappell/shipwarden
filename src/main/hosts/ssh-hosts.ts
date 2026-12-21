@@ -172,7 +172,9 @@ export class SshHosts {
             name: config.displayName,
             transport,
             ...(config.settings.agentForwarding ? { agentKey } : {}),
-            appId: this.options.installId,
+            // Two entries of one app can connect to the same daemon (the same login). So the ID names the entry too, as
+            // the agent key: the relay must send the MCP messages of a token to the entry of its worktree.
+            appId: agentKey,
             events: this.options.events,
             router: this.options.router,
             ...(carryOver ? { carryOver } : {}),

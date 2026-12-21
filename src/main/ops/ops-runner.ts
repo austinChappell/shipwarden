@@ -281,15 +281,17 @@ export class OpCall {
      * approval of this call only, as for a "confirm" operation. Use it for a call of a "write" operation that is
      * difficult to undo.
      *
-     * When the agent is in a worktree on an SSH host and `key` is not on the same host, the call asks at each call.
+     * When the agent is in a worktree on an SSH host, and `key` is missing or not on the same host, the call asks at each
+     * call.
      */
     async approve(summary: string, key?: string, once = false): Promise<void> {
         if (this.spec.kind === 'read') return;
         const { caller } = this.context;
         const worktree = caller ?? key ?? (await this.here())?.path ?? this.service.home;
         // An agent on an SSH host must not use its approval for work outside the host, as the `shipwarden` command of
-        // the host. So a call with a key outside the host of the agent asks at each call.
-        const offHost = caller !== undefined && key !== undefined && outsideCallerHost(caller, key);
+        // the host. So a call asks at each call when its key is outside the host of the agent, and when it has no key:
+        // such an operation changes the data of the app on the Mac, for example an automation or a plan.
+        const offHost = caller !== undefined && remoteHostOf(caller) !== undefined && (key === undefined || outsideCallerHost(caller, key));
         try {
             await this.service.approve(
                 {

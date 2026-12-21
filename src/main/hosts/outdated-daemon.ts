@@ -60,6 +60,11 @@ export interface OutdatedDaemonOptions {
     /** A channel to `swr connect <socket>` of the build of the daemon. */
     channel: HostChannel;
     token: string;
+    /**
+     * The app ID of the host entry (`SshWorkspaceHostOptions.appId`). Each `hello` sends it, so the daemon sends the MCP
+     * messages of the agents of the app to this link.
+     */
+    appId?: string;
     /** The events of the sessions. The SSH host gives the same functions as for its current daemon. */
     events: TerminalEvents;
     /** Called one time, when the link closes. */
@@ -98,7 +103,7 @@ export class OutdatedDaemon {
                 this.handedOver = true;
                 return this.connection;
             },
-            helloParams: () => ({ token: options.token }),
+            helloParams: () => this.helloParams(),
             events: {
                 data: (id, data, seq) => events.data(id, data, seq),
                 exit: (id, exitCode) => {
@@ -132,8 +137,14 @@ export class OutdatedDaemon {
      * tell it.
      */
     async otherApps(): Promise<number | undefined> {
-        const hello = await this.connection.sendRequest<PtyHostHello>(HostMethods.hello, { token: this.options.token });
+        const hello = await this.connection.sendRequest<PtyHostHello>(HostMethods.hello, this.helloParams());
         return hello.apps === undefined ? undefined : Math.max(0, hello.apps - 1);
+    }
+
+    /** The params of each `hello`: the token and the app ID. The link sends no agent key, because it makes no sessions. */
+    private helloParams(): { token: string; appId?: string } {
+        const { token, appId } = this.options;
+        return appId ? { token, appId } : { token };
     }
 
     replay(id: string): Promise<TerminalReplay> {

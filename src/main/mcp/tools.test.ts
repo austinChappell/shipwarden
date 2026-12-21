@@ -149,7 +149,7 @@ function fakeService(overrides: Partial<McpToolService> = {}) {
             remove: vi.fn(async () => [])
         },
         workers: {
-            prepare: vi.fn(async () => ({ summary: 'Start Claude Code on worker/a' })),
+            prepare: vi.fn(async () => ({ summary: 'Start Claude Code on worker/a', repoPath: '/repo-a' })),
             launch: vi.fn(async () => ({ worker_id: 'w1', status: 'starting' })),
             list: vi.fn(async () => ({ workers: [] })),
             wait: vi.fn(async () => ({ worker: { worker_id: 'w1', status: 'done' } })),
@@ -599,7 +599,7 @@ describe('worker tools', () => {
         const order: string[] = [];
         vi.mocked(service.workers.prepare).mockImplementation(async () => {
             order.push('prepare');
-            return { summary: 'Start it' };
+            return { summary: 'Start it', repoPath: '/repo-a' };
         });
         vi.mocked(service.approve).mockImplementation(async () => {
             order.push('approve');
@@ -613,6 +613,17 @@ describe('worker tools', () => {
         expect(order).toEqual(['prepare', 'approve', 'launch']);
         expect(service.workers.prepare).toHaveBeenCalledWith({ worktree: '/repo-a', sessionId: 's1' }, { task: 'Add the login page.', title: 'Login' });
         expect(vi.mocked(service.approve).mock.calls[0].slice(1, 3)).toEqual(['start_worker', 'Start it']);
+    });
+
+    it('start_worker asks at each call when an agent on an SSH host starts a worker outside the host', async () => {
+        const service = fakeService();
+        const caller = 'sw-ssh://h1/home/me/app';
+        vi.mocked(service.workers.prepare).mockResolvedValueOnce({ summary: 'Start it', repoPath: '/repo-a' });
+        await new McpTools(service).call('start_worker', { task: 'Do it' }, context(caller));
+        expect(service.approve).toHaveBeenLastCalledWith(caller, 'start_worker', 'Start it', expect.anything(), true);
+        vi.mocked(service.workers.prepare).mockResolvedValueOnce({ summary: 'Start it', repoPath: 'sw-ssh://h1/home/me/repo' });
+        await new McpTools(service).call('start_worker', { task: 'Do it' }, context(caller));
+        expect(service.approve).toHaveBeenLastCalledWith(caller, 'start_worker', 'Start it', expect.anything());
     });
 
     it('start_worker does not ask when the check fails', async () => {

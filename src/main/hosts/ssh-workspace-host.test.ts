@@ -504,7 +504,8 @@ describe('SshWorkspaceHost', () => {
         reuse = false,
         carryOver?: HostCarryOver,
         agentKey?: string,
-        mcp?: SshWorkspaceHostOptions['mcp']
+        mcp?: SshWorkspaceHostOptions['mcp'],
+        appId?: string
     ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
@@ -516,6 +517,7 @@ describe('SshWorkspaceHost', () => {
             timing,
             ...(agentKey ? { agentKey } : {}),
             ...(mcp ? { mcp } : {}),
+            ...(appId ? { appId } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -827,6 +829,62 @@ describe('SshWorkspaceHost', () => {
         expect(recorded.exits).toEqual([[session.id, -1]]);
         await until(() => link.stops.some(reason => reason.startsWith(OLD_BUILD)));
         expect((await host.terminals.list()).map(item => item.id)).toEqual([fresh.id]);
+    });
+
+    it('relays an MCP message to the host entry that issued its token, also when another entry of the same login connects later', async () => {
+        const mcpToken = 'e'.repeat(43);
+        const got: string[] = [];
+        const answer = (entry: string) => async (_token: string, message: unknown) => {
+            got.push(entry);
+            return { jsonrpc: '2.0', id: (message as { id: number }).id, result: entry };
+        };
+        const first = makeHost(FAST, undefined, false, undefined, undefined, answer('entry 1'), 'install-1:h1');
+        await first.host.start();
+        await first.host.writeMcpConfig('codex', mcpToken);
+        // A second entry of the same app and login connects to the same daemon after the first.
+        const second = makeHost(FAST, undefined, true, undefined, undefined, answer('entry 2'), 'install-1:h2');
+        await second.host.start();
+        const call = { jsonrpc: '2.0', id: 4, method: 'tools/list' };
+        expect(await relay(relaySocketPath(link.socketPath, BUILD), { relay: 'mcp', token: mcpToken, message: call })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 4, result: 'entry 1' }
+        });
+        expect(got).toEqual(['entry 1']);
+        second.host.dispose();
+    });
+
+    it('relays an MCP message of an agent on a daemon of an older build to the app that issued its token', async () => {
+        const mcpToken = 'm'.repeat(43);
+        const old = makeHost(FAST, undefined, false, undefined, undefined, undefined, 'install-1:h1');
+        link.build = OLD_BUILD;
+        await old.host.start();
+        // The agent starts on the old daemon: the daemon records the app ID with the token.
+        await old.host.writeMcpConfig('codex', mcpToken);
+        await old.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        old.host.dispose();
+
+        // The app updates. It reaches the old daemon through its link to an outdated daemon.
+        link.build = BUILD;
+        const got: string[] = [];
+        const mcp = async (token: string, message: unknown) => {
+            got.push(token);
+            return { jsonrpc: '2.0', id: (message as { id: number }).id, result: 'from the app' };
+        };
+        const { host, recorded } = makeHost(FAST, undefined, true, undefined, undefined, mcp, 'install-1:h1');
+        await host.start();
+        expect(recorded.sessionLists[0]).toHaveLength(1);
+        const call = { jsonrpc: '2.0', id: 9, method: 'tools/list' };
+        expect(
+            await relay(relaySocketPath(runtimeSocketPath(link.home, process.getuid?.() ?? 0, OLD_BUILD), OLD_BUILD), {
+                relay: 'mcp',
+                token: mcpToken,
+                message: call
+            })
+        ).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 9, result: 'from the app' }
+        });
+        expect(got).toEqual([mcpToken]);
     });
 
     it('closes the link to a daemon of an older build without sessions, so the daemon stops after its idle time', async () => {

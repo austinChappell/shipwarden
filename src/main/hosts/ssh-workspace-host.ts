@@ -124,8 +124,8 @@ export interface SshWorkspaceHostOptions {
      */
     agentKey?: string;
     /**
-     * The stable ID of the app (its install ID). Each `hello` sends it, so the runtime sends the MCP messages of a token
-     * to the app that issued the token.
+     * The stable ID of the app and the host entry (`<install ID>:<entry ID>`). Each `hello` sends it, also the `hello`
+     * of an outdated daemon. So the runtime sends the MCP messages of a token to the entry that issued the token.
      */
     appId?: string;
     /** Records the host of each session. */
@@ -703,6 +703,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     buildId: socket.buildId,
                     channel,
                     token,
+                    ...(this.options.appId ? { appId: this.options.appId } : {}),
                     events: this.hostEvents,
                     relay: connection => this.listenRelay(connection),
                     onClosed: closed => this.outdated.delete(closed)

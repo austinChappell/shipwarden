@@ -106,7 +106,7 @@ export interface ReportInput {
 /** The coordinator runs: the workers that agents start, and their results. */
 export interface McpWorkers {
     /** Checks a start: the depth limit, the repository, the agent, the usage budget, and the queue limit. */
-    prepare(caller: ToolCaller, input: WorkerInput): Promise<{ summary: string }>;
+    prepare(caller: ToolCaller, input: WorkerInput): Promise<{ summary: string; repoPath: string }>;
     /** Starts a checked worker. `prepared` is the value of `prepare`. */
     launch(prepared: { summary: string }, signal: AbortSignal): Promise<Record<string, unknown>>;
     list(caller: string): Promise<Record<string, unknown>>;
@@ -831,7 +831,8 @@ export class McpTools implements ToolHost {
                     { worktree, ...(context.sessionId ? { sessionId: context.sessionId } : {}) },
                     workerInput(args)
                 );
-                await this.approve('start_worker', prepared.summary, context);
+                // An agent on an SSH host must not use its approval to start a worker outside the host.
+                await this.approve('start_worker', prepared.summary, context, outsideCallerHost(context.worktree, prepared.repoPath));
                 return jsonResult(await this.service.workers.launch(prepared, context.signal));
             }
             case 'list_workers':
