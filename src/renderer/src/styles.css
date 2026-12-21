@@ -10827,6 +10827,48 @@ button.wg-job:hover {
     user-select: text;
 }
 
+/* The notes of all releases since the installed version. The modal body scrolls. */
+.update-notes-list {
+    padding-top: 4px;
+}
+
+.update-release + .update-release {
+    border-top: 1px solid var(--border);
+}
+
+.update-release > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+    list-style: none;
+    cursor: pointer;
+}
+
+.update-release > summary::-webkit-details-marker {
+    display: none;
+}
+
+.update-release-chevron {
+    flex: none;
+    color: var(--muted);
+    transition: transform 0.15s;
+}
+
+.update-release[open] > summary .update-release-chevron {
+    transform: rotate(90deg);
+}
+
+.update-release-version {
+    color: var(--text-strong);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.update-release > .update-notes-body {
+    padding: 0 0 12px 22px;
+}
+
 .update-settings {
     display: flex;
     flex-direction: column;

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowUpCircle, CheckCircle2, ExternalLink, LoaderCircle, RefreshCw, X } from 'lucide-react';
-import type { UpdateState } from '@shared/updates';
+import { AlertCircle, ArrowUpCircle, CheckCircle2, ChevronRight, ExternalLink, LoaderCircle, RefreshCw, X } from 'lucide-react';
+import { notesWithoutTitle, type ReleaseNote, type UpdateState } from '@shared/updates';
+import { pluralize } from '@shared/format';
 import { errorText, timeAgo } from '../util';
 import { confirmDialog } from './ConfirmDialog';
 import { Markdown } from './Markdown';
@@ -45,9 +46,41 @@ async function installUpdate(state: UpdateState): Promise<void> {
     if (ok) await window.shipwarden.updates.install();
 }
 
-/** The release notes of an update, in a dialog. */
+/** The notes of one release, in a section that opens and closes. */
+function ReleaseSection({ release, open }: { release: ReleaseNote; open: boolean }) {
+    const notes = notesWithoutTitle(release.notes, release.version);
+    return (
+        <details className="update-release" open={open}>
+            <summary>
+                <ChevronRight size={14} strokeWidth={1.8} className="update-release-chevron" />
+                <span className="update-release-version">ShipWarden {release.version}</span>
+                <span className="update-notes-date">{timeAgo(release.publishedAt)}</span>
+                <span className="header-spacer" />
+                <Button
+                    variant="link"
+                    iconEnd={<ExternalLink size={12} />}
+                    title={`Open ShipWarden ${release.version} on GitHub`}
+                    onClick={event => {
+                        // The link opens the page. It does not open or close the section.
+                        event.preventDefault();
+                        openLink(release.url, event);
+                    }}
+                >
+                    GitHub
+                </Button>
+            </summary>
+            <Markdown text={notes || 'This release has no notes.'} className="update-notes-body" />
+        </details>
+    );
+}
+
+/**
+ * The release notes of all releases since the installed version, in a dialog. Each release is a section that opens
+ * and closes. The newest release is open. The body scrolls when the notes are long.
+ */
 function NotesDialog({ state, onClose }: { state: UpdateState; onClose(): void }) {
     const update = state.update!;
+    const releases = update.releases?.length ? update.releases : [update];
     const dialog = useRef<HTMLDivElement>(null);
     useModal(dialog);
     return (
@@ -63,18 +96,18 @@ function NotesDialog({ state, onClose }: { state: UpdateState; onClose(): void }
                 <header className="modal-header">
                     <ArrowUpCircle size={16} strokeWidth={1.8} />
                     <h2>ShipWarden {update.version}</h2>
-                    <span className="update-notes-date">{timeAgo(update.publishedAt)}</span>
+                    <span className="update-notes-date">
+                        {releases.length > 1 ? `${pluralize(releases.length, 'release')} since ${state.current}` : timeAgo(update.publishedAt)}
+                    </span>
                     <span className="header-spacer" />
                     <IconButton icon={<X size={15} strokeWidth={1.8} />} label="Close" onClick={onClose} />
                 </header>
-                <div className="modal-body">
-                    <Markdown text={update.notes || 'This release has no notes.'} className="update-notes-body" />
+                <div className="modal-body update-notes-list">
+                    {releases.map((release, index) => (
+                        <ReleaseSection key={release.version} release={release} open={index === 0} />
+                    ))}
                 </div>
                 <footer className="modal-footer">
-                    <Button variant="link" iconEnd={<ExternalLink size={12} />} onClick={event => openLink(update.url, event)}>
-                        Open on GitHub
-                    </Button>
-                    <span className="header-spacer" />
                     <Button onClick={onClose}>Close</Button>
                     {state.canInstall && (
                         <Button
