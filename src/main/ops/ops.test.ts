@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentDialog } from '@shared/agent-dialog';
-import type { Automation } from '@shared/automations';
+import { SECRET_MASK, type Automation } from '@shared/automations';
 import { checkFactories, type Factory } from '@shared/factories';
 import { EMPTY_LINKS, withLinks, withoutLink, type TaskPullRequest, type TaskPullRequestState } from '@shared/task-pull-requests';
 import type { AgentReviewSnapshot, CliPageRequest, CliPageResult } from '@shared/cli';
@@ -20,7 +20,8 @@ import type { TerminalSession } from '@shared/terminal';
 import type { ApprovalRequest } from '../mcp/approvals';
 import type { McpWorktree } from '../mcp/tools';
 import { OP_HANDLERS } from './index';
-import { findRepo, hostPaths, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
+import { findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
+import { hostPaths } from './host-paths';
 
 const worktrees: McpWorktree[] = [
     { path: '/r/app', branch: 'main', name: 'main', repo: '/r/app', isMain: true, agents: [] },
@@ -572,6 +573,56 @@ describe('the core operations', () => {
         expect(pages.at(-1)).toEqual({ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' });
     });
 
+    it('sends a prompt from a host to the worktree of the session, and refuses a session of another worktree', async () => {
+        const sessions: TerminalSession[] = [
+            { id: 'mac1', title: 'Codex', cwd: '/w', worktreePath: '/w/app/busy', isAgent: true, exited: false, agentState: 'idle' },
+            { id: 'host1', title: 'Claude Code', cwd: '/w', worktreePath: REMOTE_WORKTREE, isAgent: true, exited: false, agentState: 'idle' }
+        ];
+        const { runFromHost, approvals, pages } = setup({ remote: true, sessions });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        // The worktree is on the host, but the session is on the Mac. The call fails before the approval.
+        await expect(runFromHost('agent.send', { prompt: 'Hi', worktree: here, session: 'mac1' }, here)).rejects.toThrow(
+            'The session "mac1" is in the worktree "busy", not in "fix"'
+        );
+        expect(approvals).toEqual([]);
+        // Only the session: the approval names the worktree of the session on the Mac, and asks at each call.
+        await runFromHost('agent.send', { prompt: 'Hi', session: 'mac1' }, here);
+        await runFromHost('agent.send', { prompt: 'Hi', worktree: here, session: 'host1' }, here);
+        expect(approvals).toMatchObject([
+            { worktree: '/w/app/busy', tool: 'cli_agent_send', once: true },
+            { worktree: REMOTE_WORKTREE, tool: 'cli_agent_send' }
+        ]);
+        expect(approvals[1].once).toBeUndefined();
+        expect(pages.map(page => (page as { sessionId?: string }).sessionId)).toEqual(['mac1', 'host1']);
+    });
+
+    it('reads an absolute path of an agent on a host as a path on that host, as the CLI of the host', async () => {
+        const { runAsAgent, approvals, pages } = setup({ remote: true });
+        await runAsAgent('agent.start', { worktree: '/home/me/.shipwarden/worktrees/api/fix' }, REMOTE_WORKTREE);
+        await runAsAgent('project.repo.add', { folder: '/home/me/src/web', project: 'Shop' }, REMOTE_WORKTREE);
+        await runAsAgent('plan.create', { title: 'Remote', steps: [{ title: 'One', repo: '/home/me/src/api' }] }, REMOTE_WORKTREE);
+        expect(approvals[0]).toMatchObject({ tool: 'cli_agent_start' });
+        expect(pages[0]).toMatchObject({ worktreePath: REMOTE_WORKTREE });
+        expect(pages[1]).toMatchObject({ action: 'project.repo.add', folder: 'sw-ssh://build-1/home/me/src/web' });
+        expect(pages[2]).toMatchObject({ action: 'plan.create', plan: { steps: [{ title: 'One', repo: REMOTE_REPO }] } });
+    });
+
+    it('masks the secret values of an automation for a host, and keeps a masked value at a save', async () => {
+        const withSecret = automation({ binding: { secrets: { CI_TOKEN: 'abc123' } } });
+        const { run, runFromHost, saved } = setup({ remote: true, automations: [withSecret] });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        const fromHost = await runFromHost('automation.get', { automation: 'fix-ci' }, here);
+        expect(fromHost.automation).toMatchObject({ binding: { secrets: { CI_TOKEN: SECRET_MASK } } });
+        expect(fromHost.message).not.toContain('abc123');
+        // The Mac gets the value.
+        expect((await run('automation.get', { automation: 'fix-ci' })).automation).toMatchObject({ binding: { secrets: { CI_TOKEN: 'abc123' } } });
+        // The host saves the automation that it got: the secret keeps its value. A new value replaces it.
+        const result = await runFromHost('automation.save', { automation: JSON.stringify({ ...(fromHost.automation as Automation), name: 'Fixed' }) }, here);
+        await runFromHost('automation.save', { automation: JSON.stringify(automation({ binding: { secrets: { CI_TOKEN: 'new' } } })) }, here);
+        expect(saved.map(item => (item.value as Automation).binding.secrets)).toEqual([{ CI_TOKEN: 'abc123' }, { CI_TOKEN: 'new' }]);
+        expect(result.automation).toMatchObject({ binding: { secrets: { CI_TOKEN: SECRET_MASK } } });
+    });
+
     it('changes only the absolute paths of worktree, repo, and folder without host', () => {
         expect(hostPaths({ worktree: '/home/me/a/../b/', repo: '/srv/api', folder: '/srv/web', branch: '/x', prompt: 'hi' }, 'build-1')).toEqual({
             worktree: 'sw-ssh://build-1/home/me/b',
@@ -579,6 +630,11 @@ describe('the core operations', () => {
             folder: 'sw-ssh://build-1/srv/web',
             branch: '/x',
             prompt: 'hi'
+        });
+        // A list of repositories, and the repository of each step.
+        expect(hostPaths({ repo: ['/srv/api', 'web'], steps: [{ title: 'A', repo: '/srv/api' }, { title: 'B' }] }, 'build-1')).toEqual({
+            repo: ['sw-ssh://build-1/srv/api', 'web'],
+            steps: [{ title: 'A', repo: 'sw-ssh://build-1/srv/api' }, { title: 'B' }]
         });
         expect(hostPaths({ folder: '/srv/web', host: 'other', repo: 'api', worktree: 'sw-ssh://h2/w' }, 'build-1')).toEqual({
             folder: '/srv/web',

@@ -241,6 +241,24 @@ shipwarden agent send "Fix the login test" --worktree fix-login --wait
 
 See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
+### What a connected host can read
+
+While ShipWarden is connected to a host, the agents on the host can use the `shipwarden` command and the ShipWarden
+MCP tools. A write asks you first. When it acts outside the host, it asks at each call. A read does not ask. So each
+process on the host that can read `~/.shipwarden/cli.json` or the MCP config of an agent can read the data of
+ShipWarden without a dialog. This data includes:
+
+- The agents on the Mac and on the other hosts, with the last prompt and the last message of each agent
+  (`agent list --all`).
+- The worktrees, the projects, the plans, the PR groups, and the tasks of all projects.
+- The full JSON of each automation (`automation get`). This includes a token that you typed directly into a web
+  address or a header of an automation. The host gets `•••` for the value of each secret.
+
+The root user of the host can read these files too. Connect only a host that you trust with this data. Do not type a
+token directly into an automation. Use a secret, for example `{{secret.CI_TOKEN}}` (see
+[automations.md](automations.md)). When the host saves an automation with `•••` as the value of a secret, the secret
+keeps its saved value.
+
 ## Limits
 
 - **No files.** The Files tab and the chat view of an agent tab show "Not available for remote worktrees yet". A file

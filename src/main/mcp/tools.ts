@@ -9,6 +9,7 @@ import { OPS, opInputSchema, opOfTool, opToolName, type OpSpec } from '@shared/o
 import type { CliResult } from '@shared/cli';
 import type { ToolContext, ToolDefinition, ToolHost, ToolResult } from './protocol';
 import { watchEventsOf } from './watches';
+import { hostPathOf } from '../ops/host-paths';
 
 /** A worktree in the result of list_worktrees. */
 export interface McpWorktree {
@@ -955,7 +956,10 @@ export class McpTools implements ToolHost {
     }
 
     private async ask(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
-        const wanted = requiredText(args, 'worktree');
+        // An agent on a host gives paths on that host.
+        const callerHost = remoteHostOf(context.worktree);
+        const given = requiredText(args, 'worktree');
+        const wanted = callerHost ? hostPathOf(given, callerHost) : given;
         const question = requiredText(args, 'question');
         const list = await this.service.worktrees(context.worktree, true);
         const target = findWorktree(list, wanted);

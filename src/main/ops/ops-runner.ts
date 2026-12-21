@@ -1,4 +1,4 @@
-import { basename, posix } from 'path';
+import { basename } from 'path';
 import type { Automation, AutomationList } from '@shared/automations';
 import type { Factory } from '@shared/factories';
 import type { StatsEvent } from '@shared/stats';
@@ -28,9 +28,10 @@ import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import { outsideCallerHost, remoteHostOf, workspacePath } from '@shared/workspace-path';
+import { outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
+import { hostPaths } from './host-paths';
 import type { ApprovalRequest } from '../mcp/approvals';
 import { findWorktree, type McpWorktree } from '../mcp/tools';
 
@@ -191,6 +192,11 @@ export class OpCall {
         return this.context.signal;
     }
 
+    /** The ID of the SSH host that sent the request (`requestHostOf`), or undefined for a request of the Mac. */
+    get requestHost(): string | undefined {
+        return requestHostOf(this.context);
+    }
+
     /** The name of the operation in the text of an error: the CLI command or the MCP tool. */
     get command(): string {
         return this.context.source === 'cli' ? `shipwarden ${this.spec.name.split('.').join(' ')}` : this.spec.name.replace(/\./g, '_');
@@ -326,25 +332,12 @@ export class OpCall {
     }
 }
 
-/** The params that can be a path of a worktree or a repository. `folder` is a path only without `host`. */
-const PATH_PARAMS = ['worktree', 'repo', 'folder'] as const;
-
 /**
- * Returns the input of a request of the `shipwarden` command of an SSH host, with each absolute path in `worktree`,
- * `repo`, and `folder` as the `sw-ssh://` path of the host. The host gives paths on the host, and the operations read a
- * path without a host as a path of the Mac. `folder` does not change when the input has `host`: it is then a path on
- * that host already. Other values, for example a name, "owner/name", or a `sw-ssh://` path, do not change.
+ * Returns the ID of the SSH host that sent the request: the host of the `shipwarden` command, or the host of the worktree
+ * of the agent. Returns undefined for a request of the Mac.
  */
-export function hostPaths(input: Record<string, unknown>, hostId: string): Record<string, unknown> {
-    const result = { ...input };
-    for (const name of PATH_PARAMS) {
-        const value = result[name];
-        if (typeof value !== 'string' || !value.startsWith('/')) continue;
-        if (name === 'folder' && result.host !== undefined) continue;
-        const path = posix.normalize(value).replace(/(.)\/+$/, '$1');
-        result[name] = workspacePath({ host: hostId, path });
-    }
-    return result;
+export function requestHostOf(context: OpContext): string | undefined {
+    return context.host?.id ?? (context.caller ? remoteHostOf(context.caller) : undefined);
 }
 
 /** The handler of an operation. It returns `message` for a person and the other values for a script or an agent. */
@@ -364,7 +357,9 @@ export class OpsRunner {
         if (!spec || !handler) throw new CliError('badRequest', `The app does not know the operation "${name}".`);
         const checked = checkOpInput(spec, raw);
         if ('error' in checked) throw new CliError('badRequest', checked.error);
-        const input = context.host ? hostPaths(checked.input, context.host.id) : checked.input;
+        // A request of the `shipwarden` command of a host, or of an agent on a host, gives paths on that host.
+        const hostId = requestHostOf(context);
+        const input = hostId ? hostPaths(checked.input, hostId) : checked.input;
         return handler(new OpCall(spec, input, context, this.service));
     }
 }

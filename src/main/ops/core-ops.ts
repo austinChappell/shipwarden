@@ -341,12 +341,23 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (!prompt) throw new CliError('badRequest', 'The prompt is empty.');
         const sessionId = call.text('session');
         let target: McpWorktree;
-        if (sessionId && !call.text('worktree')) {
+        if (sessionId) {
+            // The prompt goes to the session. So the approval and the checks use the worktree of the session, not the
+            // "worktree" value.
             const session = (await call.service.sessions()).find(item => item.id === sessionId && !item.exited);
             if (!session) throw new CliError('notFound', `No agent session has the ID "${sessionId}". Use agent.list to get the sessions.`);
             const list = await call.worktrees();
             const found = worktreeAt(list, session.worktreePath ?? session.cwd);
             if (!found) throw new CliError('notFound', 'The agent session is not in a worktree of ShipWarden.');
+            if (call.text('worktree')) {
+                const wanted = await call.target();
+                if (wanted.path !== found.path) {
+                    throw new CliError(
+                        'badRequest',
+                        `The session "${sessionId}" is in the worktree "${found.name}", not in "${wanted.name}". Give only "session", or give the session of that worktree.`
+                    );
+                }
+            }
             target = found;
         } else {
             target = await call.target();

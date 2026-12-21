@@ -775,7 +775,7 @@ describe('the daemon and the bridge', () => {
             ok: true,
             result: { jsonrpc: '2.0', id: 3, result: 'mac-b' }
         });
-        expect(await relay(relayPath, { command: 'x' })).toEqual({ ok: true, result: { message: 'mac-b' } });
+        expect(await relay(relayPath, { command: 'x', token: cliConfig().token })).toEqual({ ok: true, result: { message: 'mac-b' } });
 
         // When Mac A disconnects, its agents get the error of a missing app, not a token error of Mac B.
         macA.input.end();

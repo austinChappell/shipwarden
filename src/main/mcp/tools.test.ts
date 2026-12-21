@@ -278,6 +278,17 @@ describe('McpTools', () => {
         expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'ask_agent', expect.stringContaining('Which API?'), expect.anything(), true);
     });
 
+    it('ask_agent reads an absolute path of an agent on an SSH host as a path on that host', async () => {
+        const service = fakeService();
+        const remote: McpWorktree = { path: 'sw-ssh://h1/home/me/api', branch: 'fix', name: 'fix', repo: 'sw-ssh://h1/home/me/api', isMain: false, agents: [] };
+        service.worktrees = vi.fn(async () => [...worktrees, remote]);
+        // "/repo-b" is a path of the Mac. On the host, it is not a worktree.
+        const local = await new McpTools(service).call('ask_agent', { worktree: '/repo-b', question: 'Hi?' }, context('sw-ssh://h1/home/me/app'));
+        expect(textOf(local)).toContain('list_worktrees');
+        await new McpTools(service).call('ask_agent', { worktree: '/home/me/api/', question: 'Hi?' }, context('sw-ssh://h1/home/me/app'));
+        expect(vi.mocked(service.ask).mock.calls[0][0]).toBe('sw-ssh://h1/home/me/api');
+    });
+
     it('ask_agent refuses this worktree and an unknown worktree, without approval', async () => {
         const service = fakeService();
         const tools = new McpTools(service);

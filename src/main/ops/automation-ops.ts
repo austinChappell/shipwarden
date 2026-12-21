@@ -1,5 +1,5 @@
 import { basename } from 'path';
-import { ACTION_TYPES, TRIGGER_TYPES, type Automation, type AutomationStatus, type StationChoice } from '@shared/automations';
+import { ACTION_TYPES, SECRET_MASK, TRIGGER_TYPES, type Automation, type AutomationStatus, type StationChoice } from '@shared/automations';
 import { STATIONS, stationOf, withStation } from '@shared/blueprints';
 import { DraftFailedError, draftAutomation } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
@@ -25,6 +25,31 @@ async function automationOf(call: OpCall): Promise<Automation> {
     return automation;
 }
 
+/**
+ * Returns the automation for the answer. A request from an SSH host gets SECRET_MASK for each secret value: the host
+ * is often less trusted than the Mac. `automation.save` keeps the saved value of a secret with SECRET_MASK.
+ */
+function shown(call: OpCall, automation: Automation): Automation {
+    const secrets = automation.binding.secrets;
+    if (!call.requestHost || !secrets) return automation;
+    return { ...automation, binding: { ...automation.binding, secrets: Object.fromEntries(Object.keys(secrets).map(name => [name, SECRET_MASK])) } };
+}
+
+/** Returns the value with the saved value of each secret that has SECRET_MASK, for example after `shown`. */
+function withSavedSecrets(value: Record<string, unknown>, saved: Automation | undefined): Record<string, unknown> {
+    const binding = value.binding;
+    if (!saved?.binding.secrets || !binding || typeof binding !== 'object' || Array.isArray(binding)) return value;
+    const secrets = (binding as { secrets?: unknown }).secrets;
+    if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) return value;
+    const restored = Object.fromEntries(
+        Object.entries(secrets as Record<string, unknown>).map(([name, secret]) => [
+            name,
+            secret === SECRET_MASK && saved.binding.secrets?.[name] !== undefined ? saved.binding.secrets[name] : secret
+        ])
+    );
+    return { ...value, binding: { ...binding, secrets: restored } };
+}
+
 /** Saves an automation. The store checks it and gives an error with the reason for a wrong value. */
 async function save(call: OpCall, value: unknown, previousId?: string): Promise<Automation> {
     try {
@@ -36,7 +61,7 @@ async function save(call: OpCall, value: unknown, previousId?: string): Promise<
 
 export const AUTOMATION_OPS: Record<string, OpHandler> = {
     async 'automation.get'(call) {
-        const automation = await automationOf(call);
+        const automation = shown(call, await automationOf(call));
         return { message: JSON.stringify(automation, null, 2), automation };
     },
 
@@ -49,10 +74,10 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const replaces = existing.find(item => item.id === raw.id || (previousId && item.id === previousId));
         const name = typeof raw.name === 'string' ? raw.name : String(raw.id ?? '');
         await call.approve(`${replaces ? 'Change' : 'Create'} the automation "${name}"`);
-        const saved = await save(call, value, previousId);
+        const saved = await save(call, withSavedSecrets(raw, replaces), previousId);
         return {
             message: `${replaces ? 'Changed' : 'Created'} the automation "${saved.name}" (${saved.id}). Its status is "${saved.status}".`,
-            automation: saved
+            automation: shown(call, saved)
         };
     },
 
@@ -106,7 +131,7 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const saved = await save(call, automation);
         return {
             message: [`Created the automation. ${agent} wrote it.`, '', automationText(saved), ...notes].join('\n'),
-            automation: saved,
+            automation: shown(call, saved),
             problems,
             saved: true
         };
@@ -115,10 +140,10 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
     async 'automation.status'(call) {
         const automation = await automationOf(call);
         const status = call.text('status') as AutomationStatus;
-        if (automation.status === status) return { message: `The status of "${automation.name}" is "${status}" already.`, automation };
+        if (automation.status === status) return { message: `The status of "${automation.name}" is "${status}" already.`, automation: shown(call, automation) };
         await call.approve(`Set the status of the automation "${automation.name}" to "${status}"`);
         const saved = await save(call, { ...automation, status });
-        return { message: `Set the status of "${saved.name}" to "${saved.status}".`, automation: saved };
+        return { message: `Set the status of "${saved.name}" to "${saved.status}".`, automation: shown(call, saved) };
     },
 
     async 'automation.station'(call) {
@@ -126,10 +151,10 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const choice = call.text('station') as StationChoice | 'auto';
         const moved = withStation(automation, choice);
         const label = (value: Automation) => STATIONS.find(item => item.id === stationOf(value))?.label ?? 'no station';
-        if (!moved) return { message: `"${automation.name}" is on ${label(automation)} already.`, automation };
+        if (!moved) return { message: `"${automation.name}" is on ${label(automation)} already.`, automation: shown(call, automation) };
         await call.approve(`Move the automation "${automation.name}" from ${label(automation)} to ${label(moved)} on the factory map`);
         const saved = await save(call, moved);
-        return { message: `"${saved.name}" is on ${label(saved)} now.`, automation: saved };
+        return { message: `"${saved.name}" is on ${label(saved)} now.`, automation: shown(call, saved) };
     },
 
     async 'automation.remove'(call) {

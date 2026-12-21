@@ -646,9 +646,16 @@ after the agent got the error, also when the user approves later.
   the same host, for example the target worktree of `agent start`. Each other write asks the user at each call: a
   write on a worktree of the Mac or of another host, and a write without a key (for example `automation save` or
   `plan run`). The host selects the `cwd`, so the current worktree is not a safe key. The dialog names the host.
-- An absolute path in `worktree`, `repo`, or `folder` (without `host`) becomes the `sw-ssh://` path of the host
-  (`hostPaths`). So `--worktree "$PWD"` on the host finds the remote worktree, and `project repo add /home/dev/api`
-  adds the folder of the host, not a folder of the Mac.
+- An absolute path in `worktree`, `repo` (a text or a list), `folder` (without `host`), and the `repo` of each item in
+  `steps` becomes the `sw-ssh://` path of the host (`hostPaths` in `src/main/ops/host-paths.ts`). This applies to the
+  `shipwarden` command of a host and to the MCP tools of an agent on a host. `ask_agent` uses the same conversion. So
+  `--worktree "$PWD"` on the host finds the remote worktree, and `project repo add /home/dev/api` adds the folder of
+  the host, not a folder of the Mac.
+- With `session`, `agent send` uses the worktree of the session for the checks and the approval. A `worktree` value
+  that is not the worktree of the session fails before the approval.
+- A "read" operation does not ask, also from a host. So a connected host can read the data of ShipWarden, for example
+  the agents of all machines and the automations (`docs/remote-hosts.md`). A request from a host gets `•••` for the
+  value of each secret of an automation. `automation save` keeps the saved value of a secret with `•••`.
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 
