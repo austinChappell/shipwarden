@@ -242,9 +242,9 @@ shipwarden skill install
   Mac that connected last.
 - The runtime checks the token and sends the request to ShipWarden on the Mac. The working folder becomes the
   `sw-ssh://` path of the folder.
-- A write on a worktree of the same host uses the normal approval of that worktree. A write that acts on the Mac or on
-  another host asks for your approval at each call. An approval on the Mac does not apply to the host. The dialog shows
-  the name of the host.
+- A write that names a worktree of the same host uses the normal approval of that worktree. Each other write asks for
+  your approval at each call: a write on the Mac, a write on another host, and a write that names no worktree. An
+  approval on the Mac does not apply to the host. The dialog shows the name of the host.
 - When ShipWarden is not connected to the host, the command fails with "ShipWarden is not connected to this host. Try
   again later." and exit code 4. When the link drops during a command, the command stops with the same error.
 - `shipwarden skill install` writes the skill into `~/.claude/skills` on the host. `--dir` works too.

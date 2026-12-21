@@ -238,7 +238,7 @@ for example `watch_pull_request`, `report_result`, `ask_agent`, and `plan_step_a
 - The token of the session is in a file in `~/.shipwarden/host/mcp` on the host, with mode 0600, or in the environment
   of the tab. The Mac keeps only its hash. The file goes away when the agent exits.
 - The write tools ask for your approval on the Mac, as for a local worktree. An approval of a remote worktree is for
-  its `sw-ssh://` path.
+  its `sw-ssh://` path. A write tool that acts on a worktree on the Mac or on another host asks at each call.
 - `watch_pull_request` watches the pull request from the Mac. ShipWarden types the events into the tab of the agent on
   the host.
 - `ask_agent` runs the other agent on its own machine, in its worktree. A question works from the Mac to a host, from
@@ -257,9 +257,9 @@ An agent or a shell tab on the host can run `shipwarden`, for example `shipwarde
 - The runtime writes `~/.shipwarden/cli.json` on the host each time ShipWarden connects. The file has a new token and
   mode 0600.
 - `shipwarden skill install` writes the skill into `~/.claude/skills` on the host. Run it one time on each host.
-- A write on a worktree of the same host uses the normal approval of that worktree. A write that acts on the Mac or on
-  another host asks for your approval at each call, also when you approved the command before. The dialog shows the
-  name of the host.
+- A write that names a worktree of the same host uses the normal approval of that worktree. Each other write asks for
+  your approval at each call, also when you approved the command before. This includes a write on the Mac, a write on
+  another host, and a write that names no worktree. The dialog shows the name of the host.
 
 ### The chat view
 
