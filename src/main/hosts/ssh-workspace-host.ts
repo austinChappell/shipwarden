@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { posix } from 'path';
 import {
     createMessageConnection,
@@ -242,39 +243,84 @@ const TIMEOUT_EXIT_CODE = 124;
 /** The extra time of `ssh` after the time of the agent. So `timeout` on the host stops the agent first. */
 const ASK_SSH_MARGIN_MS = 30_000;
 
+/** The folder on the host with the process ID of each question that runs, so the app can stop the question. */
+const ASK_PID_FOLDER = '"$HOME/.shipwarden/host/ask"';
+/** The time that a stop request waits for the process ID file of a question that is starting. */
+const ASK_STOP_WAIT_SECONDS = 5;
+/** The time limit of the `ssh` call that stops a question. */
+const ASK_STOP_TIMEOUT_MS = 15_000;
+
 /**
  * Returns the script that runs an agent in print mode in a folder of the host. The agent runs in an interactive login
  * shell, as on the Mac, so the PATH of the user on the host applies. `timeout` stops the agent on the host when the
  * time ends. A host without `timeout` runs the agent without it, and the app stops `ssh` after the time.
+ *
+ * The script writes its process ID to the file `id` in the ask folder, and then replaces itself with `exec`. So the ID
+ * is the ID of `timeout` or of the agent, and also the ID of its process group: GNU `timeout` makes a new process group,
+ * and sshd starts the command of a session without a terminal in a new session. `hostAskStopScript` uses this file.
  */
-export function hostAskScript(folder: string, command: string, timeoutMs: number): string {
+export function hostAskScript(folder: string, command: string, timeoutMs: number, id: string): string {
     const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
     const shell = `"\${SHELL:-/bin/sh}" -l -i -c ${shellQuote(askScript(command))}`;
     return [
         `cd -- ${shellQuote(folder)} || exit 1`,
+        `d=${ASK_PID_FOLDER}`,
+        // The file of a question that ended normally stays. Remove the files that are older than one day.
+        `mkdir -p "$d" && find "$d" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null`,
+        `echo $$ > "$d"/${shellQuote(id)}`,
         `if command -v timeout >/dev/null 2>&1; then exec timeout -k 10 ${seconds} ${shell}; fi`,
         `exec ${shell}`
     ].join('\n');
 }
 
 /**
+ * Returns the script that stops the question `id` on the host. It waits a few seconds for the process ID file of a
+ * question that is starting. It sends TERM to the process group, or to the process when no group has the ID. Then
+ * `timeout -k` sends KILL to the agent when the agent did not stop.
+ */
+export function hostAskStopScript(id: string): string {
+    return [
+        `f=${ASK_PID_FOLDER}/${shellQuote(id)}`,
+        `i=0`,
+        `while [ ! -f "$f" ] && [ "$i" -lt ${ASK_STOP_WAIT_SECONDS} ]; do sleep 1; i=$((i+1)); done`,
+        `p=$(cat "$f" 2>/dev/null) || exit 0`,
+        `rm -f "$f"`,
+        `case "$p" in ''|*[!0-9]*) exit 0 ;; esac`,
+        `kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null`,
+        `exit 0`
+    ].join('\n');
+}
+
+/**
  * Returns the questions to agents on a host. Each question runs on a second `ssh` process on the same ControlMaster,
- * with the prompt on stdin. So a long answer does not stop the terminal output of the channel.
+ * with the prompt on stdin. So a long answer does not stop the terminal output of the channel. When the signal aborts,
+ * the app stops the local `ssh` and stops the agent on the host with a second `ssh` call. Without that call, the agent
+ * continues on the host until `timeout` stops it, because sshd does not send a signal to a session without a terminal.
  */
 export function hostAsk(transport: Pick<HostTransport, 'run'>, checkConnected: () => void): HostAsk {
     return {
         run: async (folder, { command, prompt, timeoutMs, signal }) => {
             checkConnected();
-            const result = await transport.run(`sh -c ${shellQuote(hostAskScript(folder, command, timeoutMs))}`, {
-                input: prompt,
-                timeoutMs: timeoutMs + ASK_SSH_MARGIN_MS,
-                maxOutputBytes: MAX_ASK_OUTPUT,
-                ...(signal ? { signal } : {})
-            });
-            if (result.cancelled) throw new Error('The question was cancelled.');
-            if (result.code === TIMEOUT_EXIT_CODE || result.error?.kind === 'timeout') throw new Error(askTimeoutMessage(timeoutMs));
-            if (result.error) throw new Error(result.error.message);
-            return askAnswer(result.code, result.stdout, result.stderr);
+            if (signal?.aborted) throw new Error('The question was cancelled.');
+            const id = randomUUID();
+            const stop = () => {
+                void transport.run(`sh -c ${shellQuote(hostAskStopScript(id))}`, { timeoutMs: ASK_STOP_TIMEOUT_MS }).catch(() => undefined);
+            };
+            signal?.addEventListener('abort', stop, { once: true });
+            try {
+                const result = await transport.run(`sh -c ${shellQuote(hostAskScript(folder, command, timeoutMs, id))}`, {
+                    input: prompt,
+                    timeoutMs: timeoutMs + ASK_SSH_MARGIN_MS,
+                    maxOutputBytes: MAX_ASK_OUTPUT,
+                    ...(signal ? { signal } : {})
+                });
+                if (result.cancelled) throw new Error('The question was cancelled.');
+                if (result.code === TIMEOUT_EXIT_CODE || result.error?.kind === 'timeout') throw new Error(askTimeoutMessage(timeoutMs));
+                if (result.error) throw new Error(result.error.message);
+                return askAnswer(result.code, result.stdout, result.stderr);
+            } finally {
+                signal?.removeEventListener('abort', stop);
+            }
         }
     };
 }

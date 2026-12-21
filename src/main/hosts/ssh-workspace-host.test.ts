@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from 'child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
+import { execFileSync, spawn, spawnSync } from 'child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { connect } from 'net';
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
@@ -45,6 +45,7 @@ import {
     checkpointProxy,
     hostAsk,
     hostAskScript,
+    hostAskStopScript,
     remoteValue,
     retryDelay,
     relayedCliRequest,
@@ -1331,7 +1332,10 @@ describe('the questions to agents on a host', () => {
     let home: string;
     afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-    /** Runs the command of the transport with the local `sh`, as `ssh` runs it on the host. */
+    /**
+     * Runs the command of the transport with the local `sh`, as `ssh` runs it on the host. When the signal aborts, the
+     * call ends at once, but the command continues, as the agent on the host continues when the local `ssh` stops.
+     */
     const localTransport = (commands: string[]): Pick<HostTransport, 'run'> => ({
         run: (command, options = {}) =>
             new Promise(resolve => {
@@ -1342,8 +1346,55 @@ describe('the questions to agents on a host', () => {
                 child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
                 child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
                 child.on('close', code => resolve({ code, stdout, stderr }));
+                options.signal?.addEventListener('abort', () => resolve({ code: null, stdout, stderr, cancelled: true }), { once: true });
                 child.stdin.end(options.input ?? '');
             })
+    });
+
+    /** Returns true when the process runs. */
+    const alive = (pid: number) => {
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    it('stops the agent on the host when the question is cancelled, and not only the local ssh', async () => {
+        home = realpathSync(mkdtempSync(join(tmpdir(), 'sw-host-ask-')));
+        const commands: string[] = [];
+        const ask = hostAsk(localTransport(commands), () => undefined);
+        const controller = new AbortController();
+        const pidFile = join(home, 'agent.pid');
+        const answer = ask.run(home, { command: `sh -c 'echo $$ > agent.pid; exec sleep 30'`, prompt: '', timeoutMs: 60_000, signal: controller.signal });
+        await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
+        const pid = Number(readFileSync(pidFile, 'utf8').trim());
+        expect(alive(pid)).toBe(true);
+        controller.abort();
+        await expect(answer).rejects.toThrow('The question was cancelled.');
+        await until(() => !alive(pid));
+        expect(commands).toHaveLength(2);
+        // The stop removes the process ID file of the question.
+        expect(readdirSync(join(home, '.shipwarden', 'host', 'ask'))).toEqual([]);
+    });
+
+    it('does not start a question when the signal aborted before the start', async () => {
+        home = realpathSync(mkdtempSync(join(tmpdir(), 'sw-host-ask-')));
+        const commands: string[] = [];
+        const controller = new AbortController();
+        controller.abort();
+        await expect(
+            hostAsk(localTransport(commands), () => undefined).run(home, { command: 'x', prompt: '', timeoutMs: 1000, signal: controller.signal })
+        ).rejects.toThrow('The question was cancelled.');
+        expect(commands).toEqual([]);
+    });
+
+    it('stops nothing when the process ID file of the question does not come', async () => {
+        home = realpathSync(mkdtempSync(join(tmpdir(), 'sw-host-ask-')));
+        const script = hostAskStopScript('missing').replace('-lt 5', '-lt 0');
+        const result = spawnSync('/bin/sh', ['-c', script], { env: { PATH: process.env.PATH, HOME: home } });
+        expect(result.status).toBe(0);
     });
 
     it('runs the agent in the worktree with the prompt on stdin, and returns the output after the marker', async () => {
@@ -1370,8 +1421,9 @@ describe('the questions to agents on a host', () => {
 
     it('stops at the time limit with timeout, and passes the cancel and the time to ssh', async () => {
         home = realpathSync(mkdtempSync(join(tmpdir(), 'sw-host-ask-')));
-        expect(hostAskScript('/w/a b', 'claude -p', 90_500)).toContain('exec timeout -k 10 91 "${SHELL:-/bin/sh}" -l -i -c');
-        expect(hostAskScript('/w/a b', 'claude -p', 1000).split('\n')[0]).toBe("cd -- '/w/a b' || exit 1");
+        expect(hostAskScript('/w/a b', 'claude -p', 90_500, 'q1')).toContain('exec timeout -k 10 91 "${SHELL:-/bin/sh}" -l -i -c');
+        expect(hostAskScript('/w/a b', 'claude -p', 1000, 'q1').split('\n')[0]).toBe("cd -- '/w/a b' || exit 1");
+        expect(hostAskScript('/w/a b', 'claude -p', 1000, 'q1')).toContain('echo $$ > "$d"/q1');
         const options: unknown[] = [];
         const result = (value: { code: number | null; cancelled?: boolean; error?: { kind: 'timeout'; message: string } }) =>
             hostAsk(
