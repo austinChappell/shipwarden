@@ -193,9 +193,10 @@ Only GitHub has stacks. `shipwarden pr stack [number]` and the MCP tool `pr_stac
 
 ## Stack actions
 
-The group of a plan that stacks its steps has two stack actions. They show on the card of the repository of the stack,
-or next to "Pull requests" when the stack is in more than one repository. They show when the plan has open pull
-requests and "Stack the steps" is on. The actions are not available while the plan runs. Each action shows a
+The group of a plan has two stack actions. They show on the card of the repository of the stack, or next to "Pull
+requests" when the stack is in more than one repository. They show when the plan has open pull requests with a branch.
+"Stack the steps" can be off. Then each pull request rebases onto its own base, for example `main`, and the merge
+follows the order of the plan. When the actions do not show, the note next to "Pull requests" tells why. The actions are not available while the plan runs. Each action shows a
 dialog with the pull requests in the order of the run. Each row of the list shows the progress, and the top of the page
 shows the result.
 

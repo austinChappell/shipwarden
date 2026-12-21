@@ -5,8 +5,9 @@ import { restackOldBases } from './plans';
 import { resolveRule } from './rebase-conflict';
 
 /**
- * Stack actions of a plan PR group: "Rebase stack" and "Merge stack". A plan stacks its steps: each pull request
- * targets the branch of the step before it in the same repository. These functions run the git and host calls in the
+ * Stack actions of a plan PR group: "Rebase stack" and "Merge stack". A plan can stack its steps: each pull request
+ * targets the branch of the step before it in the same repository. Without a stack, each pull request is the bottom of
+ * its own stack. These functions run the git and host calls in the
  * correct order and stop at the first problem. The caller gives the git and host calls, so the tests use fakes.
  *
  * The functions of this module use no Electron API and no browser API.
