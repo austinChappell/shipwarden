@@ -57,6 +57,16 @@ describe('stackEntries', () => {
         expect(entries.map(item => item.onto)).toEqual(['main', 'a', 'b']);
     });
 
+    it('lists the pull requests of a plan that does not stack, each onto its own base, in the order of the steps', () => {
+        const steps = [step('1', 'a', 'main', 1), step('2', 'b', 'main', 2, { repo: '/repos/web' }), step('3', 'c', 'old-draft', 3)];
+        const entries = stackEntries(steps, keyOf, () => false);
+        expect(entries.map(item => [item.branch, item.onto])).toEqual([
+            ['a', 'main'],
+            ['b', 'main'],
+            ['c', 'old-draft']
+        ]);
+    });
+
     it('leaves out a merged pull request, and moves the branch above it onto the base of the merged pull request', () => {
         const steps = [step('1', 'a', 'main', 1, { mergedAt: 5 }), step('2', 'b', 'a', 2, { stackBase: 'abc1234' })];
         const entries = stackEntries(

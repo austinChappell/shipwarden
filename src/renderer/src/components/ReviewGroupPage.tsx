@@ -294,12 +294,18 @@ function PullRequestSection({ group, projects, onOpen, onOpenAgent, onAgentState
         : planRuns
           ? `Top to bottom is the merge order. You can change the order when the plan "${plan.title}" stops running.`
           : 'Top to bottom is the merge order. Drag a pull request to change the order. The plan gets the same order.';
+    // Tell the user why the stack actions do not show.
+    const stackNote = stack
+        ? undefined
+        : !plan
+          ? '"Rebase stack" and "Merge stack" are only for the group of a plan.'
+          : 'The plan has no open pull request with a branch, so "Rebase stack" and "Merge stack" are not available.';
 
     return (
         <section className="review-group-section">
             <div className="review-group-section-head">
                 <h3 className="review-group-section-title">Pull requests</h3>
-                <span className="review-group-section-note">{note}</span>
+                <span className="review-group-section-note">{stackNote ? `${note} ${stackNote}` : note}</span>
                 {stack && !stackHome && <StackButtons stack={stack} />}
             </div>
             {parts.map(part => (
@@ -571,9 +577,9 @@ interface StackInfo {
     mergeReason?: string;
 }
 
-/** The stack actions of the group of a plan that stacks its pull requests. Undefined for other groups. */
+/** The stack actions of the group of a plan with open pull requests. Undefined for other groups. */
 function useStack(group: PrGroup, loaded: (PullRequest | undefined)[]): StackInfo | undefined {
-    const plan = useStackedPlan(group);
+    const plan = useGroupPlan(group);
     const run = useStackRun(group.id);
     // The stack finds the worktree of a branch in these lists. A new worktree then enables "Rebase stack" at once.
     const repos = [...new Set(plan?.steps.flatMap(step => (step.repo && step.branch && !step.worktreePath ? [step.repo] : [])) ?? [])];
@@ -647,11 +653,13 @@ function StackItemChip({ item }: { item: StackItemState }) {
     );
 }
 
-/** The plan of the group when it stacks its pull requests. Stack actions are only for these groups. */
-function useStackedPlan(group: PrGroup): Plan | undefined {
+/**
+ * The plan of the group. Stack actions are only for the group of a plan. A plan without "Stack the steps" can also use
+ * them: each pull request rebases onto its own base, and the merge follows the order of the plan.
+ */
+function useGroupPlan(group: PrGroup): Plan | undefined {
     const { plans } = usePlans();
-    const plan = group.planId ? plans.find(item => item.id === group.planId) : undefined;
-    return plan && !plan.noStack ? plan : undefined;
+    return group.planId ? plans.find(item => item.id === group.planId) : undefined;
 }
 
 /**

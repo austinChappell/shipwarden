@@ -106,9 +106,11 @@ function branchWorktree(step: PlanStep): string | undefined {
     return queryClient.getQueryData<Worktree[]>([...keyRoots.worktrees, step.repo])?.find(item => item.branch === step.branch)?.path;
 }
 
-/** The open pull requests of the plan as a stack, the bottom first. It uses only the cache. */
+/**
+ * The open pull requests of the plan as a stack, the bottom first. It uses only the cache. A plan without "Stack the
+ * steps" also has entries: each pull request then has its own base, for example main.
+ */
 export function planStack(plan: Plan): StackEntry[] {
-    if (plan.noStack) return [];
     return stackEntries(
         plan.steps.map(step => {
             const worktreePath = branchWorktree(step);
