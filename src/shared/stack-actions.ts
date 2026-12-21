@@ -185,6 +185,11 @@ export interface RebaseStackOptions {
     agent(entry: StackEntry, prompt: string): Promise<void>;
     /** Returns why the branch cannot rebase now, for example an agent that works in the worktree. */
     busyReason?(entry: StackEntry): string | undefined;
+    /**
+     * Creates a worktree for a branch that has no worktree on this Mac, and returns its path. It throws an error with a
+     * message. Without this function, the run stops at a branch without a worktree.
+     */
+    createWorktree?(entry: StackEntry): Promise<string>;
     /** Changes the base of the pull request to `onto`, when `onto` is not its base. */
     retarget?(entry: StackEntry, base: string): Promise<void>;
     /** The head commit of the branch on the host before the run. The children use it as their old base. */
@@ -242,10 +247,18 @@ export async function rebaseStack(entries: readonly StackEntry[], options: Rebas
             progress(entry.key, { status: 'stopped', text });
             return { status: 'stopped', key: entry.key, reason, text: `The rebase of the stack stopped at ${label}. ${text}` };
         };
-        const worktree = entry.worktreePath;
-        if (!worktree) return stop('blocked', 'The branch has no worktree on this Mac.');
         const busy = options.busyReason?.(entry);
         if (busy) return stop('blocked', busy);
+        let worktree = entry.worktreePath;
+        if (!worktree) {
+            if (!options.createWorktree) return stop('blocked', 'The branch has no worktree on this Mac.');
+            progress(entry.key, { status: 'working', text: 'Creating the worktree' });
+            try {
+                worktree = await options.createWorktree(entry);
+            } catch (error) {
+                return stop('error', `The branch has no worktree on this Mac, and ShipWarden cannot create one: ${errorText(error)}`);
+            }
+        }
         const parent = parentOf(entries, entry);
         const parentHead = parent ? options.headBefore?.(parent) : undefined;
         const oldBases = [...new Set([...entry.oldBases, ...(parentHead ? [parentHead] : [])])].filter(commit => COMMIT_HASH.test(commit));
@@ -260,7 +273,7 @@ export async function rebaseStack(entries: readonly StackEntry[], options: Rebas
         if (check.needed) {
             progress(entry.key, { status: 'working', text: `The agent is rebasing onto ${entry.onto}` });
             try {
-                await options.agent(entry, stackRebasePrompt(entry, check, options.instructions));
+                await options.agent({ ...entry, worktreePath: worktree }, stackRebasePrompt(entry, check, options.instructions));
             } catch (error) {
                 return stop('error', `The agent did not get the rebase: ${errorText(error)}`);
             }

@@ -258,6 +258,36 @@ describe('rebaseStack', () => {
         expect(calls).toEqual([]);
     });
 
+    it('creates the worktree of a branch without a worktree, and continues', async () => {
+        const { git, agent, calls } = fakeStack();
+        const created: string[] = [];
+        const result = await rebaseStack([STACK[0], { ...STACK[1], worktreePath: undefined }], {
+            git,
+            agent,
+            createWorktree: async item => {
+                created.push(item.branch);
+                return `/wt/${item.branch}`;
+            },
+            progress: () => undefined
+        });
+        expect(result).toMatchObject({ status: 'done' });
+        expect(created).toEqual(['b']);
+        expect(calls).toContain('agent /wt/b');
+    });
+
+    it('stops when ShipWarden cannot create the worktree', async () => {
+        const { git, agent } = fakeStack();
+        const result = await rebaseStack([STACK[0], { ...STACK[1], worktreePath: undefined }], {
+            git,
+            agent,
+            createWorktree: async () => {
+                throw new Error('The branch is in a fork.');
+            },
+            progress: () => undefined
+        });
+        expect(result).toMatchObject({ status: 'stopped', key: 'octo/app#2', reason: 'error', text: expect.stringContaining('The branch is in a fork.') });
+    });
+
     it('changes the base of a pull request whose parent merged', async () => {
         const { git, agent } = fakeStack();
         const retargets: string[] = [];

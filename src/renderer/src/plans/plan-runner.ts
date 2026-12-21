@@ -205,6 +205,31 @@ export class PlanRunner {
         await this.patchStep(planId, stepId, { sessionId: session.id, followUp: { label, at: Date.now() } });
     }
 
+    /**
+     * Creates a worktree for the branch of a step that has no worktree on this Mac, for example a step of a plan from
+     * pull requests that exist. The worktree tracks the branch on "origin". The step saves the worktree, so its agent
+     * works there. Returns the path. Throws an error with a message.
+     */
+    async createStepWorktree(planId: string, stepId: string): Promise<string> {
+        const context = this.ready;
+        if (!context) throw new Error('ShipWarden did not load the plans yet. Try again in a few seconds.');
+        const step = cachedPlan(planId)?.steps.find(item => item.id === stepId);
+        if (!step) throw new Error('The step does not exist anymore.');
+        if (step.worktreePath) return step.worktreePath;
+        const { repo, branch } = step;
+        if (!repo || !branch) throw new Error('The step has no repository or no branch.');
+        if (step.pr && cachedPullRequest(queryClient, step.pr.url)?.isCrossRepository) {
+            throw new Error(`The branch ${branch} is in a fork. ShipWarden can create a worktree only from a branch of origin.`);
+        }
+        // A pull request of another person can have a branch that this clone did not fetch yet.
+        await api.git.fetch(repo, true).catch(() => undefined);
+        const worktree = await api.worktrees.create({ repoPath: repo, branch, trackRef: `origin/${branch}` });
+        await this.patchStep(planId, stepId, { worktreePath: worktree.path });
+        await context.actions.prepareWorktree(repo, worktree);
+        await context.actions.refreshWorktrees(repo);
+        return worktree.path;
+    }
+
     /** Marks a step as done without a check, and starts the next step. The step gets no pull request. */
     async markDone(planId: string, stepId: string): Promise<void> {
         await this.patchStep(planId, stepId, { status: 'done', finishedAt: Date.now(), detail: 'You marked the step as done.' });
