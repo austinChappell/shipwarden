@@ -395,7 +395,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             remote.agentsChanged();
         },
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
-        mcp: (token, message, signal) => mcp.relay(token, message, signal)
+        mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal)
     });
     hostSettings = new HostSettings({
         store: hostStore,
@@ -928,6 +928,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 reply: async (worktree, number, commentId, body) => (await reviewProviders.for(worktree)).replyToComment(worktree, number, commentId, body),
                 checks: async (worktree, sha) => (await reviewProviders.for(worktree)).checks(worktree, sha),
                 saveJobLog: async (worktree, jobId) => (await reviewProviders.for(worktree)).saveJobLog(worktree, jobId),
+                jobLog: async (worktree, jobId) => (await reviewProviders.for(worktree)).jobLog(worktree, jobId),
                 changed: change => window.send(IpcChannels.mcpPullRequestChanged, change)
             },
             // The page opens the tab of the worktree without a change of the selected worktree or tab.

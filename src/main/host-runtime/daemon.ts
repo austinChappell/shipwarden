@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { randomBytes } from 'crypto';
 import { mkdirSync } from 'fs';
 import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'fs/promises';
@@ -267,6 +268,8 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         uid
     });
     void mcpFiles.prune();
+    // The app ID from the `hello` of the app that sent the current request. `mcp/writeConfig` records it with the token.
+    const requestApp = new AsyncLocalStorage<string | undefined>();
 
     const server = new PtyHostServer({
         socketPath: options.socketPath,
@@ -284,18 +287,28 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         }),
         sessionEnv: env => remoteSessionEnv(process.env, env, shellIntegration, options.home, key => agentSocketLink(options.socketPath, key)),
         // Git gets the agent link of the app that sent the request. Without agent forwarding, git gets no agent.
-        runMethod: (context, run) => gitAgentSocket.run(context.agentKey ? agentSocketLink(options.socketPath, context.agentKey) : undefined, run),
+        runMethod: (context, run) =>
+            requestApp.run(context.appId, () => gitAgentSocket.run(context.agentKey ? agentSocketLink(options.socketPath, context.agentKey) : undefined, run)),
         methods: {
             ...worktreeHandlers(options.worktrees ?? new GitWorktreeService()),
             ...resultHandlers(CHANGES_METHODS, changesMethod, options.changes ?? new GitChangesService(hostTrash(paths.trash)), bulk),
             ...resultHandlers(CHECKPOINT_METHODS, checkpointMethod, checkpointApi, bulk),
-            [McpConfigMethods.write]: params => mcpFiles.write(params as Parameters<McpConfigFiles['write']>[0]),
+            [McpConfigMethods.write]: params => mcpFiles.write(params as Parameters<McpConfigFiles['write']>[0], requestApp.getStore()),
             [McpConfigMethods.remove]: configFile => mcpFiles.remove(configFile)
         }
     });
     await server.start();
-    // The agents on the host reach the MCP server and the CLI server of the newest connected app through this socket.
-    const relay = new RelayServer({ socketPath: relaySocketPath(options.socketPath, options.buildId), app: () => server.newestApp() });
+    // The agents on the host reach the MCP server and the CLI server of the apps through this socket. A token is valid
+    // only in the app that issued it, so an MCP message goes to that app. When that app is not connected, the agent
+    // gets the "not connected" error. A token without a record (from an older app) goes to the newest app, as each CLI
+    // request: the daemon checks the CLI token itself.
+    const relay = new RelayServer({
+        socketPath: relaySocketPath(options.socketPath, options.buildId),
+        app: mcpToken => {
+            const appId = mcpToken ? mcpFiles.appOf(mcpToken) : undefined;
+            return appId ? server.appById(appId) : server.newestApp();
+        }
+    });
     try {
         await relay.start();
     } catch (error) {

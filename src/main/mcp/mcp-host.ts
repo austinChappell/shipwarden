@@ -76,7 +76,7 @@ export class McpHost {
         this.tools = new McpTools({
             ...options.service,
             watches: this.watches,
-            approve: (worktree, tool, summary, signal) => gate.approve({ worktree, tool, summary }, signal)
+            approve: (worktree, tool, summary, signal, once) => gate.approve({ worktree, tool, summary, ...(once ? { once: true } : {}) }, signal)
         });
         this.server = new McpHttpServer({
             identify: token => this.tokens.identify(token),
@@ -166,16 +166,17 @@ export class McpHost {
     }
 
     /**
-     * Handles one MCP message of an agent on an SSH host. The token identifies the session, as for an HTTP request.
-     * Returns the answer, or undefined for a notification. A request gets an error when the server is off.
+     * Handles one MCP message of an agent on the SSH host with the ID. The token identifies the session, as for an HTTP
+     * request. The token must be the token of a worktree on that host. Returns the answer, or undefined for a
+     * notification. A request gets an error when the server is off.
      */
-    async relay(token: string, message: unknown, signal?: AbortSignal): Promise<RpcResponse | undefined> {
+    async relay(hostId: string, token: string, message: unknown, signal?: AbortSignal): Promise<RpcResponse | undefined> {
         if (!(await this.address)) {
             const id = (message as { id?: unknown } | null)?.id;
             if (typeof id !== 'string' && typeof id !== 'number') return undefined;
             return { jsonrpc: '2.0', id, error: { code: -32000, message: MCP_SERVER_OFF } };
         }
-        return this.server.handleRelayed(token, message, signal);
+        return this.server.handleRelayed(hostId, token, message, signal);
     }
 
     /** Reads the Gemini CLI hook settings file. A missing or broken file gives the hooks without the system defaults. */

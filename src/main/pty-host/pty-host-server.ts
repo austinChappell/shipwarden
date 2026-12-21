@@ -58,6 +58,8 @@ export interface PtyHostServerOptions {
 export interface PtyHostRequestContext {
     /** The agent key from the `hello` of the app. Undefined when the app has no agent forwarding. */
     agentKey?: string;
+    /** The app ID from the `hello` of the app. Undefined when the app did not send one, for example an older app. */
+    appId?: string;
 }
 
 /** The params of `hello` when the host has a token. */
@@ -68,6 +70,11 @@ export interface PtyHostHelloParams {
      * The requests of `methods` on this connection then get it.
      */
     agentKey?: string;
+    /**
+     * The stable ID of the app (the install ID of its data folder). It does not change after a reconnect or a restart.
+     * The requests of `methods` on this connection get it, and `appById` finds the connection.
+     */
+    appId?: string;
 }
 
 /** Returns true when the two tokens are equal. The time of the check does not depend on the content. */
@@ -102,6 +109,8 @@ export class PtyHostServer {
     private readonly clients = new Set<MessageConnection>();
     /** The apps that did not send a correct `hello` yet. They get no events. */
     private readonly pending = new Set<MessageConnection>();
+    /** The app ID of each app that sent one in `hello`. */
+    private readonly appIds = new Map<MessageConnection, string>();
     private readonly terminals: TerminalManager;
     private readonly hookServer: HookServer;
     private server: Server | undefined;
@@ -182,6 +191,14 @@ export class PtyHostServer {
         return [...this.clients].at(-1);
     }
 
+    /**
+     * Returns the connection of the newest app with a correct `hello` and this app ID, or undefined when that app is not
+     * connected.
+     */
+    appById(appId: string): MessageConnection | undefined {
+        return [...this.clients].filter(client => this.appIds.get(client) === appId).at(-1);
+    }
+
     private accept(socket: Socket): void {
         const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
         clearTimeout(this.idleTimer);
@@ -215,6 +232,7 @@ export class PtyHostServer {
 
         connection.onRequest(HostMethods.hello, (params?: PtyHostHelloParams): PtyHostHello => {
             const agentKey = params?.agentKey;
+            const appId = params?.appId;
             if (this.options.token) {
                 if (!sameToken(params?.token, this.options.token())) {
                     // Close the connection after the answer. A wrong token gets no second try on the same connection.
@@ -230,6 +248,10 @@ export class PtyHostServer {
             }
             // A hello without a key (for example a ping) keeps the key of an earlier hello.
             if (typeof agentKey === 'string' && agentKey) context.agentKey = agentKey;
+            if (typeof appId === 'string' && appId) {
+                context.appId = appId;
+                this.appIds.set(connection, appId);
+            }
             return {
                 ...this.options.helloExtra?.(),
                 protocol: PTY_HOST_PROTOCOL,
@@ -306,6 +328,7 @@ export class PtyHostServer {
         const remove = () => {
             clearTimeout(helloTimer);
             const known = this.pending.delete(connection);
+            this.appIds.delete(connection);
             if (this.clients.delete(connection) || known) {
                 connection.dispose();
                 this.checkIdle();

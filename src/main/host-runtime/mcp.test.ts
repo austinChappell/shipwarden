@@ -54,6 +54,24 @@ describe('McpConfigFiles', () => {
         expect(readdirSync(folder)).toHaveLength(2);
     });
 
+    it('records the app of each token in a private file that stays after a restart, and prunes old records', async () => {
+        const { folder, files } = setup();
+        await files.write({ agent: 'codex', token: TOKEN }, 'mac-a');
+        await files.write({ agent: 'claude', token: 'b'.repeat(43) });
+        expect(files.appOf(TOKEN)).toBe('mac-a');
+        expect(files.appOf('b'.repeat(43))).toBeUndefined();
+        const record = join(folder, 'token-apps.json');
+        expect(statSync(record).mode & 0o777).toBe(0o600);
+        // The file keeps only the hash of the token.
+        expect(readFileSync(record, 'utf8')).not.toContain(TOKEN);
+
+        const restarted = new McpConfigFiles({ folder, swrPath: SWR, geminiHookSettingsPath: join(folder, 'none.json') });
+        expect(restarted.appOf(TOKEN)).toBe('mac-a');
+        await restarted.prune(Date.now() + MCP_TOKEN_MAX_AGE_MS + 1000);
+        expect(restarted.appOf(TOKEN)).toBeUndefined();
+        expect(new McpConfigFiles({ folder, swrPath: SWR, geminiHookSettingsPath: join(folder, 'none.json') }).appOf(TOKEN)).toBeUndefined();
+    });
+
     it('refuses a wrong agent or token, and removes only its own files', async () => {
         const { folder, files } = setup();
         await expect(files.write({ agent: 'bash' as never, token: TOKEN })).rejects.toThrow('claude, codex, gemini, or opencode');

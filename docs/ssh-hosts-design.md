@@ -558,8 +558,32 @@ token (`McpConfigFiles` in `src/main/host-runtime/mcp-config.ts`):
 - The app calls `mcp/removeConfig` when the agent exits. The runtime removes the files that are older than the maximum
   age of a token (30 days), for example when the host was not connected at the exit.
 
-The app gives each relayed message to `McpHttpServer.handleRelayed` with the token. The tools then act on the
-`sw-ssh://` worktree of the token. When the agent goes away, the runtime cancels the request, and the tool stops.
+A token is valid only in the app that issued it, because `McpTokens` keeps the hashes in the data folder of that
+app. Two Macs can connect to the same daemon. So the relay must send each message to the app that issued its token:
+
+- Each app sends its install ID as `appId` in `hello`. The ID stays the same after a reconnect and after a restart of
+  the app.
+- `mcp/writeConfig` records the SHA-256 hash of the token with the `appId` of the app that sent the request. The record
+  file `~/.shipwarden/host/mcp/token-apps.json` has mode 0600, so the record stays after a restart of the daemon. The
+  daemon removes the records that are older than the maximum age of a token.
+- The relay sends a `relay: "mcp"` line to the app of the token (`PtyHostServer.appById`). When that app is not
+  connected, the agent gets the "not connected" error, not a token error of another app. A token without a record, for
+  example from an older app, goes to the newest app.
+- A `relay/cli` request goes to the newest app, because the daemon checks the CLI token itself.
+
+The app gives each relayed message to `McpHttpServer.handleRelayed` with the host ID of the link and the token. The
+worktree of the token must be on that host. So the token of a local session or of another host is not valid through
+the relay. The tools then act on the `sw-ssh://` worktree of the token. When the agent goes away, the runtime cancels
+the request, and the tool stops.
+
+The MCP tools use the same approval rule as the `shipwarden` command of the host. The key of an approval is the
+`sw-ssh://` worktree of the agent. When an app tool or `ask_agent` acts on a worktree that is not on the host of the
+agent, for example `agent_send` to a local agent, the dialog shows at each call. So an approval in a worktree on a
+host never applies to work on the Mac.
+
+`get_checks` with `include_logs` cannot give the path of a log file on the Mac to an agent on a host. For a `sw-ssh://`
+worktree, `logTail` in the result gives the last 16,000 characters of each log, and `logTruncated` is true when the
+log is longer.
 
 When no app is connected, `swr mcp` answers each tool call with the error "ShipWarden is not connected to this host.
 Try again later." A write tool that waits for an approval waits on the Mac, so the link must stay up during the wait.

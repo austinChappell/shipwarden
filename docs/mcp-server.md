@@ -49,7 +49,7 @@ Bitbucket, Gitea, or Forgejo. They act on the pull request of the branch of this
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `get_pull_request` | `include_resolved` (optional, default false) | The pull request: number, title, address, state, draft, base and head branch, merge state, review decision, description, reviews, comments, and the review threads that are not resolved. Each comment in a thread has an `id` for `reply_to_comment`. Without a pull request, `pullRequest` is null. |
-| `get_checks` | `include_logs` (optional, default false) | The checks of the head commit, and the count of failed, pending, and passed checks. With `include_logs`, ShipWarden saves the logs of up to 5 failed GitHub Actions jobs in files and gives the path of each file. |
+| `get_checks` | `include_logs` (optional, default false) | The checks of the head commit, and the count of failed, pending, and passed checks. With `include_logs`, ShipWarden saves the logs of up to 5 failed GitHub Actions jobs in files and gives the path of each file in `log`. In a worktree on an SSH host, `logTail` gives the last 16,000 characters of each log in place of the path, and `logTruncated` is true when the log is longer. |
 | `create_pull_request` | `title`, `body`, `base`, and `draft` (all optional except `title`) | Creates a pull request from the branch. Push the branch first. A branch with an open pull request gives an error. Without a `body`, the description is the pull request template of the repository, with the task link of the worktree in its place for the task. Returns the number and the address. |
 | `update_pull_request` | `title`, `body`, `draft`, `base`, and `state` (`open` or `closed`), all optional | Changes only the values that are different. `draft` false marks the pull request as ready for review. |
 | `reply_to_comment` | `comment_id`, `body` | Adds a reply to the review thread of the comment. Only comments on lines of code can get a reply. |
@@ -227,6 +227,8 @@ task. Link a task to the worktree in ShipWarden first."
   `update_pull_request`, `reply_to_comment`, `open_page`, `click`, `type`, and `start_worker`. **Allow** applies to that tool in that
   worktree until you revoke it. **Deny** applies to that call only.
 - The app tools that change something use the same rule. The app tools that only read need no approval.
+- An agent in a worktree on an SSH host gets a dialog at each call when an app tool or `ask_agent` acts on a worktree
+  outside that host, for example a local worktree. An approval in a worktree on a host never applies to work on the Mac.
 - The app tools that are difficult to undo show a dialog at each call: `worktree_remove`, `agent_answer`, `agent_stop`, `plan_remove`,
   `automation_remove`, and `pr_merge`. **Allow** applies to that call only.
 - Without an answer in 2 minutes, the dialog closes and the tool call fails with this error: "The user did not approve

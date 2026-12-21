@@ -101,6 +101,15 @@ export function remoteHostOf(pathOrUri: string): string | undefined {
     }
 }
 
+/**
+ * Returns true when the caller is a worktree on an SSH host and the target is not on the same host, for example a
+ * local worktree. An approval in a worktree on a host must not apply to work outside that host.
+ */
+export function outsideCallerHost(caller: string, target: string): boolean {
+    const host = remoteHostOf(caller);
+    return host !== undefined && remoteHostOf(target) !== host;
+}
+
 /** Returns the path on the host for a `sw-ssh://` URI, for the page to show. A local path does not change. */
 export function pathOnHost(pathOrUri: string): string {
     if (!isRemoteWorkspacePath(pathOrUri)) return pathOrUri;

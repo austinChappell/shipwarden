@@ -2,6 +2,7 @@ import type { BranchStatus, CheckRun, NewPullRequest, PullRequest, PullRequestCh
 import { WATCH_EVENTS, type AgentPullRequestChange, type McpToolName, type McpWatch, type McpWriteTool } from '@shared/mcp';
 import type { Task, TaskComment, TaskLink, TaskSource, TaskStatus } from '@shared/tasks';
 import type { WorktreeOverlap } from '@shared/worktree-overlap';
+import { isRemoteWorkspacePath, outsideCallerHost } from '@shared/workspace-path';
 import { fillPullRequestTemplate } from '@shared/pr-template';
 import { MAX_PAGE_ELEMENTS, type ElementTarget, type PageRead } from '@shared/agent-page';
 import { OPS, opInputSchema, opOfTool, opToolName, type OpSpec } from '@shared/ops';
@@ -46,6 +47,8 @@ export interface McpPullRequests {
     checks(worktree: string, sha: string): Promise<CheckRun[]>;
     /** Saves the log of a GitHub Actions job in a file. Returns the path of the file. */
     saveJobLog(worktree: string, jobId: number): Promise<string>;
+    /** Returns the log of a CI job. */
+    jobLog(worktree: string, jobId: number): Promise<string>;
     /** Tells the page about a change, so it can patch its cached copies. */
     changed(change: AgentPullRequestChange): void;
 }
@@ -136,9 +139,9 @@ export interface McpToolService {
     taskChanged(connectionId: string, taskId: string, patch: Partial<Task>): void;
     /**
      * Waits for the approval of a write tool in a worktree. Resolves at once when the user approved the tool for the
-     * worktree before. Rejects when the user denies it, or when no answer comes in time.
+     * worktree before. Rejects when the user denies it, or when no answer comes in time. `once` asks for this call only.
      */
-    approve(caller: string, tool: McpWriteTool, summary: string, signal: AbortSignal): Promise<void>;
+    approve(caller: string, tool: McpWriteTool, summary: string, signal: AbortSignal, once?: boolean): Promise<void>;
     pullRequests: McpPullRequests;
     browser: McpBrowser;
     watches: McpWatchStore;
@@ -159,6 +162,20 @@ export const MAX_WORKER_WAIT_S = 900;
 
 /** The most failed jobs that get_checks saves a log for. */
 export const MAX_CHECK_LOGS = 5;
+
+/** The most characters of the end of a log in the result of get_checks for a worktree on an SSH host. */
+export const MAX_LOG_TAIL_CHARS = 16_000;
+
+/**
+ * Returns the end of a log: at most `MAX_LOG_TAIL_CHARS` characters, from the start of a line. `truncated` is true when
+ * the log is longer.
+ */
+export function logTail(log: string): { tail: string; truncated: boolean } {
+    if (log.length <= MAX_LOG_TAIL_CHARS) return { tail: log, truncated: false };
+    const end = log.slice(-MAX_LOG_TAIL_CHARS);
+    const lineStart = end.indexOf('\n');
+    return { tail: lineStart >= 0 ? end.slice(lineStart + 1) : end, truncated: true };
+}
 /** The most characters of a text in an approval summary. */
 const MAX_SUMMARY_TEXT = 200;
 
@@ -250,10 +267,10 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     {
         name: 'get_checks',
         title: 'Get the checks of the pull request',
-        description: `Returns the CI checks of the head commit of this worktree: the pull request head, or the local HEAD when the branch has no pull request. Set "include_logs" to true to save the logs of up to ${MAX_CHECK_LOGS} failed GitHub Actions jobs in files. The result then gives the path of each log file.`,
+        description: `Returns the CI checks of the head commit of this worktree: the pull request head, or the local HEAD when the branch has no pull request. Set "include_logs" to true to get the logs of up to ${MAX_CHECK_LOGS} failed GitHub Actions jobs. In a local worktree, ShipWarden saves each log in a file, and "log" gives the path of the file. In a worktree on an SSH host, "logTail" gives the last ${MAX_LOG_TAIL_CHARS} characters of each log, and "logTruncated" is true when the log is longer.`,
         inputSchema: {
             type: 'object',
-            properties: { include_logs: { type: 'boolean', description: 'True saves the logs of the failed GitHub Actions jobs. The default is false.' } },
+            properties: { include_logs: { type: 'boolean', description: 'True gives the logs of the failed GitHub Actions jobs. The default is false.' } },
             additionalProperties: false
         },
         annotations: { ...READ_ONLY, idempotentHint: false, openWorldHint: true }
@@ -844,8 +861,9 @@ export class McpTools implements ToolHost {
         }
     }
 
-    private async approve(tool: McpWriteTool, summary: string, context: ToolContext): Promise<void> {
-        await this.service.approve(context.worktree, tool, summary, context.signal);
+    private async approve(tool: McpWriteTool, summary: string, context: ToolContext, once = false): Promise<void> {
+        if (once) await this.service.approve(context.worktree, tool, summary, context.signal, true);
+        else await this.service.approve(context.worktree, tool, summary, context.signal);
     }
 
     private async ask(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
@@ -855,7 +873,8 @@ export class McpTools implements ToolHost {
         const target = findWorktree(list, wanted);
         if (!target) throw new ToolError(`No worktree has the path, branch, or name "${wanted}". Call list_worktrees to get the worktrees.`);
         if (target.path === context.worktree) throw new ToolError('The worktree is this worktree. Ask the agent of a different worktree.');
-        await this.approve('ask_agent', `Ask the agent of "${target.name}": ${question}`, context);
+        // An agent on an SSH host must not use its approval to ask an agent outside the host.
+        await this.approve('ask_agent', `Ask the agent of "${target.name}": ${question}`, context, outsideCallerHost(context.worktree, target.path));
         const caller = list.find(item => item.path === context.worktree);
         const result = await this.service.ask(target.path, askPromptFor(caller, context.worktree, target, question), {
             timeoutMs: askTimeoutMs(args.timeout_seconds),
@@ -895,10 +914,21 @@ export class McpTools implements ToolHost {
         const status = await this.branchStatus(worktree);
         const checks = await this.service.pullRequests.checks(worktree, status.sha);
         const failed = (check: CheckRun) => check.status === 'completed' && FAILED_CONCLUSIONS.has(check.conclusion ?? '');
-        const logs = new Map<number, string>();
+        const logs = new Map<number, Record<string, unknown>>();
         if (args.include_logs === true) {
+            // The agent on an SSH host cannot read a file on the Mac. So it gets the end of the log in the result.
+            const remote = isRemoteWorkspacePath(worktree);
             for (const check of checks.filter(item => failed(item) && item.isActions).slice(0, MAX_CHECK_LOGS)) {
-                logs.set(check.id, await this.service.pullRequests.saveJobLog(worktree, check.id).catch(error => `The log did not load: ${errorText(error)}`));
+                try {
+                    if (remote) {
+                        const { tail, truncated } = logTail(await this.service.pullRequests.jobLog(worktree, check.id));
+                        logs.set(check.id, { logTail: tail, ...(truncated ? { logTruncated: true } : {}) });
+                    } else {
+                        logs.set(check.id, { log: await this.service.pullRequests.saveJobLog(worktree, check.id) });
+                    }
+                } catch (error) {
+                    logs.set(check.id, { [remote ? 'logTail' : 'log']: `The log did not load: ${errorText(error)}` });
+                }
             }
         }
         const count = (match: (check: CheckRun) => boolean) => checks.filter(match).length;
@@ -917,7 +947,7 @@ export class McpTools implements ToolHost {
                 status: check.status,
                 conclusion: check.conclusion,
                 ...(check.url ? { url: check.url } : {}),
-                ...(logs.has(check.id) ? { log: logs.get(check.id) } : {})
+                ...logs.get(check.id)
             }))
         });
     }

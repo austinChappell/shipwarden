@@ -642,7 +642,7 @@ describe('SshWorkspaceHost', () => {
             tools: new McpTools(service),
             info: { name: 'shipwarden', title: 'ShipWarden', version: '1.0.0' }
         });
-        const { host } = makeHost(FAST, undefined, false, undefined, undefined, (token, message, signal) => server.handleRelayed(token, message, signal));
+        const { host } = makeHost(FAST, undefined, false, undefined, undefined, (token, message, signal) => server.handleRelayed('h1', token, message, signal));
         await host.start();
 
         // The runtime writes the config file of the session with mode 0600 and the full path of swr.

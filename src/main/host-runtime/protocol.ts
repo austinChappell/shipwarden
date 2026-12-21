@@ -168,6 +168,11 @@ export interface RuntimeHello extends PtyHostHello {
 export interface RuntimeHelloParams {
     /** The content of the token file on the host. */
     token: string;
+    /**
+     * The stable ID of the app: the install ID of its data folder. The relay sends the MCP messages of a token to the app
+     * that issued the token (`docs/ssh-hosts-design.md`, section 7). An older app does not send it.
+     */
+    appId?: string;
 }
 
 /** The folders and files of the runtime in the home folder of the host. All paths are POSIX paths. */

@@ -43,6 +43,7 @@ import {
     changesMethod,
     CHECKPOINT_METHODS,
     checkpointMethod,
+    McpConfigMethods,
     RELAY_NOT_CONNECTED,
     relaySocketPath,
     runtimePaths,
@@ -679,6 +680,52 @@ describe('the daemon and the bridge', () => {
             await new Promise(resolve => setTimeout(resolve, 20));
         }
         expect(answer).toEqual({ ok: true, result: { message: 'first' } });
+    });
+
+    it('sends an MCP message to the app that issued its token, also when a newer app is connected', async () => {
+        const { starts } = setup();
+        const mcpToken = 'm'.repeat(43);
+        const macA = bridge(starts);
+        await macA.connection.sendRequest('hello', { token: TOKEN, appId: 'mac-a' });
+        macA.connection.onRequest('relay/mcp', (params: { message: { id: number } }) => ({ jsonrpc: '2.0', id: params.message.id, result: 'mac-a' }));
+        macA.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'mac-a' } }));
+        // Mac A starts the agent: the daemon records the app of the token.
+        await macA.connection.sendRequest(McpConfigMethods.write, { agent: 'codex', token: mcpToken });
+
+        const macB = bridge(starts);
+        await macB.connection.sendRequest('hello', { token: TOKEN, appId: 'mac-b' });
+        macB.connection.onRequest('relay/mcp', (params: { message: { id: number } }) => ({ jsonrpc: '2.0', id: params.message.id, result: 'mac-b' }));
+        macB.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'mac-b' } }));
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+        const message = { jsonrpc: '2.0', id: 3, method: 'tools/list' };
+
+        expect(await relay(relayPath, { relay: 'mcp', token: mcpToken, message })).toEqual({ ok: true, result: { jsonrpc: '2.0', id: 3, result: 'mac-a' } });
+        // A token without a record and each CLI request go to the newest app.
+        expect(await relay(relayPath, { relay: 'mcp', token: 'n'.repeat(43), message })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 3, result: 'mac-b' }
+        });
+        expect(await relay(relayPath, { command: 'x' })).toEqual({ ok: true, result: { message: 'mac-b' } });
+
+        // When Mac A disconnects, its agents get the error of a missing app, not a token error of Mac B.
+        macA.input.end();
+        await macA.done;
+        let answer: unknown;
+        for (let tries = 0; tries < 50; tries++) {
+            answer = await relay(relayPath, { relay: 'mcp', token: mcpToken, message });
+            if (!(answer as { ok: boolean }).ok) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+
+        // After a reconnect, Mac A gets the messages again, because the app ID does not change.
+        const again = bridge(starts);
+        await again.connection.sendRequest('hello', { token: TOKEN, appId: 'mac-a' });
+        again.connection.onRequest('relay/mcp', (params: { message: { id: number } }) => ({ jsonrpc: '2.0', id: params.message.id, result: 'mac-a again' }));
+        expect(await relay(relayPath, { relay: 'mcp', token: mcpToken, message })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 3, result: 'mac-a again' }
+        });
     });
 
     it('answers with the error of a missing app when the link to the app drops during a request', async () => {

@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import { MCP_PATH } from '@shared/mcp';
+import { remoteHostOf } from '@shared/workspace-path';
 import { handleMessage, isNotification, RpcError, SUPPORTED_PROTOCOL_VERSIONS, type RpcResponse, type ServerInfo, type ToolHost } from './protocol';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -167,10 +168,13 @@ export class McpHttpServer {
     /**
      * Handles one message that `swr mcp` on an SSH host sent through the relay of the runtime
      * (`docs/ssh-hosts-design.md`, section 7). The token identifies the session, as the bearer token of an HTTP request.
-     * Returns the answer, or undefined for a notification. The signal stops the tool when the agent goes away.
+     * The worktree of the token must be on the host that relayed the message. So the token of a local session or of
+     * another host is not valid here. Returns the answer, or undefined for a notification. The signal stops the tool
+     * when the agent goes away.
      */
-    async handleRelayed(token: string, message: unknown, signal?: AbortSignal): Promise<RpcResponse | undefined> {
-        const identity = token ? await this.options.identify(token) : undefined;
+    async handleRelayed(hostId: string, token: string, message: unknown, signal?: AbortSignal): Promise<RpcResponse | undefined> {
+        const found = token ? await this.options.identify(token) : undefined;
+        const identity = found && remoteHostOf(found.worktree) === hostId ? found : undefined;
         if (!identity) {
             const id = (message as { id?: unknown } | null)?.id;
             if (typeof id !== 'string' && typeof id !== 'number') return undefined;

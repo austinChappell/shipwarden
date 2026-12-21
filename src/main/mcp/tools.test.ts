@@ -8,6 +8,7 @@ import {
     workerInput,
     workerWaitMs,
     findWorktree,
+    MAX_LOG_TAIL_CHARS,
     McpTools,
     pullRequestChanges,
     type LinkedTask,
@@ -100,6 +101,7 @@ function fakePullRequests(overrides: Partial<McpPullRequests> = {}): McpPullRequ
         reply: vi.fn(async () => undefined),
         checks: vi.fn(async () => [check(1, 'success'), check(2, 'failure'), check(3, null), check(4, 'failure', false)]),
         saveJobLog: vi.fn(async (_worktree: string, jobId: number) => `/tmp/job-${jobId}.log`),
+        jobLog: vi.fn(async (_worktree: string, jobId: number) => `log of job ${jobId}`),
         changed: vi.fn(),
         ...overrides
     };
@@ -269,6 +271,12 @@ describe('McpTools', () => {
         expect(result?.isError).toBeUndefined();
     });
 
+    it('ask_agent asks at each call when an agent on an SSH host asks an agent outside the host', async () => {
+        const service = fakeService();
+        await new McpTools(service).call('ask_agent', { worktree: 'feature/b', question: 'Which API?' }, context('sw-ssh://h1/home/me/app'));
+        expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'ask_agent', expect.stringContaining('Which API?'), expect.anything(), true);
+    });
+
     it('ask_agent refuses this worktree and an unknown worktree, without approval', async () => {
         const service = fakeService();
         const tools = new McpTools(service);
@@ -402,6 +410,25 @@ describe('pull request tools', () => {
         const checks = (withLogs!.structuredContent as { checks: { id: number; log?: string }[] }).checks;
         expect(checks.filter(item => item.log)).toEqual([expect.objectContaining({ id: 2, log: '/tmp/job-2.log' })]);
         expect(service.pullRequests.checks).toHaveBeenCalledWith('/repo-a', 'abc1234567');
+    });
+
+    it('get_checks gives the end of each log in the result for a worktree on an SSH host', async () => {
+        const long = `${'x'.repeat(10)}\n${'line\n'.repeat(MAX_LOG_TAIL_CHARS / 5)}last`;
+        const pullRequests = fakePullRequests({
+            checks: vi.fn(async () => [check(2, 'failure'), check(5, 'failure')]),
+            jobLog: vi.fn(async (_worktree: string, jobId: number) => (jobId === 2 ? 'short log' : long))
+        });
+        const service = fakeService({ pullRequests });
+        const result = await new McpTools(service).call('get_checks', { include_logs: true }, context('sw-ssh://h1/home/me/app'));
+        const checks = (result!.structuredContent as { checks: { id: number; log?: string; logTail?: string; logTruncated?: boolean }[] }).checks;
+        expect(pullRequests.saveJobLog).not.toHaveBeenCalled();
+        expect(checks[0]).toMatchObject({ id: 2, logTail: 'short log' });
+        expect(checks[0]).not.toHaveProperty('logTruncated');
+        expect(checks[1]).toMatchObject({ id: 5, logTruncated: true });
+        expect(checks[1].logTail!.length).toBeLessThanOrEqual(MAX_LOG_TAIL_CHARS);
+        expect(checks[1].logTail!.startsWith('line\n')).toBe(true);
+        expect(checks[1].logTail!.endsWith('last')).toBe(true);
+        expect(checks.some(item => item.log)).toBe(false);
     });
 
     it('create_pull_request asks for approval, creates the pull request, and gives the page the new state', async () => {

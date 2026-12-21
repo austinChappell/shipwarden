@@ -123,6 +123,11 @@ export interface SshWorkspaceHostOptions {
      * agent. Undefined when agent forwarding is off: the sessions then get no agent.
      */
     agentKey?: string;
+    /**
+     * The stable ID of the app (its install ID). Each `hello` sends it, so the runtime sends the MCP messages of a token
+     * to the app that issued the token.
+     */
+    appId?: string;
     /** Records the host of each session. */
     router?: TerminalRouter;
     /** The state of the old host that this host replaces. */
@@ -850,12 +855,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
-     * The params of each `hello`: the token, and the agent key when agent forwarding is on. With the key, git on the host
-     * uses the forwarded SSH agent, for example for `git push`.
+     * The params of each `hello`: the token, the app ID, and the agent key when agent forwarding is on. With the key, git
+     * on the host uses the forwarded SSH agent, for example for `git push`.
      */
     private helloParams(): PtyHostHelloParams {
-        const { agentKey } = this.options;
-        return agentKey ? { token: this.token, agentKey } : { token: this.token };
+        const { agentKey, appId } = this.options;
+        return { token: this.token, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
     }
 
     /**
