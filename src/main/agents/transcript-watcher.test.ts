@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'fs/promises';
+import { appendFile, mkdir, mkdtemp, open, realpath, rm, utimes, writeFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -82,6 +82,29 @@ describe('TranscriptWatcher', () => {
             () => changes.length > 0
         );
         expect(changes.every(item => item === file)).toBe(true);
+    });
+
+    it('reports each write to a file that stays open', async () => {
+        // Codex keeps its session file open. On macOS, a folder watch reports such a write only when the file closes.
+        const folder = path.join(root, '21');
+        const file = path.join(folder, 'rollout.jsonl');
+        watcher.start(file);
+        await mkdir(folder);
+        const handle = await open(file, 'a');
+        try {
+            await writeUntil(
+                () => handle.write('{"a":1}\n').then(() => undefined),
+                () => changes.length > 0
+            );
+            for (let index = 0; index < 3; index++) {
+                changes.length = 0;
+                await handle.write(`{"b":${index}}\n`);
+                await until(() => changes.length > 0);
+            }
+            expect(changes.every(item => item === file)).toBe(true);
+        } finally {
+            await handle.close();
+        }
     });
 
     it('refuses a file when its folder and the parent folder are missing', () => {

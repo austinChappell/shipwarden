@@ -7,7 +7,10 @@ import { transcriptPath } from './transcript-reader';
 const DEBOUNCE_MS = 50;
 
 interface Watch {
+    /** The watch of the folder of the file, or of the parent folder until the folder comes. */
     watcher?: FSWatcher;
+    /** The watch of the file itself, when the file exists. */
+    fileWatcher?: FSWatcher;
     /** The number of chats that use this watch. */
     users: number;
     timer?: NodeJS.Timeout;
@@ -20,7 +23,9 @@ function isMissing(err: unknown): boolean {
 
 /**
  * Watches agent transcripts, so that the chat of an agent tab shows a new message at once.
- * The watch is on the folder of the file, because Claude Code makes the file only at the first prompt.
+ * One watch is on the folder of the file, because Claude Code makes the file only at the first prompt.
+ * A second watch is on the file when the file exists. Codex keeps its session file open, and on macOS a folder watch
+ * reports a write to an open file only when the file closes. A watch of the file reports each write.
  * Claude Code also makes the folder of a new project only at the first prompt. Codex makes a new day folder too. Until then, the watch is on the parent
  * folder. When the folder of the file comes, the watch moves to it.
  */
@@ -77,11 +82,37 @@ export class TranscriptWatcher {
         const watcher = watch(path.dirname(resolved), (_event, changed) => {
             // Without a file name, the change can be in this file.
             if (changed && changed.toString() !== name) return;
+            this.watchFile(file, entry, resolved);
             this.report(file, entry);
         });
         // An error (for example a removed folder) ends the watch. The chat still reads the file at each state change.
         watcher.on('error', () => this.close(file));
         entry.watcher = watcher;
+        this.watchFile(file, entry, resolved);
+    }
+
+    /**
+     * Watches the file itself, when it exists and has no watch yet. When the file is removed or replaced, the watch
+     * closes. The folder watch then starts a new one.
+     */
+    private watchFile(file: string, entry: Watch, resolved: string): void {
+        if (entry.fileWatcher || this.watches.get(file) !== entry) return;
+        let watcher: FSWatcher;
+        try {
+            watcher = watch(resolved, event => {
+                if (event === 'rename') stopFile();
+                this.report(file, entry);
+            });
+        } catch {
+            // The file does not exist yet. The folder watch tries again when the file comes.
+            return;
+        }
+        const stopFile = () => {
+            watcher.close();
+            if (entry.fileWatcher === watcher) entry.fileWatcher = undefined;
+        };
+        watcher.on('error', stopFile);
+        entry.fileWatcher = watcher;
     }
 
     /**
@@ -124,6 +155,7 @@ export class TranscriptWatcher {
         if (!entry) return;
         clearTimeout(entry.timer);
         entry.watcher?.close();
+        entry.fileWatcher?.close();
         this.watches.delete(file);
     }
 }
