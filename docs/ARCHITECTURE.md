@@ -411,6 +411,9 @@ ShipWarden ignores it.
 - **Reads.** `readTranscript` and `TranscriptWatcher` (main process) accept files in the Claude Code folders and the
   Codex folder (`chatTranscriptRoots`). The pins, the resume, and the transcript search still accept only Claude Code
   transcripts.
+- **Watch.** `TranscriptWatcher` watches the folder of the file and, when the file exists, the file itself. Codex keeps
+  its session file open. On macOS, a folder watch reports a write to an open file only when the file closes, so
+  without the file watch the Codex chat shows nothing new until the turn ends.
 - **Prompts.** A prompt from the chat goes to the terminal as a bracketed paste and Enter. An image goes on the clipboard
   first, and Ctrl+V makes the agent read it. Claude Code and Codex both show the "[Image #1]" mark, so the chat knows
   when the agent has the image. The Escape key stops the turn of both agents.
