@@ -3,7 +3,16 @@ import { createHash } from 'crypto';
 import { constants, createWriteStream, promises as fs } from 'fs';
 import { dirname, join } from 'path';
 import { networkErrorDetail } from '@shared/network';
-import { compareVersions, parseManifest, RELEASE_REPO, UPDATE_MANIFEST, type UpdateInfo, type UpdateState } from '@shared/updates';
+import {
+    compareVersions,
+    parseManifest,
+    RELEASE_REPO,
+    releasesSince,
+    UPDATE_MANIFEST,
+    type ReleaseNote,
+    type UpdateInfo,
+    type UpdateState
+} from '@shared/updates';
 
 const API = 'https://api.github.com';
 
@@ -12,6 +21,8 @@ class NoReleaseError extends Error {}
 /** The first check waits, so the start of the app stays fast. */
 const FIRST_CHECK_MS = 15_000;
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
+/** The number of releases that the check reads for the release notes. */
+const NOTES_PAGE_SIZE = 100;
 
 export interface UpdateServiceOptions {
     /** The version of the running app. */
@@ -43,6 +54,12 @@ interface Release {
     draft: boolean;
     prerelease: boolean;
     assets: ReleaseAsset[];
+}
+
+/** The notes of a published release, or undefined for a draft or a pre-release. */
+function noteOf(release: Release): ReleaseNote | undefined {
+    if (release.draft || release.prerelease) return undefined;
+    return { version: release.tag_name.replace(/^v/, ''), notes: release.body ?? '', url: release.html_url, publishedAt: release.published_at };
 }
 
 function run(file: string, args: string[]): Promise<string> {
@@ -144,11 +161,10 @@ export class UpdateService {
             const zip = release.assets.find(asset => asset.name === manifest.zip.name);
             if (!zip) throw new Error(`The release ${release.tag_name} has no ${manifest.zip.name}.`);
             const update: UpdateInfo = {
+                ...noteOf(release)!,
                 version,
-                notes: release.body ?? '',
-                url: release.html_url,
-                publishedAt: release.published_at,
-                zip: { ...manifest.zip, apiUrl: zip.url, downloadUrl: zip.browser_download_url }
+                zip: { ...manifest.zip, apiUrl: zip.url, downloadUrl: zip.browser_download_url },
+                releases: await this.releaseNotes(release, version)
             };
             this.set({ status: 'available', update, checkedAt: Date.now() });
         } catch (error) {
@@ -159,6 +175,28 @@ export class UpdateService {
             }
         }
         return this.state;
+    }
+
+    /**
+     * Reads the notes of all releases after the running app, up to `version`. The check keeps the last list while the
+     * latest version stays the same, so a check every 4 hours does not read the list again. When the read fails, the
+     * list has only the latest release.
+     */
+    private async releaseNotes(latest: Release, version: string): Promise<ReleaseNote[]> {
+        const known = this.state.update;
+        if (known?.version === version && known.releases) return known.releases;
+        try {
+            const url = `${API}/repos/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases?per_page=${NOTES_PAGE_SIZE}`;
+            const releases = (await (await this.request(url)).json()) as Release[];
+            const notes = releasesSince(
+                [latest, ...releases].map(noteOf).filter(note => !!note),
+                this.options.version,
+                version
+            );
+            return notes.length > 0 ? notes : [noteOf(latest)!];
+        } catch {
+            return [noteOf(latest)!];
+        }
     }
 
     /** Downloads the update, checks it, and restarts the app into the new version. */

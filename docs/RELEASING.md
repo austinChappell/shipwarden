@@ -121,7 +121,9 @@ type of Docker first, for example `npm run runtime:package -- arm64` on an Apple
 - The installed app reads the latest GitHub release when it starts, and then every 4 hours. Settings › About has
   "Check for updates".
 - A release that is newer than the app shows a notice in the corner of the window, with the release notes.
-  "Update and restart" downloads the zip and checks its size and SHA-256 against the manifest.
+  "Release notes" shows the notes of each release since the installed version, newest first. Each release is a
+  section that opens and closes. "Update and restart" downloads the zip and checks its size and SHA-256 against the
+  manifest.
 - The app unpacks the zip next to itself, and checks the version and the code signature of the new app. A helper
   script waits until the app quits, replaces `ShipWarden.app`, and opens the new app. When the replacement fails,
   the helper puts the old app back.

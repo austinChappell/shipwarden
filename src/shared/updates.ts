@@ -25,15 +25,24 @@ export interface UpdateManifest {
     runtime?: Partial<Record<RuntimePlatform, RuntimeAsset>>;
 }
 
-/** A release that is newer than the running app. */
-export interface UpdateInfo {
+/** The notes of one release. */
+export interface ReleaseNote {
     version: string;
     /** The release notes (Markdown). */
     notes: string;
     /** The release page on GitHub. */
     url: string;
     publishedAt: string;
+}
+
+/** A release that is newer than the running app. */
+export interface UpdateInfo extends ReleaseNote {
     zip: { name: string; sha256: string; size: number; apiUrl: string; downloadUrl: string };
+    /**
+     * The notes of all releases after the running app, up to this release, newest first. The list includes this
+     * release. It is missing when GitHub did not send the list.
+     */
+    releases?: ReleaseNote[];
 }
 
 export type UpdateStatus = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'installing' | 'error';
@@ -102,6 +111,24 @@ function parseRuntimeAssets(value: unknown, version: string): UpdateManifest['ru
         runtime[platform] = { name: raw.name, sha256: String(raw.sha256), size: raw.size, buildId: String(raw.buildId) };
     }
     return Object.keys(runtime).length > 0 ? runtime : undefined;
+}
+
+/**
+ * Selects the releases after `current`, up to and including `latest`, newest first. Each version shows one time.
+ * Releases with a version that is not valid are left out.
+ */
+export function releasesSince(releases: ReleaseNote[], current: string, latest: string): ReleaseNote[] {
+    const seen = new Set<string>();
+    return releases
+        .filter(release => parseVersion(release.version) && compareVersions(release.version, current) > 0 && compareVersions(release.version, latest) <= 0)
+        .sort((a, b) => compareVersions(b.version, a.version))
+        .filter(release => !seen.has(release.version) && !!seen.add(release.version));
+}
+
+/** Removes the first heading "ShipWarden <version>" of the notes, because the dialog shows the version already. */
+export function notesWithoutTitle(notes: string, version: string): string {
+    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return notes.replace(new RegExp(`^\\s*#{1,6}\\s*ShipWarden v?${escaped}\\s*(\\r?\\n|$)`), '').trim();
 }
 
 export interface ReleaseCommit {

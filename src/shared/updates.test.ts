@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareVersions, nextVersion, parseManifest, parseVersion, previousTag, releaseNotes } from './updates';
+import { compareVersions, nextVersion, notesWithoutTitle, parseManifest, parseVersion, previousTag, releaseNotes, releasesSince } from './updates';
 
 describe('versions', () => {
     it('parses versions with or without "v"', () => {
@@ -57,6 +57,30 @@ describe('parseManifest with runtime packages', () => {
 
     it('accepts a manifest without runtime packages', () => {
         expect(parseManifest({ version: '0.2.0', zip })?.runtime).toBeUndefined();
+    });
+});
+
+describe('releasesSince', () => {
+    const note = (version: string) => ({ version, notes: `notes ${version}`, url: `https://example.com/${version}`, publishedAt: '2026-12-01T00:00:00Z' });
+
+    it('keeps the releases after the current version up to the latest, newest first', () => {
+        const releases = ['0.1.9', '0.1.10', '0.2.0', '0.1.8', '0.3.0', 'nightly'].map(note);
+        expect(releasesSince(releases, '0.1.8', '0.2.0').map(release => release.version)).toEqual(['0.2.0', '0.1.10', '0.1.9']);
+    });
+
+    it('shows each version one time', () => {
+        expect(releasesSince(['0.2.0', '0.2.0', '0.1.9'].map(note), '0.1.8', '0.2.0').map(release => release.version)).toEqual(['0.2.0', '0.1.9']);
+    });
+});
+
+describe('notesWithoutTitle', () => {
+    it('removes the first heading with the version', () => {
+        expect(notesWithoutTitle('## ShipWarden 0.2.0\n\n- Add the updater\n', '0.2.0')).toBe('- Add the updater');
+    });
+
+    it('keeps the notes when the heading is for a different version or is not first', () => {
+        expect(notesWithoutTitle('## ShipWarden 0.2.10\n- A', '0.2.1')).toBe('## ShipWarden 0.2.10\n- A');
+        expect(notesWithoutTitle('- A\n## ShipWarden 0.2.0', '0.2.0')).toBe('- A\n## ShipWarden 0.2.0');
     });
 });
 
