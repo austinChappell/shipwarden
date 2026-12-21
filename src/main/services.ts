@@ -444,7 +444,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         onArchitecture: (id, architecture) => hostArchitectures.set(id, architecture),
         // The search index holds the session text of the host. It must not stay on the Mac.
         onRemoved: id =>
-            void transcriptIndex.removeHost(id).catch(error => console.warn(`[transcript-index] The rows of the host ${id} were not removed: ${String(error)}`)),
+            void transcriptIndex
+                .removeHost(id)
+                .catch(error => console.warn(`[transcript-index] The rows of the host ${id} were not removed: ${String(error)}`)),
         onChanged: list => window.send(IpcChannels.hostsChanged, list)
     });
     // Starts the connections of the checked hosts. The app opens no SSH connection without hosts in hosts.json.

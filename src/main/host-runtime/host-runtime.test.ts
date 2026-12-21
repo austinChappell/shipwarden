@@ -891,6 +891,8 @@ describe('the daemon and the bridge', () => {
     it('does not start when the token file is missing', async () => {
         setup();
         rmSync(runtimePaths(home).token);
-        await expect(startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, loginEnv: async () => ({}), onIdle: () => undefined })).rejects.toThrow('does not exist');
+        await expect(
+            startRuntimeDaemon({ socketPath, buildId: '0123456789abcdef', home, loginEnv: async () => ({}), onIdle: () => undefined })
+        ).rejects.toThrow('does not exist');
     });
 });
