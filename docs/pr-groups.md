@@ -202,15 +202,17 @@ shows the result.
 
 "Rebase stack" gives each branch to the agent of its worktree, the bottom first:
 
-1. ShipWarden fetches origin and checks whether the branch has all commits of its parent. A branch that is up to date
+1. A branch without a worktree on this Mac gets a new worktree. The worktree tracks the branch on origin, and the step
+   saves it. ShipWarden cannot create a worktree for a branch in a fork.
+2. ShipWarden fetches origin and checks whether the branch has all commits of its parent. A branch that is up to date
    gets no agent. When it has a local commit that is not pushed, ShipWarden pushes it with `--force-with-lease`.
-2. Else the agent of the step gets a rebase prompt. Without an agent, a new agent starts. The bottom branch moves onto
+3. Else the agent of the step gets a rebase prompt. Without an agent, a new agent starts. The bottom branch moves onto
    its base branch, for example `main`. Each other branch moves onto the branch of its parent with
    `git rebase --onto`, so only the commits of the branch move.
-3. The agent resolves each conflict, runs the build and the tests, fixes the failures that the rebase caused, and pushes
+4. The agent resolves each conflict, runs the build and the tests, fixes the failures that the rebase caused, and pushes
    with `--force-with-lease`. The row of the pull request shows the steps of the agent.
-4. When the agent ends its turn, ShipWarden checks that the branch is rebased and pushed. Then the next branch starts.
-5. A pull request that still targets a merged branch gets the base of the merged pull request.
+5. When the agent ends its turn, ShipWarden checks that the branch is rebased and pushed. Then the next branch starts.
+6. A pull request that still targets a merged branch gets the base of the merged pull request.
 
 The dialog of "Rebase stack" has an optional field for more instructions. Each agent gets them at the end of its rebase
 prompt. For example, write "Keep the version of main in package.json" or "Run only the unit tests". Cmd+Enter starts the
@@ -221,8 +223,8 @@ The rebase stops at the first problem:
 - The agent ended its turn, but the rebase is still in progress, the branch is not rebased, or the branch is not pushed.
   For example, a test failed, or the agent asked a question. Read the tab of the agent. Then select "Rebase stack"
   again. The branches below it are rebased and pushed. The branches above it do not change.
-- A branch without a worktree on this Mac, or an agent that is working in the worktree. Nothing changes in that
-  worktree.
+- ShipWarden cannot create the worktree of a branch, for example a branch in a fork.
+- An agent is working in the worktree. Nothing changes in that worktree.
 - The usage budget stops new agents.
 
 "Merge stack" merges the pull requests from the bottom up. It uses the review provider of each repository, and the

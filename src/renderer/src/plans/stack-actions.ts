@@ -179,7 +179,7 @@ function confirmRebaseStack(entries: readonly StackEntry[]): Promise<string | un
     return promptDialog({
         title: `Rebase ${entries.length === 1 ? 'the branch' : `the ${entries.length} branches`} of the stack?`,
         message:
-            'The agent of each branch rebases it onto its parent, the bottom first. The agent resolves the conflicts, runs the tests, and pushes with --force-with-lease. ShipWarden waits for each agent before the next branch. A branch that is up to date gets no agent. The run stops when an agent does not push.\n\nEach agent also gets the instructions below. They are optional.',
+            'The agent of each branch rebases it onto its parent, the bottom first. The agent resolves the conflicts, runs the tests, and pushes with --force-with-lease. ShipWarden waits for each agent before the next branch. A branch without a worktree gets a new worktree. A branch that is up to date gets no agent. The run stops when an agent does not push.\n\nEach agent also gets the instructions below. They are optional.',
         detail: stackLines(entries),
         placeholder: 'Instructions for the agents, for example how to resolve a conflict',
         multiline: true,
@@ -238,6 +238,7 @@ export async function runRebaseStack(groupId: string, planId: string): Promise<v
             },
             agent: (entry, prompt) => rebaseWithAgent(planId, entry, prompt).finally(gitChanged),
             busyReason: entry => busyReason(plan, entry),
+            createWorktree: entry => planRunner.createStepWorktree(planId, entry.stepId).finally(gitChanged),
             retarget: (entry, base) => retarget(planId, entry, base),
             headBefore: entry => heads.get(entry.key) || undefined,
             instructions,
