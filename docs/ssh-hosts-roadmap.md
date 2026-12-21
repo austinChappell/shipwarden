@@ -56,10 +56,10 @@ repository, and the PR groups still need a clone on the Mac. The details are in 
 With phase 5, remote agents can watch their pull requests, report results, and ask other agents. Plans can run steps
 on a remote repository.
 
-Differences from the plan: the transcript readers use a small `agentFiles/` group of the runtime, not the `files/`
-group of phase 3. The relay goes to the newest connected app. The plan chat, the Review view, and `ask_agent` with only
-a repository still use the clones on the Mac. The browser tools cannot reach a server on the host. The details are in
-section 11 of the design.
+Differences from the plan: the transcript readers use a small `agentFiles/` group of the runtime, not the `files/` group
+of phase 3. An MCP message goes to the app that issued its token, and a CLI request goes to the newest connected app.
+The plan chat, the Review view, and `ask_agent` with only a repository still use the clones on the Mac. The browser
+tools cannot reach a server on the host. The details are in section 11 of the design.
 
 ### Phase 3: files
 

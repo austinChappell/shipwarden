@@ -269,7 +269,8 @@ the agent gets a stdio server in place of the URL: the command `swr mcp` of the 
 2. It sends the message with the token to the relay socket of the runtime. The socket is a Unix socket in a 0700
    folder, with mode 0600.
 3. The runtime sends the message through the SSH connection to ShipWarden on the Mac. When two Macs are connected, the
-   message goes to the Mac that connected last.
+   message goes to the Mac that started the agent. When that Mac is not connected, the tool fails with the "not
+   connected" error, also when the other Mac is connected.
 4. ShipWarden checks the token and runs the tool, as for an HTTP request. `swr mcp` writes the answer on stdout.
 
 - The tools, the approvals, and the worker depth are the same as for a local agent. The worktree of the token is the

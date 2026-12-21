@@ -300,7 +300,8 @@ or when the link drops, the agent continues to work on the host, but the tools d
 - The chat view gets no new lines until the host connects again.
 - The plan runner waits for the host. See [Plans and PR groups on a host](#plans-and-pr-groups-on-a-host).
 
-When two Macs connect to the same host, the tools go to the Mac that connected last.
+When two Macs connect to the same host, the MCP tools of an agent go to the Mac that started the agent. The
+`shipwarden` command goes to the Mac that connected last.
 
 ## Remove a host
 

@@ -1036,8 +1036,8 @@ Differences from the design above:
   the file (`mcp/writeConfig`). Only Claude Code and Gemini CLI get a file. Codex and opencode give
   `SHIPWARDEN_MCP_TOKEN` from the environment of the session to `swr mcp`. `mcp/removeConfig` runs when the agent
   exits, and the runtime removes the files that are older than 30 days.
-- The relay sends each request to the newest connected app. This is a part of the answer to open question 9 (multiple
-  Macs). The outdated daemons get the relay handlers too.
+- The relay sends each MCP message to the app that issued its token, and each CLI request to the newest connected app.
+  This is a part of the answer to open question 9 (multiple Macs). The outdated daemons get the relay handlers too.
 - The daemon writes `cli.json` each time an app connects, not only at its start. It also writes the script
   `~/.shipwarden/host/bin/shipwarden`, and each new session gets that folder at the start of its `PATH`.
 - When the link drops during a relayed call, the app also stops the call. So a write tool that waits for an approval
