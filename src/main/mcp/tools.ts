@@ -2,7 +2,7 @@ import type { BranchStatus, CheckRun, NewPullRequest, PullRequest, PullRequestCh
 import { WATCH_EVENTS, type AgentPullRequestChange, type McpToolName, type McpWatch, type McpWriteTool } from '@shared/mcp';
 import type { Task, TaskComment, TaskLink, TaskSource, TaskStatus } from '@shared/tasks';
 import type { WorktreeOverlap } from '@shared/worktree-overlap';
-import { isRemoteWorkspacePath, outsideCallerHost } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import { fillPullRequestTemplate } from '@shared/pr-template';
 import { MAX_PAGE_ELEMENTS, type ElementTarget, type PageRead } from '@shared/agent-page';
 import { OPS, opInputSchema, opOfTool, opToolName, type OpSpec } from '@shared/ops';
@@ -162,6 +162,35 @@ export const MAX_WORKER_WAIT_S = 900;
 
 /** The most failed jobs that get_checks saves a log for. */
 export const MAX_CHECK_LOGS = 5;
+
+/**
+ * Returns true when the caller is a worktree on an SSH host. The write tools that act on the Mac, or with the code host
+ * token of the Mac, then ask at each call:
+ * - The browser tools run in the browser of the Mac. It can reach addresses that the host cannot reach.
+ * - The pull request tools find the repository from the "origin" remote on the host. The host can change it, so a saved
+ *   approval of the worktree must not apply to another repository.
+ */
+function onHost(context: ToolContext): boolean {
+    return remoteHostOf(context.worktree) !== undefined;
+}
+
+/** Returns "owner/name" of the repository of a branch status. */
+function repoText(status: BranchStatus): string {
+    return `${status.repo.owner}/${status.repo.name}`;
+}
+
+/**
+ * Returns the open pull request of a branch status.
+ * @throws A `ToolError` when the branch has no open pull request.
+ */
+function openPullRequestOf(status: BranchStatus): PullRequest {
+    const pr = status.pullRequest;
+    if (pr?.state !== 'OPEN') {
+        const state = pr ? ` Pull request #${pr.number} is ${pr.state.toLowerCase()}.` : '';
+        throw new ToolError(`The branch "${status.branch}" has no open pull request.${state} Call create_pull_request to make one.`);
+    }
+    return pr;
+}
 
 /** The most characters of the end of a log in the result of get_checks for a worktree on an SSH host. */
 export const MAX_LOG_TAIL_CHARS = 16_000;
@@ -803,7 +832,7 @@ export class McpTools implements ToolHost {
                 return this.watch(args, context);
             case 'open_page': {
                 const url = requiredText(args, 'url');
-                await this.approve('open_page', `Open ${url}`, context);
+                await this.approve('open_page', `Open ${url}`, context, onHost(context));
                 return jsonResult({ ...(await this.service.browser.open(worktree, url, context.signal)) });
             }
             case 'read_page': {
@@ -822,7 +851,7 @@ export class McpTools implements ToolHost {
             }
             case 'click': {
                 const target = elementTarget(args);
-                await this.approve('click', `Click ${targetText(target)}`, context);
+                await this.approve('click', `Click ${targetText(target)}`, context, onHost(context));
                 const { element, page } = await this.service.browser.click(worktree, target, context.signal);
                 return jsonResult({ clicked: element, page });
             }
@@ -854,7 +883,7 @@ export class McpTools implements ToolHost {
                 const target = elementTarget(args);
                 const text = typeof args.text === 'string' ? args.text : '';
                 if (typeof args.text !== 'string') throw new ToolError('The argument "text" must be a text.');
-                await this.approve('type', `Type "${clip(text)}" into ${targetText(target)}`, context);
+                await this.approve('type', `Type "${clip(text)}" into ${targetText(target)}`, context, onHost(context));
                 const options = { clear: args.clear !== false, submit: args.submit === true };
                 const { element, page } = await this.service.browser.type(worktree, target, text, options, context.signal);
                 return jsonResult({ typedInto: element, page });
@@ -894,13 +923,7 @@ export class McpTools implements ToolHost {
 
     /** Returns the open pull request of the worktree branch. */
     private async openPullRequest(worktree: string): Promise<PullRequest> {
-        const status = await this.branchStatus(worktree);
-        const pr = status.pullRequest;
-        if (pr?.state !== 'OPEN') {
-            const state = pr ? ` Pull request #${pr.number} is ${pr.state.toLowerCase()}.` : '';
-            throw new ToolError(`The branch "${status.branch}" has no open pull request.${state} Call create_pull_request to make one.`);
-        }
-        return pr as PullRequest;
+        return openPullRequestOf(await this.branchStatus(worktree));
     }
 
     private async getPullRequest(args: Record<string, unknown>, worktree: string): Promise<ToolResult> {
@@ -967,8 +990,9 @@ export class McpTools implements ToolHost {
         if (status.pushed === false) throw new ToolError(`The remote has no copy of the branch. Push it first: git push -u origin ${status.branch}`);
         await this.approve(
             'create_pull_request',
-            `${draft ? 'Create a draft pull request' : 'Create a pull request'} "${clip(title)}" from ${status.branch}${base ? ` into ${base}` : ''}`,
-            context
+            `${draft ? 'Create a draft pull request' : 'Create a pull request'} "${clip(title)}" in ${repoText(status)} from ${status.branch}${base ? ` into ${base}` : ''}`,
+            context,
+            onHost(context)
         );
         const body = given.trim() ? given : await this.templateBody(context.worktree);
         const number = await this.service.pullRequests.create(context.worktree, { title, body, draft, ...(base ? { base } : {}) });
@@ -994,7 +1018,12 @@ export class McpTools implements ToolHost {
         if (!pr || pr.state === 'MERGED') throw new ToolError(`The branch "${status.branch}" has no open pull request. Call create_pull_request to make one.`);
         const changes = pullRequestChanges(pr, args);
         if (changes.length === 0) return jsonResult({ number: pr.number, changed: [] });
-        await this.approve('update_pull_request', `Change #${pr.number}: ${changes.map(changeText).join(', ')}`, context);
+        await this.approve(
+            'update_pull_request',
+            `Change #${pr.number} in ${repoText(status)}: ${changes.map(changeText).join(', ')}`,
+            context,
+            onHost(context)
+        );
         let current = pr;
         for (const change of changes) {
             await this.service.pullRequests.change(context.worktree, pr.number, change);
@@ -1009,7 +1038,8 @@ export class McpTools implements ToolHost {
         if (typeof commentId !== 'number' || !Number.isInteger(commentId))
             throw new ToolError('The argument "comment_id" must be the number "id" of a comment.');
         const body = requiredText(args, 'body');
-        const pr = await this.openPullRequest(context.worktree);
+        const status = await this.branchStatus(context.worktree);
+        const pr = openPullRequestOf(status);
         const thread = threadOf(pr, commentId);
         if (!thread) {
             throw new ToolError(
@@ -1017,7 +1047,12 @@ export class McpTools implements ToolHost {
             );
         }
         const first = thread.comments[0];
-        await this.approve('reply_to_comment', `Reply to ${first?.author?.login ?? 'a comment'} on ${thread.path}: ${clip(body)}`, context);
+        await this.approve(
+            'reply_to_comment',
+            `Reply to ${first?.author?.login ?? 'a comment'} on ${thread.path} of #${pr.number} in ${repoText(status)}: ${clip(body)}`,
+            context,
+            onHost(context)
+        );
         await this.service.pullRequests.reply(context.worktree, pr.number, commentId, body);
         this.service.pullRequests.changed({ kind: 'reply', pr, threadId: thread.id, commentId, body });
         return jsonResult({ number: pr.number, path: thread.path, replied: true });

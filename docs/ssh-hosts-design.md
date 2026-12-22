@@ -585,6 +585,14 @@ The MCP tools use the same approval rule as the `shipwarden` command of the host
 - An app tool has no worktree, for example `automation_save` or `plan_run`. Such a tool changes the data of the app on
   the Mac.
 - `ask_agent` asks an agent outside the host, or `start_worker` starts a worker in a repository outside the host.
+- `open_page`, `click`, or `type` acts in the browser of the Mac. The browser can reach addresses that the host cannot
+  reach, for example `localhost` of the Mac.
+- `create_pull_request`, `update_pull_request`, or `reply_to_comment` uses the code host token of the Mac. The app
+  finds the repository from the `origin` remote on the host, and the host can change it. So the dialog names the
+  repository (`owner/name`).
+
+`read_page` and `screenshot` need no approval. They read only the browser tab of the worktree. That tab shows only a
+page that the user approved with `open_page` at that call, or a page that the user opened in the tab.
 
 So an approval in a worktree on a host never applies to work on the Mac.
 

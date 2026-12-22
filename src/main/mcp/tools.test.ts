@@ -440,7 +440,7 @@ describe('pull request tools', () => {
         expect(service.approve).toHaveBeenCalledWith(
             '/repo-a',
             'create_pull_request',
-            'Create a pull request "Add login" from feature/a into dev',
+            'Create a pull request "Add login" in o/r from feature/a into dev',
             expect.anything()
         );
         expect(pullRequests.create).toHaveBeenCalledWith('/repo-a', { title: 'Add login', body: 'Body', draft: false, base: 'dev' });
@@ -476,7 +476,7 @@ describe('pull request tools', () => {
         expect(service.approve).toHaveBeenCalledWith(
             '/repo-a',
             'update_pull_request',
-            'Change #7: description, mark as ready for review, base dev',
+            'Change #7 in o/r: description, mark as ready for review, base dev',
             expect.anything()
         );
         expect(vi.mocked(service.pullRequests.change).mock.calls.map(call => call[2])).toEqual([
@@ -503,7 +503,7 @@ describe('pull request tools', () => {
     it('reply_to_comment replies in the thread of the comment and patches the page', async () => {
         const service = fakeService();
         const result = await new McpTools(service).call('reply_to_comment', { comment_id: 101, body: 'Done.' }, context());
-        expect(service.approve).toHaveBeenCalledWith('/repo-a', 'reply_to_comment', 'Reply to bo on src/a.ts: Done.', expect.anything());
+        expect(service.approve).toHaveBeenCalledWith('/repo-a', 'reply_to_comment', 'Reply to bo on src/a.ts of #7 in o/r: Done.', expect.anything());
         expect(service.pullRequests.reply).toHaveBeenCalledWith('/repo-a', 7, 101, 'Done.');
         expect(service.pullRequests.changed).toHaveBeenCalledWith({ kind: 'reply', pr, threadId: 'T1', commentId: 101, body: 'Done.' });
         expect(result?.structuredContent).toEqual({ number: 7, path: 'src/a.ts', replied: true });
@@ -568,6 +568,29 @@ describe('browser tools', () => {
             ['type', 'Type "Ann" into the element with ref 3']
         ]);
         expect(service.browser.type).toHaveBeenCalledWith('/repo-a', { ref: 3 }, 'Ann', { clear: true, submit: true }, expect.anything());
+    });
+
+    it('the browser and pull request write tools ask at each call for an agent on an SSH host', async () => {
+        const service = fakeService();
+        const tools = new McpTools(service);
+        const host = context('sw-ssh://h1/home/me/app');
+        await tools.call('open_page', { url: 'http://localhost:3000' }, host);
+        await tools.call('click', { element: 'Save' }, host);
+        await tools.call('type', { ref: 3, text: 'Ann' }, host);
+        await tools.call('update_pull_request', { title: 'Other title' }, host);
+        await tools.call('reply_to_comment', { comment_id: 101, body: 'Done.' }, host);
+        const calls = vi.mocked(service.approve).mock.calls;
+        expect(calls.map(call => [call[1], call[4]])).toEqual([
+            ['open_page', true],
+            ['click', true],
+            ['type', true],
+            ['update_pull_request', true],
+            ['reply_to_comment', true]
+        ]);
+        expect(calls[3][2]).toBe('Change #7 in o/r: title "Other title"');
+        // A local worktree keeps the saved approvals.
+        await tools.call('open_page', { url: 'http://localhost:3000' }, context());
+        expect(vi.mocked(service.approve).mock.calls.at(-1)).toHaveLength(4);
     });
 
     it('read_page and screenshot need no approval, and the screenshot is an image', async () => {
