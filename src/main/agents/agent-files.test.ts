@@ -1,7 +1,7 @@
 import { promises as fs, realpathSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TokenCounter } from '../automations/token-counter';
 import { agentDataRoots, agentFileHostsOf, localAgentFiles, remoteAgentFileHosts, type AgentFileHosts, type HostAgentFiles } from './agent-files';
 import { PinnedSessions } from './pinned-sessions';
@@ -156,7 +156,7 @@ describe('the transcript readers for an agent on an SSH host', () => {
         await expect(recent.prepareResume('/Users/me/.claude/projects/x/y.jsonl', 'sw-ssh://h1/home/me/app')).rejects.toThrow('Resume it in a local worktree');
     });
 
-    it('pins a remote session, names it from the host, and resumes it on the host without a backup copy', async () => {
+    it('pins a remote session with its fallback name, and resumes it on the host without a backup copy', async () => {
         const backupDir = path.join(dir, 'backups');
         const asked: string[] = [];
         const pins = new PinnedSessions({
@@ -171,11 +171,12 @@ describe('the transcript readers for an agent on an SSH host', () => {
             hosts: host.hosts
         });
         const pin = await pins.pin({ transcript: uri, cwd: 'sw-ssh://h1/home/me/app', fallbackName: 'x' });
-        expect(pin).toMatchObject({ transcript: uri, cwd: 'sw-ssh://h1/home/me/app', sessionId: SESSION });
-        await until(() => asked.length > 0);
-        expect(asked[0]).toContain('User: Fix the remote test');
-        // The name comes after the answer. No write of the store comes after the test.
-        await vi.waitFor(async () => expect((await pins.list())[0]?.name).toBe('Remote fix'));
+        expect(pin).toMatchObject({ transcript: uri, cwd: 'sw-ssh://h1/home/me/app', sessionId: SESSION, name: 'x' });
+        // The agent of the Mac does not get the session text of the host. The pin keeps its fallback name.
+        expect(pin.naming).toBeUndefined();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(asked).toEqual([]);
+        expect((await pins.list())[0]?.name).toBe('x');
         await pins.backupAll();
         expect(await fs.readdir(backupDir).catch(() => [])).toEqual([]);
 

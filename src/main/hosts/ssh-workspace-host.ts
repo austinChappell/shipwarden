@@ -103,6 +103,19 @@ export interface HostCarryOver {
     seqs: [string, number][];
     outdatedBuilds: [string, string][];
     everConnected: boolean;
+    /** The transcript watches. The new host watches them on its first connect, and their stop functions act on it. */
+    agentWatches?: AgentWatches;
+}
+
+/**
+ * The transcript watches of a host ID. When `SshHosts.sync` replaces a host, the new host takes the same object and
+ * becomes its owner. So a stop function of a watch of the old host sends `agentFiles/unwatch` through the new host.
+ */
+export interface AgentWatches {
+    /** The listeners of each watched transcript, by its path on the host. */
+    readonly files: Map<string, Set<() => void>>;
+    /** The host that has the watches now. */
+    owner: SshWorkspaceHost;
 }
 
 export interface SshWorkspaceHostOptions {
@@ -378,11 +391,13 @@ export class SshWorkspaceHost implements WorkspaceHost {
      * replay first, and then these chunks.
      */
     private held: Map<string, [string, number][]> | undefined;
-    /** The listeners of each watched transcript, by its path on the host. The host watches them again after a reconnect. */
-    private readonly agentWatches = new Map<string, Set<() => void>>();
+    /** The transcript watches. The host watches them again after a reconnect. */
+    private readonly agentWatches: AgentWatches;
 
     constructor(private readonly options: SshWorkspaceHostOptions) {
         this.id = options.id;
+        this.agentWatches = options.carryOver?.agentWatches ?? { files: new Map(), owner: this };
+        this.agentWatches.owner = this;
         this.timing = { ...DEFAULT_TIMING, ...options.timing };
         const { events } = options;
         // The same functions get the events of the current daemon and of the outdated daemons.
@@ -578,7 +593,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
             sessions: [...this.sessions.values()],
             seqs: [...this.seqs],
             outdatedBuilds: [...this.outdatedBuilds],
-            everConnected: this.everConnected
+            everConnected: this.everConnected,
+            agentWatches: this.agentWatches
         };
     }
 
@@ -654,13 +670,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private async watchAgentFile(file: string, onChange: () => void): Promise<() => void> {
         const hostPath = posix.normalize(file);
         const listener = () => onChange();
-        const existing = this.agentWatches.get(hostPath);
+        const watches = this.agentWatches.files;
+        const existing = watches.get(hostPath);
         if (existing) {
             existing.add(listener);
         } else {
             // The set is in the map before the request, so a second call during the request sends no second watch.
             const listeners = new Set([listener]);
-            this.agentWatches.set(hostPath, listeners);
+            watches.set(hostPath, listeners);
             try {
                 await this.request(AgentFileMethods.watch, [hostPath]);
             } catch (error) {
@@ -668,26 +685,31 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 // the connect and calls the listener, so the chat reads the file again.
                 if (this.currentState !== 'connected') return this.unwatchFunction(hostPath, listener);
                 listeners.delete(listener);
-                if (listeners.size === 0 && this.agentWatches.get(hostPath) === listeners) this.agentWatches.delete(hostPath);
+                if (listeners.size === 0 && watches.get(hostPath) === listeners) watches.delete(hostPath);
                 throw error;
             }
         }
         return this.unwatchFunction(hostPath, listener);
     }
 
-    /** Returns the function that removes one listener of a watch. The last listener of a file stops the watch on the host. */
+    /**
+     * Returns the function that removes one listener of a watch. The last listener of a file stops the watch on the
+     * host. The function acts on the current owner of the watches, also after `SshHosts.sync` replaced this host.
+     */
     private unwatchFunction(hostPath: string, listener: () => void): () => void {
+        const watches = this.agentWatches;
         return () => {
-            const current = this.agentWatches.get(hostPath);
+            const current = watches.files.get(hostPath);
             if (!current?.delete(listener) || current.size > 0) return;
-            this.agentWatches.delete(hostPath);
-            if (this.currentState === 'connected') void this.request(AgentFileMethods.unwatch, [hostPath]).catch(() => undefined);
+            watches.files.delete(hostPath);
+            const owner = watches.owner;
+            if (owner.currentState === 'connected') void owner.request(AgentFileMethods.unwatch, [hostPath]).catch(() => undefined);
         };
     }
 
     /** Sends the watches of the transcripts again on a new connection. The files can have changed while the link was down. */
     private rewatchAgentFiles(): void {
-        for (const [hostPath, listeners] of this.agentWatches) {
+        for (const [hostPath, listeners] of this.agentWatches.files) {
             void this.request(AgentFileMethods.watch, [hostPath]).then(
                 () => listeners.forEach(listener => listener()),
                 error => console.warn(`[hosts] No watch of ${hostPath} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`)
@@ -697,7 +719,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
 
     private agentFileChanged(params: AgentFileChangedParams | undefined): void {
         const file = typeof params?.file === 'string' ? params.file : '';
-        this.agentWatches.get(file)?.forEach(listener => listener());
+        this.agentWatches.files.get(file)?.forEach(listener => listener());
     }
 
     /**

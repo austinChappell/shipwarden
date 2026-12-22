@@ -396,8 +396,8 @@ export function App() {
             return;
         }
         try {
-            await pinSession(request);
-            showToast('Session pinned', 'The agent is naming it. Find it in Agents › Pinned sessions.');
+            const pin = await pinSession(request);
+            showToast('Session pinned', `${pin.naming ? 'The agent is naming it. ' : ''}Find it in Agents › Pinned sessions.`);
         } catch (err) {
             setError(errorText(err));
         }

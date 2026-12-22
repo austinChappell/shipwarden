@@ -1025,6 +1025,35 @@ describe('SshWorkspaceHost', () => {
         expect(recorded.exits).toEqual([[session.id, 3]]);
     });
 
+    it('keeps the transcript watches when a new host replaces the host, and stops them through the new host', async () => {
+        const first = makeHost();
+        await first.host.start();
+        const folder = join(link.home, '.claude', 'projects', '-home-me-app');
+        mkdirSync(folder, { recursive: true });
+        const transcript = join(folder, '22222222-2222-3333-4444-555555555555.jsonl');
+        writeFileSync(transcript, '{"a":1}\n');
+        let changes = 0;
+        const stop = await first.host.agentFiles.watch(transcript, () => changes++);
+        // SshHosts.sync makes a new host, for example after a change of agent forwarding.
+        const carryOver = first.host.handOff();
+        first.host.dispose();
+        const { host } = makeHost(FAST, undefined, true, carryOver);
+        await host.start();
+        // The first connect of the new host watches the file again and calls the listener.
+        await until(() => changes > 0);
+        const seen = changes;
+        writeFileSync(transcript, '{"b":2}\n', { flag: 'a' });
+        await until(() => changes > seen);
+
+        // The stop function of the old host sends the unwatch through the new host.
+        stop();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const stopped = changes;
+        writeFileSync(transcript, '{"c":3}\n', { flag: 'a' });
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(changes).toBe(stopped);
+    });
+
     it('gives the last known sessions when a list does not answer in time', async () => {
         const { host } = makeHost();
         await host.start();

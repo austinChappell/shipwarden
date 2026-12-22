@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PinnedSession, PinState } from '@shared/pinned-sessions';
+import { localAgentFiles, type HostAgentFiles } from './agent-files';
 import { PinnedSessions } from './pinned-sessions';
 
 const ID = '1c9b47cc-a11d-4e49-a0f7-78590b290474';
@@ -51,6 +52,31 @@ describe('PinnedSessions', () => {
         expect((await pins.list())[0]?.name).toBe('Fix flaky login test');
         expect(ask.mock.calls[0]?.[1]).toContain('User: Fix the flaky login test');
         expect(changes.at(-1)?.pins[0]?.name).toBe('Fix flaky login test');
+    });
+
+    it('keeps the fallback name of a session on a host and does not ask the agent of the Mac', async () => {
+        const ask = vi.fn(async () => 'Name from the Mac');
+        const pins = new PinnedSessions({
+            file: path.join(dir, 'pins.json'),
+            onChanged: () => undefined,
+            ask,
+            roots: () => [root],
+            hosts: file =>
+                file.startsWith('sw-ssh://h1/')
+                    ? {
+                          files: localAgentFiles as HostAgentFiles,
+                          path: file.slice('sw-ssh://h1'.length),
+                          roots: { claude: [root], codex: [] },
+                          toApp: onHost => `sw-ssh://h1${onHost}`
+                      }
+                    : undefined
+        });
+        const pin = await pins.pin({ transcript: `sw-ssh://h1${transcript}`, cwd: 'sw-ssh://h1/w/app', fallbackName: 'host task' });
+        expect(pin).toMatchObject({ name: 'host task', transcript: `sw-ssh://h1${transcript}` });
+        expect(pin.naming).toBeUndefined();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(ask).not.toHaveBeenCalled();
+        expect((await pins.list())[0]).toMatchObject({ name: 'host task' });
     });
 
     it('keeps the name of the user when the agent answers later', async () => {

@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { localAgentFiles, type HostAgentFiles, type RemoteAgentMachine } from './agent-files';
 import { RecentSessions } from './recent-sessions';
 
 const NOW = Date.UTC(2026, 10, 19, 12);
@@ -56,6 +57,67 @@ describe('RecentSessions', () => {
             [ID_A, 'Fix the login test', 'feature']
         ]);
         expect(list[0]?.cwd).toBe('/w/app');
+    });
+
+    /** A fake host. Its files are in a folder of this Mac. `readRange` can fail, wait, or count its calls. */
+    function fakeHost(readRange: HostAgentFiles['readRange'] = localAgentFiles.readRange): RemoteAgentMachine & { hostRoot: string } {
+        const hostRoot = path.join(dir, 'host', '.claude');
+        const files = { ...localAgentFiles, readRange } as HostAgentFiles;
+        return { files, roots: { claude: [hostRoot], codex: [] }, toApp: onHost => `sw-ssh://h1${onHost}`, hostRoot };
+    }
+
+    it('does not save a failed read of a host, so the session shows at the next list', async () => {
+        let fail = true;
+        const host = fakeHost(async (file, start, length) => {
+            if (fail) throw new Error('The host "h1" is reconnecting.');
+            return localAgentFiles.readRange(file, start, length);
+        });
+        const hostFolder = path.join(host.hostRoot, 'projects', '-w-app');
+        await fs.mkdir(hostFolder, { recursive: true });
+        await write(ID_B, transcript('Host task'), HOUR, hostFolder);
+        const recent = new RecentSessions({ roots: () => [root], now: () => NOW, remoteHosts: () => [host] });
+        expect(await recent.list()).toEqual([]);
+        fail = false;
+        expect((await recent.list()).map(item => [item.sessionId, item.cwd])).toEqual([[ID_B, 'sw-ssh://h1/w/app']]);
+    });
+
+    it('lists the sessions of the Mac when a host does not answer, and reads a host with a small tail and few parallel reads', async () => {
+        await write(ID_A, transcript('Local task'), 2 * HOUR);
+        const dead = fakeHost(() => new Promise(() => undefined));
+        const hostFolder = path.join(dead.hostRoot, 'projects', '-w-app');
+        await fs.mkdir(hostFolder, { recursive: true });
+        await write(ID_B, transcript('Host task'), HOUR, hostFolder);
+        const started = Date.now();
+        const slow = new RecentSessions({ roots: () => [root], now: () => NOW, remoteHosts: () => [dead], hostTimeLimitMs: 200 });
+        expect((await slow.list()).map(item => item.sessionId)).toEqual([ID_A]);
+        expect(Date.now() - started).toBeLessThan(2000);
+
+        // A list of a folder that does not answer stops at the time limit too.
+        const deadList = { ...fakeHost(), files: { ...localAgentFiles, list: () => new Promise(() => undefined) } as unknown as HostAgentFiles };
+        const blocked = new RecentSessions({ roots: () => [root], now: () => NOW, remoteHosts: () => [deadList], hostTimeLimitMs: 200 });
+        expect((await blocked.list()).map(item => item.sessionId)).toEqual([ID_A]);
+
+        const lengths: number[] = [];
+        let running = 0;
+        let most = 0;
+        const counted = fakeHost(async (file, start, length) => {
+            lengths.push(length);
+            running++;
+            most = Math.max(most, running);
+            await new Promise(resolve => setTimeout(resolve, 5));
+            running--;
+            return localAgentFiles.readRange(file, start, length);
+        });
+        await write(ID_B, transcript('Large host task', { padding: 600 }), HOUR, hostFolder);
+        await write(ID_C, transcript('Host task C'), HOUR, hostFolder);
+        await write(ID_D, transcript('Host task D'), HOUR, hostFolder);
+        const id = (n: number) => `${n}c9b47cc-a11d-4e49-a0f7-78590b290475`;
+        for (let n = 5; n <= 9; n++) await write(id(n), transcript(`Host task ${n}`), HOUR, hostFolder);
+        const list = await new RecentSessions({ roots: () => [root], now: () => NOW, remoteHosts: () => [counted] }).list();
+        expect(list).toHaveLength(9);
+        expect(list.find(item => item.sessionId === ID_B)?.branch).toBe('feature');
+        expect(Math.max(...lengths)).toBeLessThanOrEqual(128 * 1024);
+        expect(most).toBeLessThanOrEqual(3);
     });
 
     it('shows a session one time when a resume made a copy in another folder', async () => {

@@ -315,6 +315,9 @@ Automations and factories use only repositories on the Mac. `automation create`,
 - **No attachments in the chat of an agent on the host.** The chat refuses images and documents for an agent on a host.
   The app gives an image through the clipboard of the Mac, and a document as a file on the Mac. The agent on the host
   cannot read them. Put the file in the worktree on the host, and write its path in the prompt.
+- **A pinned session of an agent on the host keeps its first name.** For a session of the Mac, Claude Code on the Mac
+  reads the transcript and names the pin. ShipWarden does not send the session text of a host to the login of the Mac.
+  Rename the pin in Agents › Pinned sessions.
 - **No setup or teardown scripts** for remote worktrees.
 - **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
 - **The usage view** shows only the logins of the Mac.

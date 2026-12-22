@@ -181,7 +181,8 @@ export class PinnedSessions {
             sessionId,
             transcript,
             name: cleanSessionName(String(request.fallbackName ?? '')) || 'Pinned session',
-            naming: true,
+            // A session on an SSH host keeps this name (see `name`).
+            ...(isRemoteWorkspacePath(transcript) ? {} : { naming: true }),
             cwd,
             ...(request.repoPath ? { repoPath: String(request.repoPath) } : {}),
             ...(request.branch ? { branch: String(request.branch) } : {}),
@@ -278,17 +279,21 @@ export class PinnedSessions {
         if (pin) await this.backup(pin);
     }
 
-    /** Asks the agent for a name. A failure keeps the first name. */
+    /**
+     * Asks the agent for a name. A failure keeps the first name. A pin of a session on an SSH host keeps its first name:
+     * `ask` runs Claude Code on the Mac, with the login of the Mac, and the session text of the host must not go there.
+     */
     async name(id: string): Promise<void> {
         const pin = (await this.list()).find(item => item.id === id);
         if (!pin) return;
+        if (isRemoteWorkspacePath(pin.transcript)) {
+            if (pin.naming) await this.change(id, item => ({ ...item, naming: undefined })).catch(() => undefined);
+            return;
+        }
         if (!pin.naming) await this.change(id, item => ({ ...item, naming: true }));
         let name: string | undefined;
         try {
-            const remote = this.hosts(pin.transcript);
-            const chunk = remote
-                ? await readTranscript(remote.path, -1, remote.roots.claude, undefined, remote.files)
-                : await readTranscript(pin.transcript, -1, this.roots());
+            const chunk = await readTranscript(pin.transcript, -1, this.roots());
             const answer = await this.options.ask(pin, sessionNamePrompt(addTranscriptLines([], chunk.lines)));
             name = cleanSessionName(answer).slice(0, MAX_SESSION_NAME) || undefined;
         } catch (error) {
