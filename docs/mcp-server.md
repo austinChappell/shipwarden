@@ -274,8 +274,8 @@ the agent gets a stdio server in place of the URL: the command `swr mcp` of the 
 4. ShipWarden checks the token and runs the tool, as for an HTTP request. `swr mcp` writes the answer on stdout.
 
 - The tools, the approvals, and the worker depth are the same as for a local agent. The worktree of the token is the
-  `sw-ssh://` path of the worktree. One difference: a write tool that acts on a worktree on the Mac or on another host
-  asks for approval at each call.
+  `sw-ssh://` path of the worktree. One difference: a write tool that acts on a worktree on the Mac or on another host,
+  or that names no worktree, asks for approval at each call.
 - Each file on the host has mode 0600. ShipWarden removes it when the agent exits. The runtime removes the files that
   are older than 30 days.
 - When ShipWarden is not connected to the host, each request gets the error "ShipWarden is not connected to this host.

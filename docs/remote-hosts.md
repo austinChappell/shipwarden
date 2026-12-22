@@ -238,7 +238,8 @@ for example `watch_pull_request`, `report_result`, `ask_agent`, and `plan_step_a
 - The token of the session is in a file in `~/.shipwarden/host/mcp` on the host, with mode 0600, or in the environment
   of the tab. The Mac keeps only its hash. The file goes away when the agent exits.
 - The write tools ask for your approval on the Mac, as for a local worktree. An approval of a remote worktree is for
-  its `sw-ssh://` path. A write tool that acts on a worktree on the Mac or on another host asks at each call.
+  its `sw-ssh://` path. A write tool that acts on a worktree on the Mac or on another host, or that names no worktree,
+  asks at each call.
 - `watch_pull_request` watches the pull request from the Mac. ShipWarden types the events into the tab of the agent on
   the host.
 - `ask_agent` runs the other agent on its own machine, in its worktree. A question works from the Mac to a host, from
