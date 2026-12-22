@@ -299,7 +299,7 @@ export function HostsSettings({ terminal }: Props) {
             </SettingsGroup>
             <SettingsGroup
                 title="Hosts"
-                description="ShipWarden checks each host, and connects when the check is good. The agents continue to run on the host when this Mac sleeps."
+                description="ShipWarden checks each host, and connects when the check is good. The agents continue to run on the host when this Mac sleeps. While a host is connected, the agents and the shipwarden command on the host can read the data of ShipWarden without a question, for example the agents, the plans, and the pull requests of your projects. A change asks you first. Connect only a host that you trust."
                 card
             >
                 {listQuery.isSuccess && hosts.length === 0 && <div className="settings-row-description device-empty">No hosts yet. Add a host above.</div>}

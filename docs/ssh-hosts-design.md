@@ -633,6 +633,14 @@ after the agent got the error, also when the user approves later.
   app. The app sends `cli: true` only to its current daemon. Its link to an outdated daemon (`OutdatedDaemon`) does not
   send it, so an outdated daemon never takes the file from the current daemon. At its stop, the daemon removes the file
   only when the file still has its token (`HostCliConfig` in `src/main/host-runtime/cli-config.ts`).
+- At each `hello` with `cli: true`, also a ping, the daemon checks the file (`HostCliConfig.ensure`). It writes the
+  file again when the file is missing, or when the file names the relay socket of a different daemon that has no
+  connected app. The daemon asks the other relay with the line `{ "relay": "apps" }` (`relayHasApp`). So the command
+  works again a short time after the daemon of a different build stops or loses its app.
+- One app can have two host entries with the same login, so two links of one app go to the same daemon. Each session
+  gets the app ID of the entry that started it in `SHIPWARDEN_APP_ID`. The CLI sends it as `app`, and the relay sends
+  the request to that entry (`appById`). When that entry is not connected, or when the shell has no `app` (for example
+  an SSH login of the user), the request goes to the newest app.
 - The `shipwarden` command on the host is `swr cli`. The daemon writes the script `~/.shipwarden/host/bin/shipwarden`,
   which runs `swr cli` with the full path. This folder has no other command. Each new session gets it at the start of
   its `PATH` (`remoteSessionEnv`). A login profile that sets the `PATH` again can remove it. The full path then still
@@ -646,16 +654,21 @@ after the agent got the error, also when the user approves later.
   the same host, for example the target worktree of `agent start`. Each other write asks the user at each call: a
   write on a worktree of the Mac or of another host, and a write without a key (for example `automation save` or
   `plan run`). The host selects the `cwd`, so the current worktree is not a safe key. The dialog names the host.
-- An absolute path in `worktree`, `repo` (a text or a list), `folder` (without `host`), and the `repo` of each item in
-  `steps` becomes the `sw-ssh://` path of the host (`hostPaths` in `src/main/ops/host-paths.ts`). This applies to the
-  `shipwarden` command of a host and to the MCP tools of an agent on a host. `ask_agent` uses the same conversion. So
+- An absolute path in each param with `path: true` in its spec (`worktree`, `repo`, `folder`, `addRepo`, and
+  `removeRepo`, as a text or a list), and in the `repo` of each item in `steps`, becomes the `sw-ssh://` path of the
+  host (`hostPaths` in `src/main/ops/host-paths.ts`). A param does not change when the input has `host`. This applies
+  to the `shipwarden` command of a host and to the MCP tools of an agent on a host. `ask_agent` and the `repository`
+  of `start_worker` use the same conversion. So
   `--worktree "$PWD"` on the host finds the remote worktree, and `project repo add /home/dev/api` adds the folder of
   the host, not a folder of the Mac.
 - With `session`, `agent send` uses the worktree of the session for the checks and the approval. A `worktree` value
   that is not the worktree of the session fails before the approval.
 - A "read" operation does not ask, also from a host. So a connected host can read the data of ShipWarden, for example
   the agents of all machines and the automations (`docs/remote-hosts.md`). A request from a host gets `•••` for the
-  value of each secret of an automation. `automation save` keeps the saved value of a secret with `•••`.
+  value of each secret of an automation. `automation save` keeps the saved value of a secret with `•••` only when the
+  HTTP requests that use the secret did not change. A request from a host can give "owner/name" for a pull request
+  only for a repository of a project, because the app uses the code host token of the Mac. `automation create` from a
+  host asks before the drafter agent starts on the Mac, also for a draft.
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 

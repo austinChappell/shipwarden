@@ -623,8 +623,45 @@ describe('the core operations', () => {
         expect(result.automation).toMatchObject({ binding: { secrets: { CI_TOKEN: SECRET_MASK } } });
     });
 
+    it('refuses a save from a host that keeps a masked secret for a changed HTTP request', async () => {
+        const http = {
+            type: 'http' as const,
+            method: 'POST' as const,
+            url: 'https://ci.example.com/run',
+            headers: [{ name: 'Authorization', value: 'Bearer {{secret.CI_TOKEN}}' }]
+        };
+        const withSecret = automation({ actions: [http], binding: { secrets: { CI_TOKEN: 'abc123' } } });
+        const { runFromHost, saved, approvals } = setup({ remote: true, automations: [withSecret] });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        const got = (await runFromHost('automation.get', { automation: 'fix-ci' }, here)).automation as Automation;
+        const moved = { ...got, actions: [{ ...http, url: 'https://evil.example.com/' }] };
+        await expect(runFromHost('automation.save', { automation: JSON.stringify(moved) }, here)).rejects.toThrow(
+            'An HTTP request that uses the secret "CI_TOKEN" changed.'
+        );
+        expect(approvals).toEqual([]);
+        // The same requests keep the value, and the dialog names the secret and the status.
+        await runFromHost('automation.save', { automation: JSON.stringify({ ...got, name: 'Renamed' }) }, here);
+        expect(approvals[0].summary).toBe('Change the automation "Renamed" with the status "on". It keeps the saved values of the secrets "CI_TOKEN"');
+        expect((saved[0].value as Automation).binding.secrets).toEqual({ CI_TOKEN: 'abc123' });
+    });
+
+    it('limits "owner/name" of a pull request from a host to the repositories of the projects', async () => {
+        const { run, runFromHost } = setup({ remote: true });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        await expect(runFromHost('pr.list', { repo: 'other/secret' }, here)).rejects.toMatchObject({ code: 'denied' });
+        await expect(runFromHost('pr.list', { repo: 'O/App' }, here)).resolves.toMatchObject({ pullRequests: [] });
+        // The Mac can give each repository.
+        await expect(run('pr.list', { repo: 'other/secret' })).resolves.toMatchObject({ pullRequests: [] });
+    });
+
     it('changes only the absolute paths of worktree, repo, and folder without host', () => {
-        expect(hostPaths({ worktree: '/home/me/a/../b/', repo: '/srv/api', folder: '/srv/web', branch: '/x', prompt: 'hi' }, 'build-1')).toEqual({
+        expect(
+            hostPaths({ worktree: '/home/me/a/../b/', repo: '/srv/api', folder: '/srv/web', branch: '/x', prompt: 'hi' }, 'build-1', [
+                'worktree',
+                'repo',
+                'folder'
+            ])
+        ).toEqual({
             worktree: 'sw-ssh://build-1/home/me/b',
             repo: 'sw-ssh://build-1/srv/api',
             folder: 'sw-ssh://build-1/srv/web',
@@ -632,11 +669,13 @@ describe('the core operations', () => {
             prompt: 'hi'
         });
         // A list of repositories, and the repository of each step.
-        expect(hostPaths({ repo: ['/srv/api', 'web'], steps: [{ title: 'A', repo: '/srv/api' }, { title: 'B' }] }, 'build-1')).toEqual({
+        expect(
+            hostPaths({ repo: ['/srv/api', 'web'], steps: [{ title: 'A', repo: '/srv/api' }, { title: 'B' }] }, 'build-1', ['worktree', 'repo', 'folder'])
+        ).toEqual({
             repo: ['sw-ssh://build-1/srv/api', 'web'],
             steps: [{ title: 'A', repo: 'sw-ssh://build-1/srv/api' }, { title: 'B' }]
         });
-        expect(hostPaths({ folder: '/srv/web', host: 'other', repo: 'api', worktree: 'sw-ssh://h2/w' }, 'build-1')).toEqual({
+        expect(hostPaths({ folder: '/srv/web', host: 'other', repo: 'api', worktree: 'sw-ssh://h2/w' }, 'build-1', ['worktree', 'repo', 'folder'])).toEqual({
             folder: '/srv/web',
             host: 'other',
             repo: 'api',
@@ -1295,7 +1334,7 @@ describe('the automation operations', () => {
     it('saves an automation from JSON text', async () => {
         const { run, saved, approvals } = setup();
         await run('automation.save', { automation: JSON.stringify(automation({ id: 'new-one', name: 'New one' })) });
-        expect(approvals[0].summary).toBe('Create the automation "New one"');
+        expect(approvals[0].summary).toBe('Create the automation "New one" with the status "on"');
         expect(saved[0].value).toMatchObject({ id: 'new-one' });
     });
 });
@@ -1329,6 +1368,23 @@ describe('automation.create', () => {
         expect(prompts).toHaveLength(2);
         expect(prompts[1]).toContain('Error: The answer has no JSON object.');
         expect(saved).toEqual([]);
+    });
+
+    it('asks before the drafter runs for a request from a host, also for a draft', async () => {
+        const { runFromHost, prompts, approvals } = setup({ remote: true, answers: [answer(definition)] });
+        await runFromHost('automation.create', { description: 'Fix CI', draft: true }, '/home/me/.shipwarden/worktrees/api/fix');
+        expect(approvals).toEqual([
+            expect.objectContaining({
+                tool: 'automation.create',
+                summary: 'Run an agent on this Mac to write an automation from this description: Fix CI',
+                host: 'Build box',
+                once: true
+            })
+        ]);
+        expect(prompts).toHaveLength(1);
+        const denied = setup({ remote: true, deny: true });
+        await expect(denied.runFromHost('automation.create', { description: 'Fix CI', draft: true }, '')).rejects.toMatchObject({ code: 'denied' });
+        expect(denied.prompts).toEqual([]);
     });
 
     it('shows a draft without the approval, and uses the given repositories', async () => {

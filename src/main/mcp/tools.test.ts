@@ -746,6 +746,9 @@ describe('worker tools', () => {
         expect(() => workerInput({})).toThrow('"task"');
         expect(() => workerInput({ task: 'x', branch: 3 })).toThrow('"branch"');
         expect(workerInput({ task: 'x', repository: 'api', agent: 'codex' })).toEqual({ task: 'x', repository: 'api', agent: 'codex' });
+        // An agent on an SSH host gives a path on that host.
+        expect(workerInput({ task: 'x', repository: '/home/me/api/' }, 'h1')).toEqual({ task: 'x', repository: 'sw-ssh://h1/home/me/api' });
+        expect(workerInput({ task: 'x', repository: 'api' }, 'h1')).toEqual({ task: 'x', repository: 'api' });
         expect(workerWaitMs(undefined)).toBe(300_000);
         expect(workerWaitMs(5000)).toBe(900_000);
     });

@@ -1,8 +1,18 @@
 import { basename } from 'path';
-import { ACTION_TYPES, SECRET_MASK, TRIGGER_TYPES, type Automation, type AutomationStatus, type StationChoice } from '@shared/automations';
+import {
+    ACTION_TYPES,
+    flattenActions,
+    SECRET_MASK,
+    TRIGGER_TYPES,
+    type Automation,
+    type AutomationAction,
+    type AutomationStatus,
+    type StationChoice
+} from '@shared/automations';
 import { STATIONS, stationOf, withStation } from '@shared/blueprints';
 import { DraftFailedError, draftAutomation } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
+import { clip } from '../mcp/tools';
 import { findRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** A short text of an automation for a person: the trigger, the actions, the repositories, and the limits. */
@@ -35,19 +45,62 @@ function shown(call: OpCall, automation: Automation): Automation {
     return { ...automation, binding: { ...automation.binding, secrets: Object.fromEntries(Object.keys(secrets).map(name => [name, SECRET_MASK])) } };
 }
 
-/** Returns the value with the saved value of each secret that has SECRET_MASK, for example after `shown`. */
-function withSavedSecrets(value: Record<string, unknown>, saved: Automation | undefined): Record<string, unknown> {
+/**
+ * Returns the value with the saved value of each secret that has SECRET_MASK, for example after `shown`, and the names
+ * of these secrets.
+ */
+function withSavedSecrets(value: Record<string, unknown>, saved: Automation | undefined): { value: Record<string, unknown>; restored: string[] } {
     const binding = value.binding;
-    if (!saved?.binding.secrets || !binding || typeof binding !== 'object' || Array.isArray(binding)) return value;
+    if (!saved?.binding.secrets || !binding || typeof binding !== 'object' || Array.isArray(binding)) return { value, restored: [] };
     const secrets = (binding as { secrets?: unknown }).secrets;
-    if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) return value;
-    const restored = Object.fromEntries(
-        Object.entries(secrets as Record<string, unknown>).map(([name, secret]) => [
-            name,
-            secret === SECRET_MASK && saved.binding.secrets?.[name] !== undefined ? saved.binding.secrets[name] : secret
-        ])
+    if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) return { value, restored: [] };
+    const restored: string[] = [];
+    const values = Object.fromEntries(
+        Object.entries(secrets as Record<string, unknown>).map(([name, secret]) => {
+            const savedValue = saved.binding.secrets?.[name];
+            if (secret !== SECRET_MASK || savedValue === undefined) return [name, secret];
+            restored.push(name);
+            return [name, savedValue];
+        })
     );
-    return { ...value, binding: { ...binding, secrets: restored } };
+    return { value: { ...value, binding: { ...binding, secrets: values } }, restored };
+}
+
+/** Returns the HTTP requests of the actions that use the secret, as JSON text. A wrong value gives null. */
+function requestsWithSecret(actions: unknown, name: string): string | null {
+    if (!Array.isArray(actions)) return null;
+    try {
+        const marker = `{{secret.${name}}}`;
+        const requests = flattenActions(actions as AutomationAction[]).filter(
+            action =>
+                action.type === 'http' &&
+                JSON.stringify(action)
+                    .replace(/\{\{\s*/g, '{{')
+                    .replace(/\s*\}\}/g, '}}')
+                    .includes(marker)
+        );
+        return JSON.stringify(requests);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Refuses a save from an SSH host that keeps the saved value of a secret (SECRET_MASK) when an HTTP request that uses
+ * the secret changed. Else the host could send the secret to a different address without knowing the value.
+ * @throws A `CliError` that tells the agent what to do.
+ */
+function checkRestoredSecrets(call: OpCall, value: Record<string, unknown>, saved: Automation | undefined, restored: readonly string[]): void {
+    if (!call.requestHost || !saved) return;
+    const changed = restored.filter(name => {
+        const now = requestsWithSecret(value.actions, name);
+        return now === null || now !== requestsWithSecret(saved.actions, name);
+    });
+    if (changed.length === 0) return;
+    throw new CliError(
+        'badRequest',
+        `An HTTP request that uses the secret ${changed.map(name => `"${name}"`).join(', ')} changed. From an SSH host, ShipWarden keeps the saved value of a secret only for the same requests. Give the new value of the secret, or ask the user to change the automation on the Mac.`
+    );
 }
 
 /** Saves an automation. The store checks it and gives an error with the reason for a wrong value. */
@@ -73,8 +126,12 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const existing = (await call.service.automations.list()).automations;
         const replaces = existing.find(item => item.id === raw.id || (previousId && item.id === previousId));
         const name = typeof raw.name === 'string' ? raw.name : String(raw.id ?? '');
-        await call.approve(`${replaces ? 'Change' : 'Create'} the automation "${name}"`);
-        const saved = await save(call, withSavedSecrets(raw, replaces), previousId);
+        const { value: withSecrets, restored } = withSavedSecrets(raw, replaces);
+        checkRestoredSecrets(call, raw, replaces, restored);
+        const status = typeof raw.status === 'string' ? ` with the status "${raw.status}"` : '';
+        const kept = restored.length > 0 ? `. It keeps the saved values of the secrets ${restored.map(item => `"${item}"`).join(', ')}` : '';
+        await call.approve(`${replaces ? 'Change' : 'Create'} the automation "${name}"${status}${kept}`);
+        const saved = await save(call, withSecrets, previousId);
         return {
             message: `${replaces ? 'Changed' : 'Created'} the automation "${saved.name}" (${saved.id}). Its status is "${saved.status}".`,
             automation: shown(call, saved)
@@ -91,6 +148,11 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         });
         const here = (await call.here())?.repo;
         const requested = call.text('status') as AutomationStatus | undefined;
+        // The drafter runs an agent on the Mac with the description in its prompt. A request from an SSH host must not
+        // start it without the user, also for a draft.
+        if (call.requestHost) {
+            await call.approve(`Run an agent on this Mac to write an automation from this description: ${clip(description, 400)}`, undefined, true);
+        }
         let drafted: Awaited<ReturnType<typeof draftAutomation>>;
         try {
             drafted = await draftAutomation(

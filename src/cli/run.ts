@@ -1,6 +1,6 @@
 import { homedir } from 'os';
 import { resolve } from 'path';
-import { exitCodeOf } from '@shared/cli';
+import { CLI_APP_ID_ENV, exitCodeOf } from '@shared/cli';
 import { cliConfigPath } from '../main/cli/paths';
 import { parseArgs } from './args';
 import { resolveArgs, UsageError } from './input';
@@ -44,7 +44,7 @@ async function run(argv: readonly string[]): Promise<number> {
         case 'request': {
             const args = resolveArgs(parsed.args, parsed.stdin, parsed.files);
             const config = await readConfig(cliConfigPath(homedir(), process.env));
-            const response = await sendRequest(config, parsed.command, args, process.cwd());
+            const response = await sendRequest(config, parsed.command, args, process.cwd(), process.env[CLI_APP_ID_ENV] || undefined);
             if (!response.ok) {
                 if (parsed.json) print(JSON.stringify({ error: response.error }, null, 2));
                 return fail(response.error.message, exitCodeOf(response.error.code));

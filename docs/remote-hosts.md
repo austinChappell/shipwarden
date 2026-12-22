@@ -251,13 +251,23 @@ ShipWarden without a dialog. This data includes:
 - The agents on the Mac and on the other hosts, with the last prompt and the last message of each agent
   (`agent list --all`).
 - The worktrees, the projects, the plans, the PR groups, and the tasks of all projects.
+- The pull requests of the repositories of your projects, with their comments and their checks (`pr get`, `pr list`,
+  and `pr checks`). ShipWarden uses the code host token of the Mac for these calls. A request from a host can give
+  "owner/name" only for a repository of a project. Other repositories fail.
+- The chats of the plans (`chat get`) and the agent reviews of the pull requests (`review get`).
 - The full JSON of each automation (`automation get`). This includes a token that you typed directly into a web
   address or a header of an automation. The host gets `•••` for the value of each secret.
 
-The root user of the host can read these files too. Connect only a host that you trust with this data. Do not type a
-token directly into an automation. Use a secret, for example `{{secret.CI_TOKEN}}` (see
+The root user of the host can read these files too. Connect only a host that you trust with this data. Settings ›
+Hosts shows this notice too. A host that you added before this version gets this access at its next connect.
+
+Do not type a token directly into an automation. Use a secret, for example `{{secret.CI_TOKEN}}` (see
 [automations.md](automations.md)). When the host saves an automation with `•••` as the value of a secret, the secret
-keeps its saved value.
+keeps its saved value only when the HTTP requests that use the secret did not change. Else the save fails, and you must
+change the automation on the Mac.
+
+`automation create` from a host asks you before ShipWarden starts the agent on the Mac that writes the automation, also
+with `--draft`. The agent gets the description of the host in its prompt.
 
 ## Limits
 

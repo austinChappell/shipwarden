@@ -359,7 +359,13 @@ export class OpsRunner {
         if ('error' in checked) throw new CliError('badRequest', checked.error);
         // A request of the `shipwarden` command of a host, or of an agent on a host, gives paths on that host.
         const hostId = requestHostOf(context);
-        const input = hostId ? hostPaths(checked.input, hostId) : checked.input;
+        const input = hostId
+            ? hostPaths(
+                  checked.input,
+                  hostId,
+                  spec.params.filter(param => param.path).map(param => param.name)
+              )
+            : checked.input;
         return handler(new OpCall(spec, input, context, this.service));
     }
 }

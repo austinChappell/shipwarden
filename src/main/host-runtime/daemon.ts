@@ -15,7 +15,8 @@ import { cliConfigPath } from '../cli/paths';
 import { HostCliConfig } from './cli-config';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
 import { McpConfigFiles } from './mcp-config';
-import { RelayServer } from './relay';
+import { CLI_APP_ID_ENV } from '@shared/cli';
+import { RelayServer, relayHasApp } from './relay';
 import {
     AGENT_KEY_ENV,
     agentSocketLink,
@@ -292,6 +293,19 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         version: options.version ?? options.buildId
     });
     const writeCli = () => void cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
+    // At each hello of a current app, also a ping, the daemon takes the file again when the file is missing or when the
+    // daemon in the file has no app, for example after the daemon of a different build stopped.
+    let ensuring = false;
+    const ensureCli = () => {
+        if (ensuring) return;
+        ensuring = true;
+        void cli
+            .ensure(socket => relayHasApp(socket))
+            .catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`))
+            .finally(() => {
+                ensuring = false;
+            });
+    };
 
     const server = new PtyHostServer({
         socketPath: options.socketPath,
@@ -306,6 +320,9 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         onAppReady: params => {
             if (params?.cli === true) writeCli();
         },
+        onHello: params => {
+            if (params?.cli === true) ensureCli();
+        },
         // Read the file at each hello, so a new install can change the token without a restart.
         token: () => readTokenFile(paths.token, uid),
         helloExtra: (): Omit<RuntimeHello, keyof PtyHostHello> => ({
@@ -313,7 +330,14 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             home: options.home,
             shellIntegration
         }),
-        sessionEnv: env => remoteSessionEnv(process.env, env, shellIntegration, options.home, key => agentSocketLink(options.socketPath, key)),
+        // The `shipwarden` command of a session sends the app ID of the entry that started it, so the relay selects that
+        // entry when one app has two entries for this host.
+        sessionEnv: (env, context) => {
+            const result = remoteSessionEnv(process.env, env, shellIntegration, options.home, key => agentSocketLink(options.socketPath, key));
+            delete result[CLI_APP_ID_ENV];
+            if (context.appId) result[CLI_APP_ID_ENV] = context.appId;
+            return result;
+        },
         // Git gets the agent link of the app that sent the request. Without agent forwarding, git gets no agent.
         runMethod: (context, run) =>
             requestApp.run(context.appId, () => gitAgentSocket.run(context.agentKey ? agentSocketLink(options.socketPath, context.agentKey) : undefined, run)),
@@ -332,7 +356,9 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     // request: the daemon checks the CLI token itself.
     const relay = new RelayServer({
         socketPath: relayPath,
-        app: mcpToken => {
+        app: (mcpToken, cliApp) => {
+            // A CLI request goes to the entry of its session. When that entry is not connected, it goes to the newest app.
+            if (cliApp) return server.appById(cliApp) ?? server.newestApp();
             const appId = mcpToken ? mcpFiles.appOf(mcpToken) : undefined;
             return appId ? server.appById(appId) : server.newestApp();
         },

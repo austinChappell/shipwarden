@@ -24,6 +24,12 @@ export const CLI_PROTOCOL = 1;
 /** The name of the command in a shell, and of the link that Settings › Agents adds. */
 export const CLI_NAME = 'shipwarden';
 
+/**
+ * The variable of a session on an SSH host with the app ID of the host entry that started the session. The CLI sends it
+ * as `app`, so the relay of the host sends the request to that entry. A local CLI request has no `app`.
+ */
+export const CLI_APP_ID_ENV = 'SHIPWARDEN_APP_ID';
+
 /** The short name of the command that a new installation adds next to `shipwarden`. */
 export const DEFAULT_CLI_ALIAS = 'sw';
 

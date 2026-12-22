@@ -46,11 +46,17 @@ export interface PtyHostServerOptions {
      */
     onAppReady?(params: PtyHostHelloParams | undefined): void;
     /**
+     * Called after each correct `hello` of an app, also a ping and the first `hello` (after `onAppReady`). The runtime
+     * on an SSH host checks the config file of the `shipwarden` command when the params have `cli: true`.
+     */
+    onHello?(params: PtyHostHelloParams | undefined): void;
+    /**
      * Returns the environment of a new session from the environment that the app sent. Without this option, the
      * session gets the environment of the app. The runtime on an SSH host adds its own environment: the app does not
-     * know the shell, the PATH, and the home folder of the host.
+     * know the shell, the PATH, and the home folder of the host. `context` has the facts of the app that creates the
+     * session.
      */
-    sessionEnv?(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+    sessionEnv?(env: NodeJS.ProcessEnv, context: PtyHostRequestContext): NodeJS.ProcessEnv;
     /** More requests, for example `worktrees/list`. Each handler gets the params of the request as arguments. */
     methods?: Readonly<Record<string, (...params: unknown[]) => unknown>>;
     /**
@@ -266,6 +272,7 @@ export class PtyHostServer {
                 context.appId = appId;
                 this.appIds.set(connection, appId);
             }
+            this.options.onHello?.(params);
             return {
                 ...this.options.helloExtra?.(),
                 protocol: PTY_HOST_PROTOCOL,
@@ -278,7 +285,7 @@ export class PtyHostServer {
         connection.onRequest(
             HostMethods.create,
             guard(({ options, env }: PtyHostCreateParams) =>
-                this.terminals.create(options as CreateTerminalOptions, this.options.sessionEnv ? this.options.sessionEnv(env ?? {}) : env)
+                this.terminals.create(options as CreateTerminalOptions, this.options.sessionEnv ? this.options.sessionEnv(env ?? {}, context) : env)
             )
         );
         connection.onRequest(

@@ -31,6 +31,23 @@ export interface PrPlace {
     worktree?: McpWorktree;
 }
 
+/**
+ * Refuses "owner/name" from an SSH host when no repository of a ShipWarden project is that repository. The app uses the
+ * code host token of the Mac, so a host must not reach each repository that the token can reach.
+ * @throws A `CliError` that tells the agent what to give.
+ */
+async function checkProjectRepo(call: OpCall, target: RepoRef): Promise<void> {
+    const same = (ref: RepoRef | null) =>
+        !!ref && ref.owner.toLowerCase() === target.owner.toLowerCase() && ref.name.toLowerCase() === target.name.toLowerCase();
+    for (const repo of await call.repos()) {
+        if (same(await call.service.pullRequests.repoOf(repo).catch(() => null))) return;
+    }
+    throw new CliError(
+        'denied',
+        `"${target.owner}/${target.name}" is not a repository of a ShipWarden project. A request from an SSH host can use only the pull requests of these repositories. Give a repository of a project.`
+    );
+}
+
 export async function placeOf(call: OpCall): Promise<PrPlace> {
     const wanted = call.text('repo');
     if (wanted) {
@@ -38,7 +55,11 @@ export async function placeOf(call: OpCall): Promise<PrPlace> {
         const repo = findRepo(await call.repos(), wanted);
         if (repo) return { target: repo, label: basename(repo) };
         const match = /^([\w.-]+)\/([\w.-]+)$/.exec(wanted.trim());
-        if (match) return { target: { owner: match[1], name: match[2] }, label: wanted.trim() };
+        if (match) {
+            const target = { owner: match[1], name: match[2] };
+            if (call.requestHost) await checkProjectRepo(call, target);
+            return { target, label: wanted.trim() };
+        }
         throw new CliError('notFound', `"${wanted}" is not a repository of a ShipWarden project, and it is not "owner/name".`);
     }
     const worktree = await call.target();

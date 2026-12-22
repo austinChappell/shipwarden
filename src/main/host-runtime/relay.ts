@@ -1,5 +1,5 @@
 import { chmodSync, unlinkSync } from 'fs';
-import { createServer, type Server, type Socket } from 'net';
+import { connect, createServer, type Server, type Socket } from 'net';
 import { CancellationTokenSource, ErrorCodes, ResponseError, type MessageConnection } from 'vscode-jsonrpc/node';
 import type { CliResponse } from '@shared/cli';
 import { sameToken } from '../cli/cli-server';
@@ -11,9 +11,10 @@ export interface RelayServerOptions {
     /**
      * Returns the connection of the app that gets a relay request, or undefined when that app is not connected. A
      * `relay/mcp` request gives the MCP token: only the app that issued the token can check it. A `relay/cli` request
-     * gives no token.
+     * gives no token. It gives the app ID of the session (`CLI_APP_ID_ENV`) when the CLI sent one. With no arguments,
+     * the result tells if an app is connected (`{ relay: "apps" }`).
      */
-    app(mcpToken?: string): MessageConnection | undefined;
+    app(mcpToken?: string, appId?: string): MessageConnection | undefined;
     /**
      * The token of the `shipwarden` command on the host (`HostCliConfig`). The relay refuses a CLI request without it.
      * Without this option, the relay refuses each CLI request.
@@ -131,6 +132,8 @@ export class RelayServer {
             return { ok: false, error: { code: 'badRequest', message: 'The request is not a JSON object.' } };
         }
         const record = value as Record<string, unknown>;
+        // Another daemon asks if an app is connected, before it takes the config file of the `shipwarden` command.
+        if (record.relay === 'apps') return { ok: true, result: { connected: this.options.app() !== undefined } };
         if (record.relay === 'mcp') {
             const params: RelayMcpParams = { token: typeof record.token === 'string' ? record.token : '', message: record.message ?? null };
             try {
@@ -147,11 +150,11 @@ export class RelayServer {
         if (!sameToken(record.token, this.options.cliToken ?? '')) {
             return { ok: false, error: { code: 'unauthorized', message: record.token ? RELAY_CLI_TOKEN_WRONG : 'The request has no token.' } };
         }
-        // The app does not need the token of the host.
-        const { token: _token, ...request } = record;
+        // The app does not need the token of the host. The app ID selects the app.
+        const { token: _token, app, ...request } = record;
         const params: RelayCliParams = { request };
         try {
-            return (await this.send(RelayMethods.cli, params, cancel)) as CliResponse;
+            return (await this.send(RelayMethods.cli, params, cancel, undefined, typeof app === 'string' && app ? app : undefined)) as CliResponse;
         } catch (error) {
             // The CLI shows the message, and exits with the code of a missing app.
             return { ok: false, error: linkError(error) ? { code: 'noWindow', message: RELAY_NOT_CONNECTED } : { code: 'failed', message: messageOf(error) } };
@@ -162,8 +165,8 @@ export class RelayServer {
      * Sends a request to the app.
      * @throws An `Error` when no app is connected or when the link drops. A `ResponseError` when the app answers with an error.
      */
-    private async send(method: string, params: unknown, cancel: CancellationTokenSource, mcpToken?: string): Promise<unknown> {
-        const app = this.options.app(mcpToken);
+    private async send(method: string, params: unknown, cancel: CancellationTokenSource, mcpToken?: string, appId?: string): Promise<unknown> {
+        const app = this.options.app(mcpToken, appId);
         if (!app) throw new Error(RELAY_NOT_CONNECTED);
         return app.sendRequest(method, params, cancel.token);
     }
@@ -172,4 +175,40 @@ export class RelayServer {
         if (socket.destroyed) return;
         socket.end(`${JSON.stringify(answer)}\n`);
     }
+}
+
+/**
+ * Asks the relay socket of a daemon if an app is connected (`{ relay: "apps" }`). Returns false when no daemon listens
+ * on the socket or when no answer comes in time. Returns true when an app is connected, or when the answer is not
+ * known (for example a daemon of an older build), so the caller does not take the file of a daemon that can work.
+ */
+export function relayHasApp(socketPath: string, timeoutMs = 2000): Promise<boolean> {
+    return new Promise(resolve => {
+        const socket = connect(socketPath);
+        let buffer = '';
+        let settled = false;
+        const settle = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            socket.destroy();
+            resolve(value);
+        };
+        const timer = setTimeout(() => settle(false), timeoutMs);
+        socket.setEncoding('utf8');
+        socket.once('connect', () => socket.write(`${JSON.stringify({ relay: 'apps' })}\n`));
+        socket.on('data', (chunk: string) => {
+            buffer += chunk;
+            const end = buffer.indexOf('\n');
+            if (end < 0) return;
+            try {
+                const answer = JSON.parse(buffer.slice(0, end)) as { ok?: boolean; result?: { connected?: unknown } };
+                settle(answer.ok !== true || typeof answer.result?.connected !== 'boolean' ? true : answer.result.connected);
+            } catch {
+                settle(true);
+            }
+        });
+        socket.once('close', () => settle(false));
+        socket.once('error', () => settle(false));
+    });
 }

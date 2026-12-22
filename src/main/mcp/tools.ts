@@ -701,13 +701,17 @@ export function workerWaitMs(value: unknown): number {
     return Math.round(Math.min(MAX_WORKER_WAIT_S, Math.max(10, seconds)) * 1000);
 }
 
-/** Returns the checked arguments of start_worker. */
-export function workerInput(args: Record<string, unknown>): WorkerInput {
+/**
+ * Returns the checked arguments of start_worker. For an agent on an SSH host (`callerHost`), an absolute path in
+ * `repository` is a path on that host (`hostPathOf`).
+ */
+export function workerInput(args: Record<string, unknown>, callerHost?: string): WorkerInput {
     const input: WorkerInput = { task: requiredText(args, 'task') };
     for (const name of ['title', 'repository', 'branch', 'base', 'agent', 'model'] as const) {
         const value = optionalText(args, name);
         if (value) input[name] = value;
     }
+    if (input.repository && callerHost) input.repository = hostPathOf(input.repository, callerHost);
     return input;
 }
 
@@ -890,7 +894,7 @@ export class McpTools implements ToolHost {
             case 'start_worker': {
                 const prepared = await this.service.workers.prepare(
                     { worktree, ...(context.sessionId ? { sessionId: context.sessionId } : {}) },
-                    workerInput(args)
+                    workerInput(args, remoteHostOf(context.worktree))
                 );
                 // An agent on an SSH host must not use its approval to start a worker outside the host.
                 await this.approve('start_worker', prepared.summary, context, outsideCallerHost(context.worktree, prepared.repoPath));

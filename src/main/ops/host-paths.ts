@@ -1,9 +1,6 @@
 import { posix } from 'path';
 import { workspacePath } from '@shared/workspace-path';
 
-/** The params that can be a path of a worktree or a repository. `folder` is a path only without `host`. */
-const PATH_PARAMS = ['worktree', 'repo', 'folder'] as const;
-
 /**
  * Returns an absolute path of an SSH host as the `sw-ssh://` path of that host. A request from the host (its
  * `shipwarden` command or an agent of the host) gives paths on the host. The app reads a path without a host as a path
@@ -22,14 +19,15 @@ function convert(value: unknown, hostId: string): unknown {
 
 /**
  * Returns the input of an operation from an SSH host with each absolute path as the `sw-ssh://` path of the host
- * (`hostPathOf`). It changes `worktree`, `repo` (a text or a list of texts), `folder`, and the `repo` of each item in
- * `steps`. `folder` does not change when the input has `host`: it is then a path on that host already.
+ * (`hostPathOf`). It changes the params in `names` (a text or a list of texts: the params with `path` in the spec), and
+ * the `repo` of each item in `steps`. A param does not change when the input has `host`: it is then a path on that host
+ * already, for example `folder` of `project.repo.add`.
  */
-export function hostPaths(input: Record<string, unknown>, hostId: string): Record<string, unknown> {
+export function hostPaths(input: Record<string, unknown>, hostId: string, names: readonly string[]): Record<string, unknown> {
     const result = { ...input };
-    for (const name of PATH_PARAMS) {
+    for (const name of names) {
         if (result[name] === undefined) continue;
-        if (name === 'folder' && result.host !== undefined) continue;
+        if (result.host !== undefined) continue;
         result[name] = convert(result[name], hostId);
     }
     if (Array.isArray(result.steps)) {

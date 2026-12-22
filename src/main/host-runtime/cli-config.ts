@@ -59,6 +59,23 @@ export class HostCliConfig {
      * Removes the config file when it is still the file of this daemon. The `shipwarden` command stays: another daemon
      * can use it. The work is synchronous, so it finishes before the daemon exits.
      */
+    /**
+     * Writes the files again when the config file is missing or not valid, or when it is the file of a different daemon
+     * that has no connected app (`hasApp`). Else it changes nothing. The daemon calls it at each `hello` with `cli: true`,
+     * so the command works again when the daemon of a different app stops or loses its app.
+     */
+    async ensure(hasApp: (socketPath: string) => Promise<boolean>): Promise<void> {
+        let current: Partial<CliConfig> | undefined;
+        try {
+            current = JSON.parse(readFileSync(this.options.configPath, 'utf8')) as Partial<CliConfig>;
+        } catch {
+            current = undefined;
+        }
+        if (current?.token === this.token) return;
+        if (current && typeof current.socket === 'string' && current.socket !== this.options.socketPath && (await hasApp(current.socket))) return;
+        await this.write();
+    }
+
     remove(): void {
         try {
             const current = JSON.parse(readFileSync(this.options.configPath, 'utf8')) as Partial<CliConfig>;

@@ -35,7 +35,7 @@ import { GitWorktreeService } from '../worktrees/git-worktree-service';
 import { connectToDaemon, runBridge, updateAgentLink } from './bridge';
 import { CLI_PROTOCOL, parseCliConfig } from '@shared/cli';
 import { cliScript } from './cli-config';
-import { RELAY_CLI_TOKEN_WRONG } from './relay';
+import { RELAY_CLI_TOKEN_WRONG, RelayServer, relayHasApp } from './relay';
 import { BulkStore, hostTrash, pruneTrash, resultHandlers, startCleanupTimer, startRuntimeDaemon } from './daemon';
 import { ensurePrivateFolder, readTokenFile } from './files';
 import { canUseSystemd, daemonEnv, detachedEnv, launchDaemon, systemdRunArgs, type CommandResult, type DaemonCommand, type RunCommand } from './launch';
@@ -669,6 +669,56 @@ describe('the daemon and the bridge', () => {
         writeFileSync(configPath, JSON.stringify({ ...own, token: 'b'.repeat(64) }), { mode: 0o600 });
         servers.forEach(server => server.stop());
         expect(cliConfig().token).toBe('b'.repeat(64));
+    });
+
+    it('takes the config again at a ping when the daemon in the file has no app, and keeps the file of a daemon with an app', async () => {
+        const { starts } = setup();
+        const app = bridge(starts);
+        await app.connection.sendRequest('hello', { token: TOKEN, cli: true });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const configPath = join(home, '.shipwarden', 'cli.json');
+        const own = cliConfig();
+        // A different daemon wrote the file and stopped: nothing listens on its socket.
+        writeFileSync(configPath, JSON.stringify({ ...own, socket: join(posix.dirname(socketPath), 'gone.sock'), token: 'b'.repeat(64) }), { mode: 0o600 });
+        await app.connection.sendRequest('hello', { token: TOKEN, cli: true });
+        await until(() => cliConfig().token === own.token);
+        // A different daemon with a connected app keeps its file.
+        const otherSocket = join(posix.dirname(socketPath), 'other.sock');
+        const other = new RelayServer({ socketPath: otherSocket, app: () => ({}) as never });
+        await other.start();
+        try {
+            expect(await relayHasApp(otherSocket)).toBe(true);
+            writeFileSync(configPath, JSON.stringify({ ...own, socket: otherSocket, token: 'c'.repeat(64) }), { mode: 0o600 });
+            await app.connection.sendRequest('hello', { token: TOKEN, cli: true });
+            await new Promise(resolve => setTimeout(resolve, 200));
+            expect(cliConfig().token).toBe('c'.repeat(64));
+        } finally {
+            other.stop();
+        }
+        expect(await relayHasApp(otherSocket)).toBe(false);
+    });
+
+    it('sends a CLI request to the app of its session, and gives the sessions the app ID', async () => {
+        const { starts } = setup();
+        const entryA = bridge(starts);
+        await entryA.connection.sendRequest('hello', { token: TOKEN, appId: 'install:a', cli: true });
+        entryA.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'entry-a' } }));
+        const entryB = bridge(starts);
+        await entryB.connection.sendRequest('hello', { token: TOKEN, appId: 'install:b', cli: true });
+        entryB.connection.onRequest('relay/cli', () => ({ ok: true, result: { message: 'entry-b' } }));
+        const relayPath = relaySocketPath(socketPath, '0123456789abcdef');
+        const request = { protocol: 1, token: cliConfig().token, command: 'status', args: {}, cwd: home };
+        expect(await relay(relayPath, { ...request, app: 'install:a' })).toEqual({ ok: true, result: { message: 'entry-a' } });
+        // Without the app ID, or with the ID of an app that is not connected, the newest app gets the request.
+        expect(await relay(relayPath, request)).toEqual({ ok: true, result: { message: 'entry-b' } });
+        expect(await relay(relayPath, { ...request, app: 'install:gone' })).toEqual({ ok: true, result: { message: 'entry-b' } });
+
+        const session = await entryA.connection.sendRequest<{ id: string }>('create', {
+            options: { cwd: home, title: 'shell', cols: 80, rows: 24, command: 'echo "app=$SHIPWARDEN_APP_ID"' },
+            env: { ...SHELL_ENV, SHIPWARDEN_APP_ID: 'from-the-app' }
+        });
+        await until(() => (entryA.data[session.id] ?? '').includes('app=install:a'));
+        await entryA.connection.sendRequest('kill', session.id);
     });
 
     it('answers each relay line with the error of a missing app when no app sent a correct hello', async () => {
