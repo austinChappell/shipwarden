@@ -742,6 +742,11 @@ do:
 - The runtime on the host can make a new worktree after the link dropped. So a step that waits for the host after
   "make the worktree" keeps its branch name. The next try looks for a worktree with that branch in the list of the
   repository, and uses it. Only when no worktree has the branch does the runner make a new worktree.
+- The link can also drop after the worktree exists, while the agent starts. Then the step waits with the "prompt"
+  wait text (`isPromptHostWait`). After the connect, the timer uses the agent that runs in the worktree when that
+  agent got the prompt. Else it sends the prompt again.
+- The runner compares a wait text with the step in the cache, not with the copy from the start of the check. The
+  runner changes the text during the check (for example to "pushing"), and the wait text must replace it.
 - The timer also checks again the steps that "Continue" or "Try again" sent to an offline host, and the restacks
   that wait for a host (`isHostWait`).
 - The `hello` answer of the runtime gives the time of the host. `SshWorkspaceHost` keeps the difference to the clock
@@ -751,12 +756,19 @@ do:
   each clone of the repository, on the Mac and on the hosts, so the branch of a step on a host goes to its worktree on
   the host. A clone on a host that is not connected can have the branch. So ShipWarden makes a new worktree only
   when each clone answered. Else the error names the host.
+- The page saves the last known "origin" remote of each repository on a host (`known-remotes.ts`, in the local
+  storage of the page). A folder on a host that is not connected uses this remote. So a folder that is not a clone
+  of the repository does not stop the prompt. Only a folder whose remote ShipWarden never read stays unchecked.
+- An agent on a host cannot read a file on the Mac. So "Send to agent" for a failed check gives an agent in a worktree
+  on a host the end of the job log in the prompt (`failedCheckLine` in `check-prompts.ts`), not the path of the saved
+  log. `get_checks` does the same with `logTail`.
 - The plan chat still gets only the repositories of the Mac (`localPromptRepos`). The chat agent runs on the Mac and
   reads the files of its folders. It cannot read the files on a host before phase 3. `chat_send` for a project with
   only remote repositories refuses before the approval, as in phase 1.
 - `plan.step.add` and `plan.step.update` accept the `sw-ssh://` key of a repository. A folder name that two
   repositories of the project have (for example a clone on the Mac and a clone on a host) gives an error with the full
-  paths. The plan text names the host of a step, for example "api (host build-1)".
+  paths. The plan text names the host of a step, for example "api (host build-1)". The plan page also names the
+  host in the repository list, the step details, and "What will run", for example "api (host Build 1)".
 
 ## 8. The abstraction in the app
 

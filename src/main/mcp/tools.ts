@@ -4,6 +4,7 @@ import type { Task, TaskComment, TaskLink, TaskSource, TaskStatus } from '@share
 import type { WorktreeOverlap } from '@shared/worktree-overlap';
 import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import { fillPullRequestTemplate } from '@shared/pr-template';
+import { logTail as tailOfLog } from '@shared/agent-text';
 import { MAX_PAGE_ELEMENTS, type ElementTarget, type PageRead } from '@shared/agent-page';
 import { OPS, opInputSchema, opOfTool, opToolName, type OpSpec } from '@shared/ops';
 import type { CliResult } from '@shared/cli';
@@ -231,10 +232,7 @@ export const MAX_LOG_TAIL_CHARS = 16_000;
  * the log is longer.
  */
 export function logTail(log: string): { tail: string; truncated: boolean } {
-    if (log.length <= MAX_LOG_TAIL_CHARS) return { tail: log, truncated: false };
-    const end = log.slice(-MAX_LOG_TAIL_CHARS);
-    const lineStart = end.indexOf('\n');
-    return { tail: lineStart >= 0 ? end.slice(lineStart + 1) : end, truncated: true };
+    return tailOfLog(log, MAX_LOG_TAIL_CHARS);
 }
 /** The most characters of a text in an approval summary. */
 const MAX_SUMMARY_TEXT = 200;

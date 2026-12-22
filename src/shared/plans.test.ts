@@ -36,6 +36,7 @@ import {
     hostNoAnswer,
     hostWait,
     isHostWait,
+    isPromptHostWait,
     localPromptRepos,
     stepPrompt,
     stepStatusLabel,
@@ -764,6 +765,15 @@ describe('steps on an SSH host', () => {
         expect(isHostWait('The worktree does not exist anymore. Skip the step, or mark it as done.')).toBe(false);
         expect(isHostWait(hostWait(REMOTE_API, [], 'check'))).toBe(false);
         expect(isHostWait(undefined)).toBe(false);
+    });
+
+    it('finds the steps that wait for the host to send the prompt to the agent', () => {
+        const offline = hostWait(REMOTE_API, hosts('offline'), 'prompt');
+        expect(offline).toBe('Waiting for the host "Build 1" to connect (offline). The agent gets the prompt when the host is connected.');
+        expect(isPromptHostWait(offline)).toBe(true);
+        expect(isPromptHostWait(hostNoAnswer(REMOTE_API, hosts('connected'), 'prompt'))).toBe(true);
+        expect(isPromptHostWait(hostNoAnswer(REMOTE_API, hosts('connected'), 'check'))).toBe(false);
+        expect(isPromptHostWait('The prompt did not get to the agent: The agent tab closed.')).toBe(false);
     });
 
     it('gives the plan chat only the repositories of this Mac', () => {

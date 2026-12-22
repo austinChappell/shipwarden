@@ -12,6 +12,7 @@ import {
     hostWait,
     type HostWaitAction,
     isHostWait,
+    isPromptHostWait,
     nextStepIndex,
     planReview,
     pullRequestBaseOf,
@@ -338,14 +339,55 @@ export class PlanRunner {
             for (const step of plan.steps) {
                 if (!step.worktreePath || !isHostWait(step.detail)) continue;
                 if (step.restack?.state === 'failed') await this.retryRestack(plan.id, step.id);
+                else if (step.status === 'attention' && isPromptHostWait(step.detail)) await this.promptAfterConnect(plan.id, step.id);
                 else if (step.status === 'attention' || step.status === 'failed') await this.finish(plan.id, step.id);
             }
         }
     }
 
-    /** Keeps the state of a step whose host is down, with the wait text. The timer tries the step again. */
+    /**
+     * Keeps the state of a step whose host is down, with the wait text. The timer tries the step again. The runner can
+     * change the text after it read `step`, for example to "pushing", so the compare uses the step in the cache.
+     */
     private async waitForHost(planId: string, step: PlanStep, wait: string): Promise<void> {
-        if (step.detail !== wait) await this.patchStep(planId, step.id, { detail: wait });
+        const current = cachedPlan(planId)?.steps.find(item => item.id === step.id) ?? step;
+        if (current.detail !== wait) await this.patchStep(planId, step.id, { detail: wait });
+    }
+
+    /**
+     * Sends the prompt of a step again after its host is connected. The link dropped after ShipWarden made the worktree.
+     * The host possibly started the agent and gave it the prompt before the link dropped. Then the step uses that agent.
+     */
+    private async promptAfterConnect(planId: string, stepId: string): Promise<void> {
+        const context = this.ready;
+        const step = cachedPlan(planId)?.steps.find(item => item.id === stepId);
+        if (!context || !step?.worktreePath || !step.repo) return;
+        const key = `${planId}:${stepId}`;
+        if (this.busy.has(key)) return;
+        this.busy.add(key);
+        try {
+            const wait = await remoteHostWait(step.worktreePath, 'prompt');
+            if (wait) {
+                await this.waitForHost(planId, step, wait);
+                return;
+            }
+            const session = context.sessions.find(item => item.worktreePath === step.worktreePath && item.isAgent && !item.exited);
+            const state = session ? (agentStateStore.getSnapshot().get(session.id)?.state ?? session.agentState) : undefined;
+            if (session && (session.agentPrompt || state === 'working' || state === 'done')) {
+                const turnFrom = (step.startedAt ?? Date.now()) - TURN_MARGIN_MS;
+                await this.patchStep(planId, stepId, { status: 'running', sessionId: session.id, turnFrom, detail: 'The agent is working on the step.' });
+                return;
+            }
+            // "resendPrompt" uses the agent of the worktree when one runs. Else it starts a new agent.
+            await this.resendPrompt(planId, stepId).catch(async error => {
+                const down = await remoteHostDown(step.worktreePath as string, step.repo as string, 'prompt');
+                const latest = cachedPlan(planId);
+                if (down) await this.waitForHost(planId, step, down);
+                else if (latest) await this.attention(latest, step, `The prompt did not get to the agent: ${errorText(error)}`);
+            });
+        } finally {
+            this.busy.delete(key);
+        }
     }
 
     /* -------------------------------------------------------------------------------------------------------------- */
@@ -473,6 +515,12 @@ export class PlanRunner {
             });
             await this.patchStep(plan.id, step.id, { sessionId: session.id, turnFrom, detail: 'The agent is working on the step.' });
         } catch (error) {
+            // A host that went down after the worktree exists is not a failure. The timer sends the prompt after the connect.
+            const down = await remoteHostDown(worktree.path, repo, 'prompt');
+            if (down) {
+                await this.patchStep(plan.id, step.id, { status: 'attention', detail: down });
+                return;
+            }
             // The worktree exists. The user can help the agent and send the prompt again.
             await this.attention(plan, step, `The prompt did not get to the agent: ${errorText(error)}`, worktree.path);
         }

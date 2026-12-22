@@ -1044,13 +1044,14 @@ export function pullRequestBaseOf(steps: readonly PlanStep[], index: number, sta
 }
 
 /** What the runner does with a step when its host is connected again. */
-export type HostWaitAction = 'start' | 'check' | 'rebase';
+export type HostWaitAction = 'start' | 'prompt' | 'check' | 'rebase';
 
 /** Each text of a step that waits for its host contains this. The timer checks these steps again. */
 const HOST_WAIT_START = 'Waiting for the host "';
 
 const HOST_WAIT_NEXT: Record<HostWaitAction, string> = {
     start: 'The step starts',
+    prompt: 'The agent gets the prompt',
     check: 'ShipWarden checks the step',
     rebase: 'ShipWarden rebases the branch'
 };
@@ -1058,7 +1059,8 @@ const HOST_WAIT_NEXT: Record<HostWaitAction, string> = {
 /**
  * Returns why the runner cannot use a repository or worktree on an SSH host now, or undefined. A local path and a path
  * of a connected host give undefined. `hosts` is the host list of Settings › Hosts. `action` tells what occurs after the
- * connect: "start" starts the step, "check" checks the commits of the step, and "rebase" rebases its branch.
+ * connect: "start" starts the step, "prompt" sends the prompt to the agent, "check" checks the commits of the step, and
+ * "rebase" rebases its branch.
  */
 export function hostWait(path: string, hosts: readonly HostStatus[], action: HostWaitAction): string | undefined {
     const id = remoteHostOf(path);
@@ -1082,6 +1084,11 @@ export function hostNoAnswer(path: string, hosts: readonly HostStatus[], action:
 /** True when the text of a step tells that the step or its restack waits for its host. */
 export function isHostWait(detail: string | undefined): boolean {
     return !!detail?.includes(HOST_WAIT_START);
+}
+
+/** True when the text of a step tells that the step waits for its host to send the prompt to the agent. */
+export function isPromptHostWait(detail: string | undefined): boolean {
+    return isHostWait(detail) && !!detail?.includes(HOST_WAIT_NEXT.prompt);
 }
 
 /**

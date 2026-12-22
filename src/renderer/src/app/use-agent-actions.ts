@@ -12,11 +12,20 @@ import type { CreatedWorktree, Worktree } from '@shared/worktrees';
 import { agentStateStore } from '../terminal/agent-state-store';
 import { terminalPool } from '../terminal/terminal-pool';
 import { withAvailableModel } from './agent-models-query';
-import { bracketedPaste, checkLine, checksPrompt, logPrompt, repoFolderName, showsAgentDialog } from '@shared/agent-text';
+import { bracketedPaste, checksPrompt, repoFolderName, showsAgentDialog } from '@shared/agent-text';
+import { failedCheckLine, failedJobPrompt } from '../github/check-prompts';
 import type { TabKey } from './tabs';
 import { errorText } from './worktree-edits';
 
 const api = window.shipwarden;
+
+/**
+ * True when the agent for a target runs on an SSH host: the target is a worktree or a repository on a host. An agent
+ * on a host cannot read a log file of this Mac.
+ */
+function agentOnHost(target: RepoTarget): boolean {
+    return typeof target === 'string' && isRemoteWorkspacePath(target);
+}
 
 /** The time that an agent can take to start before ShipWarden sends it a prompt. */
 const AGENT_START_TIMEOUT_MS = 15_000;
@@ -417,7 +426,7 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
     };
 
     /**
-     * Saves the log of a GitHub Actions job and sends its path to an agent.
+     * Saves the log of a GitHub Actions job and sends its path to an agent. An agent on an SSH host gets the end of the log.
      * The default target is the selected worktree, and the default `send` sends the prompt to its agent.
      * The Review view gives the repository and a `send` that goes to the worktree of the head branch.
      */
@@ -430,8 +439,7 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
             return;
         }
         try {
-            const logPath = await api.github.saveJobLog(target, check.id);
-            await send(logPrompt(check.name, logPath));
+            await send(await failedJobPrompt(target, check, agentOnHost(target)));
         } catch (err) {
             setError(errorText(err));
         }
@@ -439,7 +447,8 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
 
     /**
      * Sends all the failed checks of the pull request to the agent in one prompt.
-     * For a GitHub Actions job, the prompt has the path of the saved log. For other checks, it has the link.
+     * For a GitHub Actions job, the prompt has the path of the saved log, or the end of the log for an agent on an SSH host.
+     * For other checks, it has the link.
      * The default target is the selected worktree, and the default `send` sends the prompt to its agent.
      * The Review view gives the repository and a `send` that goes to the worktree of the head branch.
      */
@@ -452,9 +461,8 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
             return;
         }
         try {
-            const lines = await Promise.all(
-                checks.map(async check => checkLine(check, check.isActions ? await api.github.saveJobLog(target, check.id) : undefined))
-            );
+            const onHost = agentOnHost(target);
+            const lines = await Promise.all(checks.map(check => failedCheckLine(target, check, onHost)));
             await send(checksPrompt(lines));
         } catch (err) {
             setError(errorText(err));

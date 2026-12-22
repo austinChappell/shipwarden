@@ -11,7 +11,9 @@ import { MAX_GROUP_PULL_REQUESTS, parsePullRequestLink, prKey } from '@shared/pr
 import { batchPrompt, type BatchPullRequest } from '@shared/batch-prompt';
 import { MAX_PLAN_STEPS, MAX_TITLE_LENGTH, planFromPullRequests, pullRequestStep, type Plan, type PlanStep } from '@shared/plans';
 import type { BatchSendResult } from '../github/pr-group-agents';
-import { checkLine, checksPrompt } from '@shared/agent-text';
+import { checksPrompt } from '@shared/agent-text';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { failedCheckLine } from '../github/check-prompts';
 import { confirmForcePush } from '../git/rebase-actions';
 import { threadComments, threadPlace } from '../github/agent-prompts';
 import { isFailedConclusion } from '../github/ci-queries';
@@ -132,12 +134,16 @@ export async function sendReviewToAgent(plan: Plan, step: PlanStep): Promise<voi
     await planRunner.followUp(plan.id, step.id, reviewFixPrompt(pr), `Fixing the review comments on #${pr.number}`);
 }
 
-/** Sends the failed checks of the pull request of a step to the agent of the step. Each GitHub Actions job gets its saved log. */
+/**
+ * Sends the failed checks of the pull request of a step to the agent of the step. Each GitHub Actions job gets its saved
+ * log, or the end of its log for an agent on an SSH host.
+ */
 export async function sendChecksToAgent(plan: Plan, step: PlanStep, headSha: string): Promise<void> {
     const target = targetOf(step);
     const failed = (await api.github.checks(target, headSha)).filter(check => isFailedConclusion(check.conclusion));
     if (failed.length === 0) throw new Error('No check fails now. The checks possibly ran again.');
-    const lines = await Promise.all(failed.map(async check => checkLine(check, check.isActions ? await api.github.saveJobLog(target, check.id) : undefined)));
+    const onHost = !!step.worktreePath && isRemoteWorkspacePath(step.worktreePath);
+    const lines = await Promise.all(failed.map(check => failedCheckLine(target, check, onHost)));
     await planRunner.followUp(plan.id, step.id, `${checksPrompt(lines)}\n${PUSH}`, `Fixing the failed checks on #${step.pr?.number}`);
 }
 

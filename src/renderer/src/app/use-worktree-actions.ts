@@ -56,6 +56,7 @@ import {
 import { saveCompareGroup } from '../compare/compare-cache';
 import { budgetWaitForAgents } from '../usage-budget';
 import { startRebase } from '../git/rebase-actions';
+import { knownRemoteOf, saveKnownRemote } from '../hosts/known-remotes';
 
 const api = window.shipwarden;
 
@@ -444,9 +445,9 @@ export function useWorktreeActions(options: Options) {
     };
 
     /**
-     * True when the "origin" remote of the folder is the repository. The result stays in the cache. Undefined when
-     * ShipWarden could not check the folder: the folder is on an SSH host that is not connected, and the cache does not
-     * know its remote.
+     * True when the "origin" remote of the folder is the repository. The result stays in the cache. A folder on an SSH
+     * host that is not connected uses the last known remote of the folder. Undefined when ShipWarden could not check the
+     * folder: its host is not connected, and ShipWarden never read its remote.
      */
     const isCloneOf = async (repoPath: string, repo: RepoRef): Promise<boolean | undefined> => {
         const queryKey = [...keyRoots.repoOf, repoPath];
@@ -457,13 +458,20 @@ export function useWorktreeActions(options: Options) {
             const status = (await loadHostList().catch(() => undefined))?.find(item => item.config.id === host);
             return !!status && status.connection !== 'connected';
         };
-        if (host && (await hostDown())) return undefined;
+        // A folder on a host that is not connected uses its last known remote. So a folder that is not a clone does not
+        // stop the work on a clone of this Mac.
+        const offline = (): boolean | undefined => {
+            const saved = knownRemoteOf(repoPath);
+            return saved === undefined ? undefined : sameRepoRef(saved, repo);
+        };
+        if (host && (await hostDown())) return offline();
         const remote = await queryClient.fetchQuery({ queryKey, queryFn: () => api.github.repoOf(repoPath) }).catch(() => null);
         // The main process gives no remote when the host does not answer. Then the cache must not keep "no remote".
         if (!remote && host && (await hostDown())) {
             queryClient.removeQueries({ queryKey, exact: true });
-            return undefined;
+            return offline();
         }
+        if (host) saveKnownRemote(repoPath, remote);
         return sameRepoRef(remote, repo);
     };
 
