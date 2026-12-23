@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { addToQueue, changeQueueSettings, EMPTY_QUEUE, START_GRACE_MS, type QueueItem, type QueueState } from '@shared/task-queue';
+import { AgentStartError, addToQueue, changeQueueSettings, EMPTY_QUEUE, START_GRACE_MS, type QueueItem, type QueueState } from '@shared/task-queue';
 import type { Task } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_PLACE_MS } from '@shared/host-wait';
@@ -29,6 +29,8 @@ let now: number;
 let sessions: TerminalSession[];
 let started: string[];
 let fail: Set<string>;
+/** The tasks whose worktree is ready, but whose agent does not start. */
+let failAgent: Set<string>;
 let queue: HeadlessQueue;
 /** True while the SSH hosts are offline. */
 let offline: boolean;
@@ -43,6 +45,7 @@ beforeEach(async () => {
     sessions = [];
     started = [];
     fail = new Set();
+    failAgent = new Set();
     offline = false;
     starts = [];
     queue = new HeadlessQueue({
@@ -55,6 +58,7 @@ beforeEach(async () => {
             starts.push({ branch, reuse });
             if (item.repoPath === REMOTE && fail.has(item.id)) offline = true;
             if (fail.has(item.id)) throw new Error('git refused the branch.');
+            if (failAgent.has(item.id)) throw new AgentStartError(new Error('The agent stopped at its start.'), branch ?? `${item.id}-local`);
             started.push(item.id);
             const session: TerminalSession = {
                 id: `s-${item.id}`,
@@ -182,6 +186,24 @@ describe('HeadlessQueue on an SSH host', () => {
         await queue.tick();
         expect(starts.at(-1)).toEqual({ branch: 'a-branch', reuse: true });
         expect((await itemA())?.status).toBe('running');
+    });
+
+    it('uses the worktree again when only the agent did not start, on a host and on this Mac', async () => {
+        failAgent = new Set(['a', 'b']);
+        await store.save(mixed(['a', 'b'], 2));
+        await queue.start();
+        await queue.tick();
+        const failed = (await store.get()).items;
+        expect(failed.find(item => item.id === 'a')).toMatchObject({ attempts: 1, startBranch: 'a-branch', error: 'The agent stopped at its start.' });
+        expect(failed.find(item => item.id === 'b')).toMatchObject({ attempts: 1, startBranch: 'b-local', error: 'The agent stopped at its start.' });
+        failAgent.clear();
+        now += 10 * 60_000;
+        await queue.tick();
+        expect(starts.slice(2)).toEqual([
+            { branch: 'a-branch', reuse: true },
+            { branch: 'b-local', reuse: true }
+        ]);
+        expect(started).toEqual(['a', 'b']);
     });
 
     it('uses the worktree of a start that the last process did not end', async () => {

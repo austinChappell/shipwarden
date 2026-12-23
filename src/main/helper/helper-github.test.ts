@@ -21,23 +21,21 @@ function setup(check: HostRepoRefs['check']) {
 describe('helperGitHub', () => {
     it('reads nothing when the remote of a host is not the saved repository', async () => {
         const { github, api } = setup(() => Promise.reject(new Error('The "origin" remote is different.')));
-        await expect(api.branchSummaries(REPO)).rejects.toThrow('origin');
+        await expect(api.checkHostRepo(WORKTREE, REPO)).rejects.toThrow('origin');
         await expect(api.checks(WORKTREE, REPO, 'abc')).rejects.toThrow('origin');
         await expect(api.jobLog(WORKTREE, REPO, 1)).rejects.toThrow('origin');
-        expect(github.branchSummaries).not.toHaveBeenCalled();
         expect(github.checks).not.toHaveBeenCalled();
         expect(github.jobLog).not.toHaveBeenCalled();
     });
 
     it('uses the saved repository for a host, and checks it with the project repository', async () => {
         const { github, checked, api } = setup(async () => SAVED);
-        await api.branchSummaries(REPO);
+        await api.checkHostRepo(WORKTREE, REPO);
         await api.checks(WORKTREE, REPO, 'abc');
         expect(checked.mock.calls).toEqual([
-            [REPO, REPO],
+            [WORKTREE, REPO],
             [WORKTREE, REPO]
         ]);
-        expect(github.branchSummaries).toHaveBeenCalledWith(REPO);
         expect(github.checks).toHaveBeenCalledWith(SAVED, 'abc');
     });
 

@@ -57,6 +57,8 @@ const hosts = {
     down: async (path: string) => (path.startsWith('sw-ssh://') ? hostWait : undefined)
 };
 
+const checkHostRepo = vi.fn(async (_path: string, _repo: string | undefined) => undefined);
+
 beforeEach(async () => {
     folder = await mkdtemp(path.join(os.tmpdir(), 'headless-engine-'));
     store = new AutomationStore(path.join(folder, 'automations'), path.join(folder, 'runs.json'), async () => undefined);
@@ -65,6 +67,7 @@ beforeEach(async () => {
     sessions = [];
     notes = [];
     hostWait = undefined;
+    checkHostRepo.mockReset();
     const started: unknown[] = [];
     const prompts: unknown[] = [];
     agents = {
@@ -88,6 +91,7 @@ beforeEach(async () => {
         places: async () => [{ repo: '/repo', worktree: { path: '/repo-wt', branch: 'fix-login', isMain: false } }],
         agents,
         hosts,
+        checkHostRepo,
         http: async () => ({ status: 200, statusText: 'OK', body: '{"ok":true}', truncated: false }),
         notify: (title, body) => notes.push(`${title}: ${body}`),
         onPending: run => notes.push(`pending ${run.id}`),
@@ -274,6 +278,7 @@ describe('HeadlessEngine start', () => {
             places: async () => [],
             agents,
             hosts,
+            checkHostRepo,
             http,
             notify: () => undefined,
             now: () => now
@@ -366,6 +371,43 @@ describe('HeadlessEngine on an SSH host', () => {
     });
 });
 
+describe('HeadlessEngine pull requests of a host', () => {
+    const REPO = 'sw-ssh://build-1/home/me/src/api';
+    const WORKTREE = 'sw-ssh://build-1/home/me/wt/fix';
+    const failCi = async () => {
+        const watcher = new HeadlessEngine({
+            store,
+            settings: async () => settings,
+            places: async () => [{ repo: REPO, worktree: { path: WORKTREE, branch: 'fix-login', isMain: false } }],
+            agents,
+            hosts,
+            checkHostRepo,
+            http: async () => ({ status: 200, statusText: 'OK', body: '', truncated: false }),
+            notify: (title, body) => notes.push(`${title}: ${body}`),
+            now: () => now
+        });
+        const actions = [{ type: 'sendToAgent' as const, prompt: 'CI failed on {{pr.title}}' }];
+        await store.save(automation({ id: 'fix-ci', trigger: { type: 'ci.failed' }, binding: { repos: [REPO] }, actions }));
+        await watcher.start();
+        await watcher.onSummaries({ [REPO]: { 'fix-login': summary('PENDING') } });
+        await watcher.onSummaries({ [REPO]: { 'fix-login': summary('FAILURE') } });
+        await watcher.stop();
+        return (await store.runState()).runs[0];
+    };
+
+    it('fails the run with the reason when the "origin" remote is a different repository', async () => {
+        checkHostRepo.mockRejectedValue(new Error('The "origin" remote is org/private.'));
+        expect(await failCi()).toMatchObject({ status: 'failed', detail: expect.stringContaining('org/private') });
+        expect(checkHostRepo).toHaveBeenCalledWith(WORKTREE, REPO);
+        expect(agents.prompts).toEqual([]);
+    });
+
+    it('sends the prompt when the remote is the saved repository', async () => {
+        expect((await failCi()).status).toBe('done');
+        expect(agents.prompts).toHaveLength(1);
+    });
+});
+
 describe('HeadlessEngine checks of a host', () => {
     it('gives the log to the agent, and not to an HTTP request', async () => {
         const REPO = 'sw-ssh://build-1/home/me/src/api';
@@ -378,6 +420,7 @@ describe('HeadlessEngine checks of a host', () => {
             places: async () => [{ repo: REPO, worktree: { path: WORKTREE, branch: 'fix-login', isMain: false } }],
             agents,
             hosts,
+            checkHostRepo,
             http: async request => {
                 bodies.push(request.body);
                 return { status: 200, statusText: 'OK', body: '', truncated: false };

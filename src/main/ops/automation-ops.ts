@@ -11,13 +11,14 @@ import {
     type AutomationStatus,
     type StationChoice
 } from '@shared/automations';
+import { agentModeLabel } from '@shared/agent-modes';
 import { STATIONS, stationOf, withStation } from '@shared/blueprints';
 import { DraftFailedError, draftAutomation } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { hostPathOf } from './host-paths';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { findUniqueRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** A short text of an automation for a person: the trigger, the actions, the repositories, and the limits. */
 export function automationText(automation: Automation): string {
@@ -140,11 +141,14 @@ function actionLabel(action: AutomationAction): string {
     return ACTION_TYPES.find(item => item.type === action.type)?.label ?? action.type;
 }
 
-/** Returns the text of one action for an approval: its label, the start of its prompt, or the address of its request. */
+/** Returns the text of one action for an approval: its label, its permission mode, the start of its prompt, or the address of its request. */
 function actionDetail(action: AutomationAction): string {
     switch (action.type) {
         case 'sendToAgent':
-        case 'startAgent':
+        case 'startAgent': {
+            const mode = action.mode ? ` in the mode "${agentModeLabel(action.mode)}"` : '';
+            return `${actionLabel(action)}${mode}: "${clip(action.prompt, 160)}"`;
+        }
         case 'runHeadless':
             return `${actionLabel(action)}: "${clip(action.prompt, 160)}"`;
         case 'http':
@@ -215,7 +219,7 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const description = call.text('description')?.trim() ?? '';
         const repos = await call.repos();
         const wanted = (call.input.repo as string[] | undefined)?.map(item => {
-            const repo = findRepo(repos, item);
+            const repo = findUniqueRepo(repos, item);
             if (!repo) throw new CliError('notFound', `No project of ShipWarden has the repository "${item}".`);
             return repo;
         });

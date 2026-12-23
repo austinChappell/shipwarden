@@ -37,7 +37,7 @@ import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
 import { connectionOf, request } from './task-ops';
 import { pullRequestLink } from './pull-request-link';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { findUniqueRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** The plan of the "plan" value. */
 export async function planOf(call: OpCall): Promise<Plan> {
@@ -103,16 +103,8 @@ function repoChoices(repos: readonly string[]): string {
 async function stepRepo(call: OpCall, project: Project | undefined, wanted: string | undefined, required: boolean): Promise<string | undefined> {
     const repos = project?.repos ?? [];
     if (wanted) {
-        const found = findRepo(repos, wanted);
+        const found = findUniqueRepo(repos, wanted, 'the project');
         if (!found) throw new CliError('notFound', `The project has no repository "${wanted}". Its repositories are: ${repoChoices(repos)}.`);
-        const name = wanted.trim().replace(/\/+$/, '');
-        const sameName = found === name ? [] : [...new Set(repos)].filter(repo => basename(repo) === name);
-        if (sameName.length > 1) {
-            throw new CliError(
-                'badRequest',
-                `${sameName.length} repositories of the project have the name "${name}". Give the full path of one: ${sameName.join(', ')}.`
-            );
-        }
         return found;
     }
     if (!required) return undefined;

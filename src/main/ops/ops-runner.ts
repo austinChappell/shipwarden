@@ -224,6 +224,21 @@ export function findRepo(repos: readonly string[], wanted: string): string | und
 }
 
 /**
+ * Finds a repository by its path or its folder name, as `findRepo`. A folder name can be on this Mac and on SSH hosts at
+ * the same time, so a name that two repositories have gives an error with their full paths. `place` tells where the
+ * repositories are, for the error.
+ * @throws A `CliError` when the folder name is not unique.
+ */
+export function findUniqueRepo(repos: readonly string[], wanted: string, place = 'the projects'): string | undefined {
+    const found = findRepo(repos, wanted);
+    const name = wanted.trim().replace(/\/+$/, '');
+    if (!found || found === name) return found;
+    const sameName = [...new Set(repos)].filter(repo => basename(repo) === name);
+    if (sameName.length === 1) return found;
+    throw new CliError('badRequest', `${sameName.length} repositories of ${place} have the name "${name}". Give the full path of one: ${sameName.join(', ')}.`);
+}
+
+/**
  * One call of an operation: its spec, its checked input, and the helpers that the handlers share. The helpers select
  * the worktree, ask for the approval, and send requests to the page.
  */

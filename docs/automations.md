@@ -651,8 +651,9 @@ The command `shipwarden project list` shows the path.
   place. When the host connects again, more agents than the limit can work for a time.
 - In a prompt, `{{checks}}` has the end of the log of each failed GitHub Actions job. An agent on the host cannot read a
   log file on this Mac. The other actions, for example an HTTP request, get the link of each check and no log text.
-- ShipWarden reads the pull requests and the checks only when the "origin" remote on the host is the repository that
-  ShipWarden saved. When the remote is different, a CI failure starts no run.
+- An agent on a host gets the data of a pull request or its checks only when the "origin" remote on the host is the
+  repository that ShipWarden saved. When the remote is different, or ShipWarden has no saved repository, the run fails
+  and shows the reason. The window still shows the pull requests and their checks.
 - `shipwarden automation save` refuses a repository on a host that is in no project.
 
 ## While ShipWarden is closed

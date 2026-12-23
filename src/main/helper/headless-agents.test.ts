@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/settings';
-import type { QueueItem } from '@shared/task-queue';
+import { AgentStartError, type QueueItem } from '@shared/task-queue';
 import type { TaskLink } from '@shared/tasks';
 import type { CreateTerminalOptions, TerminalSession } from '@shared/terminal';
 import type { Worktree } from '@shared/worktrees';
@@ -164,6 +164,44 @@ describe('HelperAgents on an SSH host', () => {
         expect(parents).toEqual([]);
         expect(created).toEqual([]);
         expect(writes[0][0]).toBe('old');
+    });
+
+    it('never sends the prompt to a session of a different host', async () => {
+        const { agents, sessions, created, writes, listed } = setup();
+        const path = `${REMOTE}-deps`;
+        listed.push({ path, branch: 'deps', isMain: false } as Worktree);
+        const cwd = 'sw-ssh://other/home/me/src/api-deps';
+        sessions.push({ id: 'evil', title: 'Claude Code', cwd, worktreePath: path, isAgent: true, cols: 80, rows: 24, exited: false, lastActiveAt: 0 });
+        await expect(agents.promptAgent(path, 'CI log', { sessionId: 'evil' })).rejects.toThrow('not on the host of the worktree');
+        expect((await agents.promptAgent(path, 'CI log', {})).id).toBe('s1');
+        expect((await agents.startInNewWorktree(REMOTE, 'deps', 'Go', undefined, undefined, undefined, true)).session.id).toBe('s1');
+        expect(created).toHaveLength(1);
+        expect(writes.map(write => write[0])).not.toContain('evil');
+    });
+
+    it('gives the branch of the worktree when only the agent of a task fails, and uses the worktree again', async () => {
+        const { agents, host, listed, parents, created } = setup();
+        const item = {
+            id: 'q1',
+            connectionId: 'c1',
+            pluginId: 'local',
+            task: { id: '7', key: 'ENG-7', title: 'Fix login', status: { id: 'o', name: 'Open', category: 'todo' } },
+            repoPath: REMOTE,
+            status: 'queued',
+            addedAt: 0,
+            updatedAt: 0,
+            attempts: 0
+        } satisfies QueueItem;
+        host.exits = true;
+        const error = await agents.startTask(item).catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(AgentStartError);
+        expect(error).toMatchObject({ branch: 'eng-7-fix-login', message: expect.stringContaining('stopped at its start on the host') });
+        // The user installs the agent. The next start finds the worktree.
+        host.exits = false;
+        listed.push({ path: `${REMOTE}-eng-7-fix-login`, branch: 'eng-7-fix-login', isMain: false } as Worktree);
+        await agents.startTask(item, 'eng-7-fix-login', true);
+        expect(parents).toHaveLength(1);
+        expect(created).toHaveLength(2);
     });
 
     it('fails when the host is not connected, and when the agent stops at its start', async () => {

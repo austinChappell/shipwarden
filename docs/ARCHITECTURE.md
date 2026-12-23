@@ -950,7 +950,8 @@ The user guide and the file format are in [automations.md](automations.md).
   With `'idle'`, `idleMinutes` without work finishes it. An agent that exits finishes the item in both modes, after
   `START_GRACE_MS` for a new session.
 - **Failures.** A failed start goes to the end of the queue with its error and waits `RETRY_DELAY_MS`. After
-  `MAX_START_ATTEMPTS`, the item gets the status "failed".
+  `MAX_START_ATTEMPTS`, the item gets the status "failed". When the worktree is ready and only the agent fails, the
+  start throws an `AgentStartError`. The item then keeps the branch, and the next start uses the same worktree.
 - **Store.** `QueueStore` (main process) keeps `task-queue.json` in the app data folder (`queue:get`, `queue:save`). The
   page is the only writer while the app holds the automation lock. The background helper writes it while it holds the
   lock. `changeQueue` (`src/renderer/src/queue/queue-queries.ts`) applies a scheduler function to the

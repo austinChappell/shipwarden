@@ -33,15 +33,12 @@ export function registerGitHubIpc({
     // Each call goes to the provider of its target: Azure DevOps for a worktree with an Azure Repos remote or for an
     // Azure reference, else GitHub.
     const host = (target: RepoTarget) => reviewProviders.for(target);
-    // A write, or a read whose result can go to the host, uses only the saved repository of the project repository for a
-    // path on an SSH host. A process on the host can change the "origin" remote.
+    // A write with the code host token of this Mac for a path on an SSH host uses only the saved repository of the
+    // project repository. A process on the host can change the "origin" remote. The reads for the window have no check. The
+    // automation engine calls `githubCheckHostRepo` before their data goes to an agent on the host.
     const checkHostRepo = (target: unknown) => hostRepoRefs.checkTarget(target, worktree => projectWorktrees.repoOf(worktree));
     ipcMain.handle(IpcChannels.githubStatus, (_event, root: string) => reviewProviders.branchStatus(root));
-    ipcMain.handle(IpcChannels.githubBranchSummaries, async (_event, repoPath: string) => {
-        // The automations can put the data of the pull requests into the prompt of an agent on the host.
-        await checkHostRepo(repoPath);
-        return reviewProviders.branchSummaries(repoPath);
-    });
+    ipcMain.handle(IpcChannels.githubBranchSummaries, (_event, repoPath: string) => reviewProviders.branchSummaries(repoPath));
     ipcMain.handle(IpcChannels.githubMergedBranches, (_event, repoPath: string) => reviewProviders.mergedBranches(String(repoPath)));
     ipcMain.handle(IpcChannels.githubCheckHostRepo, (_event, root: unknown) => checkHostRepo(root));
     ipcMain.handle(IpcChannels.githubCreatePullRequest, async (_event, root: string, request: NewPullRequest) => {

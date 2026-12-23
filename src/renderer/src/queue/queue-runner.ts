@@ -2,6 +2,7 @@ import type { AgentMode } from '@shared/agent-modes';
 import type { AgentUpdate } from '@shared/agents';
 import type { BranchSummary } from '@shared/github';
 import {
+    AgentStartError,
     finishReason,
     markFinished,
     markStarted,
@@ -182,9 +183,9 @@ export class QueueRunner {
     private async start(context: QueueRunnerContext, item: QueueItem): Promise<void> {
         try {
             // The item keeps the branch before a start on a host, so the next try finds the worktree that the host made.
-            const branch = isRemoteWorkspacePath(item.repoPath)
-                ? (item.startBranch ?? (await context.actions.suggestTaskBranch(item.task, item.repoPath)).branch)
-                : undefined;
+            const branch =
+                item.startBranch ??
+                (isRemoteWorkspacePath(item.repoPath) ? (await context.actions.suggestTaskBranch(item.task, item.repoPath)).branch : undefined);
             if (branch) await changeQueue(state => markStartBranch(state, item.id, branch));
             const { worktree, session } = await context.actions.startTaskQuietly(
                 item.task,
@@ -212,7 +213,9 @@ export class QueueRunner {
                 return;
             }
             console.warn(`[queue] ${item.task.key ?? item.task.title} did not start: ${errorText(error)}`);
-            await changeQueue(state => markStartFailed(state, item.id, errorText(error), Date.now()));
+            // The worktree is from this item. The next start uses it.
+            const keptBranch = error instanceof AgentStartError ? error.branch : undefined;
+            await changeQueue(state => markStartFailed(state, item.id, errorText(error), Date.now(), keptBranch));
         }
     }
 }

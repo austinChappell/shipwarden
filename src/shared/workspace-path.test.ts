@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { isHostId, isRemoteWorkspacePath, isWorkspacePathKey, LOCAL_HOST, parseWorkspacePath, pathOnHost, remoteHostOf, workspacePath } from './workspace-path';
+import {
+    isHostId,
+    isRemoteWorkspacePath,
+    isWorkspacePathKey,
+    LOCAL_HOST,
+    onSameHost,
+    parseWorkspacePath,
+    pathOnHost,
+    remoteHostOf,
+    workspacePath
+} from './workspace-path';
 
 describe('parseWorkspacePath', () => {
     it('keeps a local path as it is', () => {
@@ -79,5 +89,13 @@ describe('isWorkspacePathKey, remoteHostOf, and pathOnHost', () => {
         expect(remoteHostOf('sw-ssh://bad host/x')).toBeUndefined();
         expect(pathOnHost('sw-ssh://build-1/home/me/api')).toBe('/home/me/api');
         expect(pathOnHost('/Users/me/app')).toBe('/Users/me/app');
+    });
+
+    it('compares the hosts of two paths', () => {
+        expect(onSameHost('/a', '/b')).toBe(true);
+        expect(onSameHost('sw-ssh://a/x', 'sw-ssh://a/y')).toBe(true);
+        expect(onSameHost('sw-ssh://a/x', 'sw-ssh://b/x')).toBe(false);
+        expect(onSameHost('/x', 'sw-ssh://a/x')).toBe(false);
+        expect(onSameHost('/x', 'sw-ssh://bad host/x')).toBe(false);
     });
 });

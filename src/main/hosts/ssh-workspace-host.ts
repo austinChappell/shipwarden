@@ -695,6 +695,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 const sessionEnv = agentKey ? { ...env, [AGENT_KEY_ENV]: agentKey } : env;
                 return this.whileWaiting(async () => {
                     const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
+                    if (!session) throw new Error(`The host "${this.options.name}" gave a session with a path that is not on this host.`);
                     if (this.belongsToOther(session.id)) {
                         throw new Error(`The host "${this.options.name}" gave the ID of a session that is not on this host.`);
                     }
@@ -946,9 +947,19 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return workspacePath({ host: this.id, path: file });
     }
 
-    /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. The transcript is a path too. */
-    private toApp(session: TerminalSession): TerminalSession {
-        const uri = (path: string) => this.toAppPath(path);
+    /**
+     * Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. The transcript is a path too.
+     * The values come from the host. So the function returns undefined for a session with a folder or a worktree that is not
+     * an absolute path, for example a `sw-ssh://` path of a different host. Else the session looks like an agent of that
+     * host, and it gets the prompts for that host.
+     */
+    private toApp(session: TerminalSession): TerminalSession | undefined {
+        const absolute = (value: unknown) => typeof value === 'string' && value.startsWith('/');
+        if (!absolute(session.cwd) || (session.worktreePath && !absolute(session.worktreePath))) {
+            console.warn(`[hosts] "${this.options.name}" listed the session ${session.id} with a path that is not on the host. The app ignores it.`);
+            return undefined;
+        }
+        const uri = (path: string) => workspacePath({ host: this.id, path });
         const { agentTranscript, ...rest } = session;
         const transcript = this.toAppTranscript(agentTranscript);
         return {
@@ -959,6 +970,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
             ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
             ...(transcript ? { agentTranscript: transcript } : {})
         };
+    }
+
+    /** Returns the sessions of a list of the host, as the app keeps them. See `toApp`. */
+    private toAppSessions(sessions: readonly TerminalSession[]): TerminalSession[] {
+        return sessions.flatMap(session => this.toApp(session) ?? []);
     }
 
     /**
@@ -1215,10 +1231,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private async listAll(): Promise<TerminalSession[]> {
         // The last known sessions already have the sw-ssh:// paths.
         const lists = await Promise.all([
-            this.client.list().then(list => list.map(session => this.toApp(session))),
+            this.client.list().then(list => this.toAppSessions(list)),
             ...[...this.outdated].map(daemon =>
                 daemon.list().then(
-                    list => list.map(session => this.toApp(session)),
+                    list => this.toAppSessions(list),
                     () => [...this.sessions.values()].filter(session => this.outdatedOwners.get(session.id) === daemon)
                 )
             )
@@ -1335,7 +1351,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     this.outdatedOwners.set(session.id, daemon);
                     this.outdatedBuilds.set(session.id, socket.buildId);
                 }
-                sessions.push(...listed.map(session => this.toApp(session)));
+                sessions.push(...this.toAppSessions(listed));
             } catch (error) {
                 daemon?.close();
                 if (this.channel !== opened) break;
@@ -1391,7 +1407,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             );
             this.setClock(this.hello, sentAt);
             // After the clock: the sessions have times of the host.
-            const sessions = hostSessions.map(session => this.toApp(session));
+            const sessions = this.toAppSessions(hostSessions);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
             const outdated = await this.discoverOutdated(this.hello, token, opened);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');

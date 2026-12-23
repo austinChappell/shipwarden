@@ -31,6 +31,7 @@ import { describeCondition, httpVariables, renderTemplate, type HttpResponse } f
 import type { CheckRun } from './github';
 import type { RemoteAutomationRun } from './remote';
 import type { ProviderUsage } from './usage';
+import { isRemoteWorkspacePath } from './workspace-path';
 
 /** A run that waits for a busy agent fails after this time. */
 export const HOLD_LIMIT_MS = 12 * 3600_000;
@@ -85,6 +86,23 @@ export function runHostPath(automation: Pick<Automation, 'actions' | 'conditions
         usesVariable(automation, 'checks') ||
         usesVariable(automation, 'pr.summary');
     return needsHost ? (event.worktreePath ?? event.repoPath ?? automation.binding.repos?.[0]) : undefined;
+}
+
+/** The actions that send a prompt to an agent. */
+const AGENT_ACTIONS: ReadonlySet<ActionType> = new Set(['sendToAgent', 'startAgent', 'runHeadless']);
+
+/**
+ * Returns the path on an SSH host whose agent can get data of a pull request from the run, or undefined. A process on the
+ * host can change the "origin" remote, and then the pull request is of a different repository. So the engine compares the
+ * remote of the path with the saved repository before such a run. When they are different, the run fails with the reason.
+ */
+export function pullRequestHostPath(automation: Pick<Automation, 'actions' | 'conditions'>, event: AutomationEvent): string | undefined {
+    const path = event.worktreePath ?? event.repoPath;
+    if (!event.pr || !path || !isRemoteWorkspacePath(path)) return undefined;
+    // An agent on the host writes the summary, also when no action sends a prompt.
+    if (usesVariable(automation, 'pr.summary')) return path;
+    const prompts = flattenActions(automation.actions).some(action => AGENT_ACTIONS.has(action.type));
+    return prompts && ['pr.', 'comment.', 'checks'].some(name => usesVariable(automation, name)) ? path : undefined;
 }
 
 /**

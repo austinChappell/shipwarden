@@ -234,6 +234,8 @@ branch, or a name. See [remote-hosts.md](remote-hosts.md).
 - `plan step add` and `plan step update` accept the `sw-ssh://` key as `--repo`. When the Mac and a host both have a
   clone with the same folder name, a folder name alone gives an error with the full paths. The plan runner waits while
   the host of a step is not connected.
+- The other commands with `--repo`, for example `factory create`, `blueprint apply`, `worktree create`, and `pr list`,
+  give the same error for a folder name that more than one repository has. Give the full path or the `sw-ssh://` key.
 
 ### On an SSH host
 

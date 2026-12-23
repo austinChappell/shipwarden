@@ -4,8 +4,10 @@ import type { HelperAutomationsOptions } from './helper-automations';
 
 /**
  * The GitHub requests of the automations in the background helper. The data of a pull request and its checks can go into
- * the prompt of an agent on an SSH host. A process on the host can change the "origin" remote, so each read for a path on a
- * host first compares the remote with the saved repository. When they are different, the read fails and gives no data.
+ * the prompt of an agent on an SSH host. A process on the host can change the "origin" remote. So the engine calls
+ * `checkHostRepo` before the data of a pull request goes to a host, and `checks` and `jobLog` make the same check: they
+ * compare the remote with the saved repository, and fail when they are different. The summaries have no check, because the
+ * task queue uses them only to find a pull request.
  * `refs` reads the saved repositories again for each request, because the app changes them.
  */
 export function helperGitHub(
@@ -14,10 +16,10 @@ export function helperGitHub(
 ): HelperAutomationsOptions['github'] {
     const repoOf = async (root: string, projectRepo: string | undefined) => (await refs().check(root, projectRepo)) ?? (await github.repoFor(root));
     return {
-        branchSummaries: async root => {
-            await refs().check(root, root);
-            return github.branchSummaries(root);
+        checkHostRepo: async (root, projectRepo) => {
+            await refs().check(root, projectRepo);
         },
+        branchSummaries: root => github.branchSummaries(root),
         checks: async (root, projectRepo, sha) => {
             const repo = await repoOf(root, projectRepo);
             return repo ? github.checks(repo, sha) : [];

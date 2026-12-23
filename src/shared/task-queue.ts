@@ -370,18 +370,31 @@ export function markStarted(state: QueueState, id: string, started: { worktreePa
 }
 
 /**
+ * The error of a start that made the worktree of the item, but whose agent did not start or did not get the prompt. The
+ * next start of the item uses the worktree on `branch`.
+ */
+export class AgentStartError extends Error {
+    constructor(
+        cause: unknown,
+        readonly branch: string
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
+        this.name = 'AgentStartError';
+    }
+}
+
+/**
  * Records a failed start. The item goes to the end of the queue with its error, and waits `RETRY_DELAY_MS`. After
  * `MAX_START_ATTEMPTS` failed starts, the item gets the status "failed" and stays there.
- * The item loses its `startBranch`, because the host answered with an error. With `keepBranch`, the item keeps it: the
- * process does not know if the host made the worktree.
+ * `startBranch` is the branch for the next start: its worktree is from this item, or possibly from it. Without it, the
+ * item loses its branch, because the worktree on it is possibly not from this item.
  */
-export function markStartFailed(state: QueueState, id: string, error: string, now: number, keepBranch = false): QueueState {
+export function markStartFailed(state: QueueState, id: string, error: string, now: number, startBranch?: string): QueueState {
     const item = state.items.find(entry => entry.id === id);
     if (!item || (item.status !== 'starting' && item.status !== 'queued')) return state;
     const attempts = item.attempts + 1;
-    // After an answer of the host, a worktree with this branch is possibly not from this item. The next start must not use it.
-    const { startBranch, ...others } = item;
-    const rest: QueueItem = keepBranch && startBranch !== undefined ? { ...others, startBranch } : others;
+    const { startBranch: _startBranch, ...others } = item;
+    const rest: QueueItem = startBranch !== undefined ? { ...others, startBranch } : others;
     const failed: QueueItem =
         attempts >= MAX_START_ATTEMPTS
             ? { ...rest, status: 'failed', attempts, error, updatedAt: now, finishedAt: now }
@@ -473,7 +486,7 @@ export function finishReason(item: QueueItem, seen: AgentObservation, settings: 
 export function recoverQueue(state: QueueState, now: number): QueueState {
     let next = state;
     for (const item of state.items.filter(entry => entry.status === 'starting')) {
-        next = markStartFailed(next, item.id, 'ShipWarden stopped during the start.', now, true);
+        next = markStartFailed(next, item.id, 'ShipWarden stopped during the start.', now, item.startBranch);
     }
     return next;
 }

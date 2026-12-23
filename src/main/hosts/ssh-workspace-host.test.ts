@@ -1252,6 +1252,23 @@ describe('SshWorkspaceHost', () => {
         expect(host.knownSession('mac-1')).toBeUndefined();
     });
 
+    it('ignores a listed session with a path that is not an absolute path on the host', async () => {
+        const { host } = makeHost();
+        await host.start();
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        const { client } = host as unknown as { client: { list(): Promise<TerminalSession[]> } };
+        const base = { ...session, cwd: '/home/me/wt/fix', worktreePath: '/home/me/wt/fix', isAgent: true };
+        client.list = async () => [
+            { ...base, id: 'good' },
+            { ...base, id: 'other-worktree', worktreePath: 'sw-ssh://B/home/me/wt/fix' },
+            { ...base, id: 'other-folder', cwd: 'sw-ssh://B/home/me/wt/fix' },
+            { ...base, id: 'relative', worktreePath: 'wt/fix' }
+        ];
+        const listed = await host.terminals.list();
+        expect(listed.map(item => [item.id, item.cwd, item.worktreePath])).toEqual([['good', 'sw-ssh://h1/home/me/wt/fix', 'sw-ssh://h1/home/me/wt/fix']]);
+        expect(host.knownSession('other-worktree')).toBeUndefined();
+    });
+
     it('gives the exit of a killed session that comes after the kill', async () => {
         const { host, recorded } = makeHost();
         await host.start();

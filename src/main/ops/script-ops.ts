@@ -2,12 +2,12 @@ import { randomUUID } from 'crypto';
 import { basename } from 'path';
 import type { RepoScript } from '@shared/settings';
 import { CliError } from '../cli/cli-server';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { findUniqueRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** The repository of the "repo" value, else the current repository. */
 async function repoOf(call: OpCall): Promise<string> {
     const wanted = call.text('repo');
-    const repo = wanted ? findRepo(await call.repos(), wanted) : (await call.here())?.repo;
+    const repo = wanted ? findUniqueRepo(await call.repos(), wanted) : (await call.here())?.repo;
     if (repo) return repo;
     throw wanted
         ? new CliError('notFound', `No project of ShipWarden has the repository "${wanted}". Use project.list to get the repositories.`)

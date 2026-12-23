@@ -37,6 +37,7 @@ import {
     actionNeedsHost,
     holdLimitDetail,
     newRunId,
+    pullRequestHostPath,
     runHostPath,
     runHttpAction,
     StopRun,
@@ -246,6 +247,8 @@ export class AutomationEngine {
         send: async (watch, message) => {
             const actions = this.context?.actions;
             if (!actions) throw new Error('The automation engine is not ready.');
+            // The message has data of the pull request. See `pullRequestHostPath`.
+            if (isRemoteWorkspacePath(watch.worktree)) await api.github.checkHostRepo(watch.worktree);
             await actions.promptAgent({ path: watch.worktree }, message, { sessionId: watch.sessionId });
         },
         end: watch => api.mcp.unwatch(watch.id)
@@ -781,6 +784,8 @@ export class AutomationEngine {
             if (run.status !== 'running') await this.update(run.id, { status: 'running', detail: '' });
             // Load the task lists before the actions, so a task lookup reads the cache and the Tasks view has the same data.
             if (looksUpTask(automation, run.event)) await this.hydrateTaskLists(context, automation, run.event);
+            const prPath = pullRequestHostPath(automation, run.event);
+            if (prPath) await api.github.checkHostRepo(prPath);
             const extra = await this.extraVariables(context, automation, run.event);
             const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {

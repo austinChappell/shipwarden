@@ -1,5 +1,6 @@
 import type { BranchSummary } from '@shared/github';
 import {
+    AgentStartError,
     finishReason,
     markFinished,
     markStarted,
@@ -148,7 +149,7 @@ export class HeadlessQueue {
             await this.change(state => markStarting(state, item.id, this.now()));
             try {
                 // The item keeps the branch before a start on a host, so the next try finds the worktree that the host made.
-                const branch = isRemoteWorkspacePath(item.repoPath) ? (item.startBranch ?? (await this.options.taskBranch(item))) : undefined;
+                const branch = item.startBranch ?? (isRemoteWorkspacePath(item.repoPath) ? await this.options.taskBranch(item) : undefined);
                 if (branch) await this.change(current => markStartBranch(current, item.id, branch));
                 const { worktree, session } = await this.options.startTask(item, branch, item.startBranch !== undefined);
                 await this.change(state =>
@@ -164,8 +165,10 @@ export class HeadlessQueue {
                     await this.change(current => markStartWaiting(current, item.id, this.now()));
                     continue;
                 }
+                // The worktree is from this item. The next start uses it.
+                const keptBranch = error instanceof AgentStartError ? error.branch : undefined;
                 this.options.log?.(`${item.task.key ?? item.task.title} did not start: ${errorText(error)}`);
-                await this.change(state => markStartFailed(state, item.id, errorText(error), this.now()));
+                await this.change(state => markStartFailed(state, item.id, errorText(error), this.now(), keptBranch));
             }
         }
     }

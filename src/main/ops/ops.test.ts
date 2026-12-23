@@ -737,7 +737,7 @@ describe('the core operations', () => {
         // A worktree of the Mac: an approval of the Mac must not apply.
         await runFromHost('agent.start', { worktree: 'feature/login' }, `${REMOTE_WORKTREE}/src`);
         // The home folder is on the Mac too.
-        await runFromHost('worktree.create', { branch: 'fix/b', repo: 'api' }, '');
+        await runFromHost('worktree.create', { branch: 'fix/b', repo: 'app' }, '');
         // A worktree on the same host keeps the normal approval.
         await runFromHost('agent.start', {}, `${REMOTE_WORKTREE}/src`);
         expect(approvals).toMatchObject([
@@ -951,6 +951,43 @@ describe('the core operations', () => {
         await run('blueprint.apply', { blueprint: 'stay-informed', repo: [REMOTE_REPO] });
         const applied = saved.slice(2).map(item => (item.value as Automation).binding.repos?.[0]);
         expect(applied).toContain(REMOTE_REPO);
+    });
+
+    it('refuses a folder name that is on this Mac and on a host, and shows the full paths in the approvals of a factory', async () => {
+        const { run, approvals, savedFactories } = setup({ remote: true });
+        const reason = `2 repositories of the projects have the name "api". Give the full path of one: /r/api, ${REMOTE_REPO}.`;
+        await expect(run('factory.create', { name: 'Team', repo: ['api'] })).rejects.toThrow(reason);
+        await expect(run('blueprint.apply', { blueprint: 'stay-informed', repo: ['api'] })).rejects.toThrow(reason);
+        await expect(run('worktree.create', { branch: 'x', repo: 'api' })).rejects.toThrow(reason);
+        await expect(run('script.list', { repo: 'api' })).rejects.toThrow(reason);
+        await expect(run('pr.list', { repo: 'api' })).rejects.toThrow(reason);
+        expect(approvals).toEqual([]);
+        await run('factory.create', { name: 'Team', repo: [REMOTE_REPO] });
+        expect(approvals.at(-1)?.summary).toContain(`for ${REMOTE_REPO}`);
+        await run('factory.update', { factory: 'Team', addRepo: ['/r/api'] });
+        expect(approvals.at(-1)?.summary).toContain('add /r/api');
+        await expect(run('factory.update', { factory: 'Team', removeRepo: ['api'] })).rejects.toThrow('2 repositories of the factory have the name "api"');
+        await run('factory.update', { factory: 'Team', removeRepo: [REMOTE_REPO] });
+        expect(approvals.at(-1)?.summary).toContain(`remove ${REMOTE_REPO}`);
+        expect(savedFactories.at(-1)?.[0].repos).toEqual(['/r/api']);
+        await run('blueprint.apply', { blueprint: 'stay-informed', repo: [REMOTE_REPO] });
+        expect(approvals.at(-1)?.summary).toContain(`in ${REMOTE_REPO}`);
+    });
+
+    it('shows the permission mode of an agent in the approval of a save from a host', async () => {
+        const { runFromHost, approvals } = setup({ remote: true });
+        const value = automation({
+            id: 'own',
+            name: 'Own',
+            binding: { repos: ['/home/me/src/api'] },
+            actions: [
+                { type: 'sendToAgent', prompt: 'Fix it', mode: 'bypassPermissions' },
+                { type: 'sendToAgent', prompt: 'Look' }
+            ]
+        });
+        await runFromHost('automation.save', { automation: JSON.stringify(value) }, REMOTE_WORKTREE);
+        expect(approvals[0].summary).toContain('Send to the agent in the mode "Bypass permissions": "Fix it"');
+        expect(approvals[0].summary).toContain('Send to the agent: "Look"');
     });
 
     it('shows the label rules in the approval of a save from a host', async () => {
@@ -1764,7 +1801,7 @@ describe('the factory and blueprint operations', () => {
     it('creates a factory from a blueprint, and shares the automations that exist', async () => {
         const { run, saved, savedFactories, approvals } = setup({ automations: [automation({ name: 'Fix failed CI' })] });
         const result = await run('blueprint.apply', { blueprint: 'Ticket to pull request', factory: 'Team API', repo: ['api'], careful: true });
-        expect(approvals[0].summary).toContain('Apply the blueprint "Ticket to pull request" in the new factory "Team API" (api).');
+        expect(approvals[0].summary).toContain('Apply the blueprint "Ticket to pull request" in the new factory "Team API" (/r/api).');
         expect(approvals[0].summary).toContain('Share: Fix failed CI.');
         expect(savedFactories[0]).toEqual([expect.objectContaining({ id: 'team-api', name: 'Team API', repos: ['/r/api'] })]);
         const values = saved.map(item => item.value as Automation);
@@ -2377,7 +2414,8 @@ describe('remote repositories and worktrees', () => {
     it('lists the pull requests of a remote repository', async () => {
         const { run } = setup({ remote: true });
         expect(await run('pr.list', { repo: REMOTE_REPO })).toMatchObject({ repository: 'o/app', message: 'No open pull requests in api.' });
-        expect(await run('pr.list', { repo: 'api' })).toMatchObject({ repository: 'o/app' });
+        const only = setup({ repos: ['/r/app', 'sw-ssh://build-1/home/me/src/solo'] });
+        expect(await only.run('pr.list', { repo: 'solo' })).toMatchObject({ repository: 'o/app' });
     });
 
     it('merges and reviews the pull request of a remote worktree after the approval', async () => {

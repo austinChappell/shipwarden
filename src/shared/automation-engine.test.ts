@@ -7,6 +7,7 @@ import {
     decideRun,
     LIMIT_DETAIL,
     pendingRemoteRuns,
+    pullRequestHostPath,
     runHttpAction,
     scheduleEvent,
     waitForAppDetail,
@@ -183,5 +184,25 @@ describe('runHostPath', () => {
         expect(runHostPath({ actions: [{ type: 'startAgent', prompt: 'x' }], binding }, event)).toBe(remote);
         expect(runHostPath({ actions: [{ type: 'notify', title: 'x' }], binding }, event)).toBeUndefined();
         expect(runHostPath({ actions: [{ type: 'notify', title: '{{checks}}' }], binding }, { ...event, worktreePath: `${remote}-wt` })).toBe(`${remote}-wt`);
+    });
+});
+
+describe('pullRequestHostPath', () => {
+    const worktreePath = 'sw-ssh://build-1/home/me/wt/fix';
+    const pr = { number: 7, title: 'Fix login', url: 'https://github.com/o/r/pull/7' } as AutomationEvent['pr'];
+    const send = (prompt: string) => ({ actions: [{ type: 'sendToAgent' as const, prompt }] });
+
+    it('gives the path when an agent on the host gets data of the pull request', () => {
+        for (const name of ['pr.title', 'comment.body', 'checks']) {
+            expect(pullRequestHostPath(send(`{{${name}}}`), { ...event, pr, worktreePath })).toBe(worktreePath);
+        }
+        expect(pullRequestHostPath({ actions: [{ type: 'notify', title: '{{pr.summary}}' }] }, { ...event, pr, worktreePath })).toBe(worktreePath);
+    });
+
+    it('gives nothing for this Mac, for a prompt without the data, and for a notification', () => {
+        expect(pullRequestHostPath(send('{{pr.title}}'), { ...event, pr })).toBeUndefined();
+        expect(pullRequestHostPath(send('{{pr.title}}'), { ...event, worktreePath })).toBeUndefined();
+        expect(pullRequestHostPath(send('Fix it'), { ...event, pr, worktreePath })).toBeUndefined();
+        expect(pullRequestHostPath({ actions: [{ type: 'notify', title: '{{pr.title}}' }] }, { ...event, pr, worktreePath })).toBeUndefined();
     });
 });

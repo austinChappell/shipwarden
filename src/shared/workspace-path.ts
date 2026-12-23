@@ -101,6 +101,11 @@ export function remoteHostOf(pathOrUri: string): string | undefined {
     }
 }
 
+/** Returns true when both paths are on the same host: both on this Mac, or both on one SSH host. */
+export function onSameHost(a: string, b: string): boolean {
+    return isRemoteWorkspacePath(a) === isRemoteWorkspacePath(b) && remoteHostOf(a) === remoteHostOf(b);
+}
+
 /**
  * Returns true when the caller is a worktree on an SSH host and the target is not on the same host, for example a
  * local worktree. An approval in a worktree on a host must not apply to work outside that host.

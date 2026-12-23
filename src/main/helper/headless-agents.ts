@@ -4,10 +4,10 @@ import type { HookSettingsPaths } from '@shared/agents';
 import { branchValues, renderBranchTemplate } from '@shared/branch-template';
 import { agentForRepo, type AppSettings } from '@shared/settings';
 import { branchNameForTask, taskLinkOf, taskPrompt, type Task, type TaskLink } from '@shared/tasks';
-import type { QueueItem } from '@shared/task-queue';
+import { AgentStartError, type QueueItem } from '@shared/task-queue';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import { resolveWorktreeSettings, setupCommand, type CopyIgnoredSettings } from '@shared/worktree-settings';
-import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, onSameHost } from '@shared/workspace-path';
 import type { CreateWorktreeOptions, Worktree } from '@shared/worktrees';
 import type { HeadlessAgents } from '../automations/headless-engine';
 import { remoteSessionCommand } from '../hosts/remote-sessions';
@@ -113,17 +113,24 @@ export class HelperAgents implements HeadlessAgents {
         return helperTaskBranch(item.task, (await this.options.settings()).worktrees.branchTemplate, this.options.username);
     }
 
-    /** Starts an item of the task queue: the worktree on the task branch, the task link, and the agent with the task prompt. */
+    /**
+     * Starts an item of the task queue: the worktree on the task branch, the task link, and the agent with the task prompt.
+     * @throws An `AgentStartError` when the worktree is ready, but the agent did not get the prompt.
+     */
     async startTask(item: QueueItem, branchName?: string, reuse = false): Promise<{ worktree: Worktree; session: TerminalSession }> {
         const branch = branchName ?? (await this.taskBranch(item));
         const { worktree, running } = await this.makeWorktree(item.repoPath, branch, reuse);
-        await this.options.saveTaskLink(worktree.path, taskLinkOf(item.task, item.connectionId, item.pluginId));
-        const session = await this.promptAgent(worktree.path, taskPrompt(item.task, worktree.branch ?? branch), {
-            repoPath: item.repoPath,
-            ...(running ? { sessionId: running.id } : { newSession: true }),
-            ...(item.agentId ? { agentId: item.agentId } : {})
-        });
-        return { worktree, session };
+        try {
+            await this.options.saveTaskLink(worktree.path, taskLinkOf(item.task, item.connectionId, item.pluginId));
+            const session = await this.promptAgent(worktree.path, taskPrompt(item.task, worktree.branch ?? branch), {
+                repoPath: item.repoPath,
+                ...(running ? { sessionId: running.id } : { newSession: true }),
+                ...(item.agentId ? { agentId: item.agentId } : {})
+            });
+            return { worktree, session };
+        } catch (error) {
+            throw new AgentStartError(error, worktree.branch ?? branch);
+        }
     }
 
     /**
@@ -140,8 +147,10 @@ export class HelperAgents implements HeadlessAgents {
         const sessions = target.newSession ? [] : await this.options.terminals.list();
         let session = target.sessionId
             ? sessions.find(item => item.id === target.sessionId && !item.exited)
-            : sessions.find(item => item.worktreePath === worktreePath && item.isAgent && !item.exited);
+            : sessions.find(item => item.worktreePath === worktreePath && onSameHost(item.cwd, worktreePath) && item.isAgent && !item.exited);
         if (target.sessionId && !session) throw new Error('The agent tab closed.');
+        // The input goes to the host of the session, but `checkConnected` checks the host of the worktree.
+        if (session && !onSameHost(session.cwd, worktreePath)) throw new Error('The agent is not on the host of the worktree. It did not get the prompt.');
         const fresh = !session;
         if (!session) {
             session = await this.startAgent(worktreePath, target.repoPath, target.agentId, target.mode, target.model);
@@ -183,7 +192,9 @@ export class HelperAgents implements HeadlessAgents {
         const worktree = reuse ? (await this.options.worktrees.list(repoPath)).find(item => item.branch === branch && !item.isMain) : undefined;
         if (!worktree) return { worktree: await this.createWorktree(repoPath, branch) };
         await this.copyIgnored(await this.options.settings(), repoPath, worktree);
-        const running = (await this.options.terminals.list()).find(item => item.worktreePath === worktree.path && item.isAgent && !item.exited);
+        const running = (await this.options.terminals.list()).find(
+            item => item.worktreePath === worktree.path && onSameHost(item.cwd, worktree.path) && item.isAgent && !item.exited
+        );
         return { worktree, ...(running ? { running } : {}) };
     }
 

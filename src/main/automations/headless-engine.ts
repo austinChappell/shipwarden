@@ -8,6 +8,7 @@ import {
     HEADLESS_TRIGGERS,
     HOLD_LIMIT_MS,
     holdLimitDetail,
+    pullRequestHostPath,
     runHostPath,
     runHttpAction,
     scheduleEvent,
@@ -90,6 +91,8 @@ export interface HeadlessEngineOptions {
     /** The checks of the SSH hosts. A run on a host that is not connected waits. */
     hosts: HostWaits;
     http(request: AutomationHttpRequest): Promise<HttpResponse>;
+    /** Compares the "origin" remote of a path on an SSH host with the saved repository. It rejects when they are different. */
+    checkHostRepo(path: string, repoPath: string | undefined): Promise<void>;
     /** The checks of a commit, and the saved log of an Actions job. Without them, the {{checks}} variable needs the app. */
     checks?: {
         list(worktreePath: string, repoPath: string | undefined, sha: string): Promise<CheckRun[]>;
@@ -327,6 +330,8 @@ export class HeadlessEngine {
                 return;
             }
             if (run.status !== 'running') await store.updateRun(run.id, { status: 'running', detail: '' });
+            const prPath = pullRequestHostPath(automation, run.event);
+            if (prPath) await this.options.checkHostRepo(prPath, run.event.repoPath);
             const extra = await this.checkVariables(automation, run.event);
             const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {

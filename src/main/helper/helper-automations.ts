@@ -29,6 +29,8 @@ export interface HelperAutomationsOptions {
     hosts: HostWaits;
     /** The GitHub requests. Only GitHub repositories give CI events in the helper. */
     github: {
+        /** Compares the "origin" remote of a path on an SSH host with the saved repository. It rejects when they are different. */
+        checkHostRepo(root: string, repo: string | undefined): Promise<void>;
         branchSummaries(root: string): Promise<Record<string, BranchSummary>>;
         /** `repo` is the project repository of the worktree. */
         checks(root: string, repo: string | undefined, sha: string): Promise<CheckRun[]>;
@@ -114,6 +116,7 @@ export class HelperAutomations {
             agents: options.agents,
             hosts: options.hosts,
             http: options.http,
+            checkHostRepo: (path, repo) => options.github.checkHostRepo(path, repo),
             checks: {
                 list: (worktree, repo, sha) => options.github.checks(worktree, repo, sha),
                 saveLog: (worktree, jobId) => options.github.saveJobLog(worktree, jobId),
