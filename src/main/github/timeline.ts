@@ -38,7 +38,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on AutoMergeDisabledEvent { createdAt actor { login } }
           ... on AddedToMergeQueueEvent { createdAt actor { login } }
           ... on RemovedFromMergeQueueEvent { createdAt actor { login } }
-          ... on ReviewDismissedEvent { createdAt actor { login } dismissalMessage review { author { login } } }
+          ... on ReviewDismissedEvent { createdAt actor { login } dismissalMessage previousReviewState review { id author { login } } }
           ... on CrossReferencedEvent {
             createdAt actor { login }
             source { ... on Issue { number title url repository { nameWithOwner } } ... on PullRequest { number title url repository { nameWithOwner } } }
@@ -68,7 +68,8 @@ export interface GraphQlTimelineNode {
     previousRefName?: string;
     currentRefName?: string;
     dismissalMessage?: string | null;
-    review?: { author: { login: string } | null } | null;
+    previousReviewState?: string | null;
+    review?: { id?: string; author: { login: string } | null } | null;
     source?: { number?: number; title?: string; url?: string; repository?: { nameWithOwner: string } } | null;
 }
 
@@ -113,7 +114,14 @@ function mapNode(node: GraphQlTimelineNode): TimelineEvent | null {
         case 'BaseRefChangedEvent':
             return { ...base, kind: 'baseChanged', from: node.previousRefName ?? '', to: node.currentRefName ?? '' };
         case 'ReviewDismissedEvent':
-            return { ...base, kind: 'reviewDismissed', reviewer: node.review?.author?.login ?? null, message: node.dismissalMessage ?? null };
+            return {
+                ...base,
+                kind: 'reviewDismissed',
+                reviewer: node.review?.author?.login ?? null,
+                message: node.dismissalMessage ?? null,
+                reviewId: node.review?.id,
+                previousState: node.previousReviewState ?? undefined
+            };
         case 'CrossReferencedEvent': {
             const source = node.source;
             if (!source?.url || source.number === undefined || !source.repository) return null;

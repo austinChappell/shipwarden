@@ -19,6 +19,32 @@ describe('mapTimeline', () => {
         ]);
     });
 
+    it('keeps the review ID and the state before a dismissal', () => {
+        const nodes: GraphQlTimelineNode[] = [
+            {
+                __typename: 'ReviewDismissedEvent',
+                id: 'd',
+                createdAt: at(1),
+                actor: { login: 'bob' },
+                dismissalMessage: 'New commits',
+                previousReviewState: 'APPROVED',
+                review: { id: 'rev1', author: { login: 'ann' } }
+            }
+        ];
+        expect(mapTimeline(nodes)).toEqual([
+            {
+                id: 'd',
+                createdAt: at(1),
+                actor: 'bob',
+                kind: 'reviewDismissed',
+                reviewer: 'ann',
+                message: 'New commits',
+                reviewId: 'rev1',
+                previousState: 'APPROVED'
+            }
+        ]);
+    });
+
     it('removes the "closed" event of a merge', () => {
         const nodes: GraphQlTimelineNode[] = [
             {
