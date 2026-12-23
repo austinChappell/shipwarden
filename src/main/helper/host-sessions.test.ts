@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_HOST_SETTINGS, type HostConnectionState } from '@shared/hosts';
 import type { TerminalSession } from '@shared/terminal';
 import type { WorkspaceHost } from '../hosts/workspace-host';
 import { HttpError } from '../remote/remote-server';
-import { HostSessions, hostSessionLists, type HostSessionList, type HostSessionSource } from './host-sessions';
+import { findSession, HostSessions, hostSessionLists, type HostSessionList, type HostSessionSource } from './host-sessions';
 
 const session = (id: string): TerminalSession => ({ id, title: 'Claude', cwd: 'sw-ssh://b1/home/me/api', isAgent: true, exited: false });
 const link = (connection: HostConnectionState, id = 'b1') => ({
@@ -66,6 +66,17 @@ describe('HostSessions', () => {
         use('app', () => Promise.reject(new Error('The app did not answer.')));
         expect(await ids(sessions)).toEqual(['r1']);
         expect(() => sessions.checkInput(session('r1'))).toThrow('reconnecting');
+    });
+});
+
+describe('findSession', () => {
+    it('does not ask the hosts for a session on this Mac', async () => {
+        const local = async () => [session('l1')];
+        const hosts = vi.fn(async () => [session('r1')]);
+        expect((await findSession('l1', local, hosts))?.id).toBe('l1');
+        expect(hosts).not.toHaveBeenCalled();
+        expect((await findSession('r1', local, hosts))?.id).toBe('r1');
+        expect(await findSession('x', local, hosts)).toBeUndefined();
     });
 });
 

@@ -84,6 +84,7 @@ describe('RemoteServer', () => {
                 version: '1.2.3',
                 snapshot: async () => ({ projects: [], agents: [] }),
                 sessions: async () => [agent, shell],
+                session: async id => [agent, shell].find(item => item.id === id),
                 replay: async () => ({ data: 'hello \x1b[32mworld\x1b[0m', seq: 1 }),
                 write: (id, data) => writes.push([id, data]),
                 approvePullRequest: async (...args) => {

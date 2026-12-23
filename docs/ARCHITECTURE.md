@@ -2166,7 +2166,8 @@ default) runs the phone server in a background helper. The page asks before it t
     While the app is open, the list, the replay, and the input go through the app (`hostSessions`, `hostReplay`, and
     `hostWrite`). The app sends the events of these sessions to the helper (`RemoteControl.hosts`), so the screens and
     "Agent needs input" work. While the app is closed, the helper uses its own connections. During the handover, the
-    phone shows the last known sessions, and input gets 409.
+    phone shows the last known sessions, and input gets 409. The input and a new screen find their session with
+    `findSession`, which reads the sessions of the Mac first. So a slow host does not delay an agent on the Mac.
   - **App without a window.** The app then has the hosts, but no page can start an agent. A start on a host gets 503. A
     start on this Mac runs in the helper.
   - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.

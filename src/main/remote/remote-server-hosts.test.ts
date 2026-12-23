@@ -21,6 +21,7 @@ describe('RemoteServer with an agent on an SSH host', () => {
     let connected: boolean;
     const push = vi.fn(async () => undefined);
     const write = vi.fn();
+    const sessions = vi.fn(async () => [session]);
     const closes: (() => void)[] = [];
 
     beforeEach(async () => {
@@ -38,7 +39,8 @@ describe('RemoteServer with an agent on an SSH host', () => {
             backend: {
                 macName: () => 'Mac',
                 version: '1',
-                sessions: async () => [session],
+                sessions,
+                session: async (id: string) => (id === session.id ? session : undefined),
                 replay: () => replay(),
                 write,
                 checkInput: async () => {
@@ -136,6 +138,13 @@ describe('RemoteServer with an agent on an SSH host', () => {
         connected = false;
         expect(await input()).toBe(409);
         expect(write).toHaveBeenCalledExactlyOnceWith('r1', 'yes');
+    });
+
+    it('does not read the full list, which waits for all hosts, for a screen or an input', async () => {
+        const screen = openScreen();
+        await vi.waitFor(() => expect(screen.text()).toBe('first'));
+        expect(await input()).toBe(200);
+        expect(sessions).not.toHaveBeenCalled();
     });
 
     it('sends one notification for a wait that started before the connect of the host', async () => {

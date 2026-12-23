@@ -55,7 +55,7 @@ import { helperGitHub, originRepo } from './helper-github';
 import { HelperHosts, helperLocalHost } from './helper-hosts';
 import { HelperPlaces, helperSessionHost, helperTerminals } from './helper-workspaces';
 import { HelperServer } from './helper-server';
-import { HostSessions, hostSessionLists } from './host-sessions';
+import { findSession, HostSessions, hostSessionLists } from './host-sessions';
 import { helperSocketPath } from './protocol';
 
 const [userData, version = 'unknown'] = process.argv.slice(2);
@@ -464,6 +464,10 @@ const remote: RemoteServer = new RemoteServer({
                   })
                 : ownSnapshot.build(),
         sessions: async () => (await phoneSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
+        session: async id => {
+            const session = await findSession(id, localSessions, () => hostSessions.list());
+            return session && { ...session, ...terminalSizes.get(id) };
+        },
         replay: id => (hostSessions.has(id) ? hostSessions.replay(id) : terminals.replay(id)),
         write: (id, data) => (hostSessions.has(id) ? hostSessions.write(id, data) : terminals.write(id, data)),
         checkInput: async session => hostSessions.checkInput(session),

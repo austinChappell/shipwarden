@@ -95,7 +95,7 @@ import { ensureTlsIdentity } from './remote/tls-identity';
 import { connectHelper, releaseHelperHosts } from './helper/helper-link';
 import { helperPlist, LaunchAgent } from './helper/launch-agent';
 import { HELPER_LABEL, helperSocketPath } from './helper/protocol';
-import { checkHostInput, hostSessionLists, type HostSessionEvents } from './helper/host-sessions';
+import { checkHostInput, findSession, hostSessionLists, type HostSessionEvents } from './helper/host-sessions';
 import { RemoteControl } from './helper/remote-control';
 import { BrowserViews } from './browser/browser-views';
 import { ScreenshotService } from './screenshots/screenshot-service';
@@ -608,6 +608,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     /** Approves a pull request for the phone. The worktree must be a worktree of a project. */
     async function approveForPhone(worktreePath: string, number: number, headSha: string, body: string): Promise<void> {
         const worktree = await projectWorktrees.check(worktreePath);
+        // A process on an SSH host can change the "origin" remote, so the approval uses only the saved repository.
+        await hostRepoRefs.checkTarget(worktree, path => projectWorktrees.repoOf(path));
         await (await reviewProviders.for(worktree)).submitReview(worktree, number, headSha, 'APPROVE', body, []);
         remoteSnapshot.invalidate();
     }
@@ -725,6 +727,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 snapshot: () => remoteSnapshot.build(),
                 // The size from the page is newer than the size of an older PTY host, which has none.
                 sessions: async () => (await terminalSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
+                session: async id => {
+                    const session = await findSession(id, async () => shellAgents.annotate(await localSessions()), terminalSessions);
+                    return session && { ...session, ...terminalSizes.get(id) };
+                },
                 replay: id => hosts.ofSession(id).terminals.replay(id),
                 write: (id, data) => hosts.ofSession(id).terminals.write(id, data),
                 checkInput: async session => {

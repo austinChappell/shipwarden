@@ -41,6 +41,8 @@ export interface RemoteBackend {
     /** The projects, repositories, worktrees and agents. */
     snapshot(): Promise<Omit<RemoteSnapshot, 'protocol' | 'mac'>>;
     sessions(): Promise<TerminalSession[]>;
+    /** One session, or undefined. A session on this Mac must not wait for the SSH hosts, because each input calls this. */
+    session(id: string): Promise<TerminalSession | undefined>;
     replay(id: string): Promise<TerminalReplay>;
     write(id: string, data: string): void;
     /**
@@ -159,7 +161,7 @@ export class RemoteServer {
         this.needsInput = push
             ? new NeedsInputPush({
                   send: message => push.send(message),
-                  worktreeOf: async id => (await options.backend.sessions()).find(session => session.id === id)?.worktreePath
+                  worktreeOf: async id => (await options.backend.session(id))?.worktreePath
               })
             : undefined;
     }
@@ -506,7 +508,7 @@ export class RemoteServer {
     }
 
     private async agentSession(id: string): Promise<TerminalSession> {
-        const session = (await this.options.backend.sessions()).find(item => item.id === id);
+        const session = await this.options.backend.session(id);
         if (!session || !(session.isAgent || runsAgent(session))) {
             throw new HttpError(404, 'This agent does not exist. It possibly closed.');
         }

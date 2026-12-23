@@ -801,7 +801,8 @@ do:
 - Before the push of a step on a host, the runner calls `github:checkHostRepo`. The "origin" remote of the worktree
   must give the saved repository of the project repository (`HostRepoRefs.checkTarget`). Else the step needs
   attention, and the text gives both repositories. The main process also checks each pull request write from the
-  window for a `sw-ssh://` path (create, change, set the target, and merge), as the MCP tools and the CLI do.
+  window for a `sw-ssh://` path (create, change, set the target, review, and merge) and an
+  approval from the phone, as the MCP tools and the CLI do.
 - An agent on a host cannot read a file on the Mac. So "Send to agent" for a failed check gives an agent in a worktree
   on a host the end of the job log in the prompt (`failedCheckLine` in `check-prompts.ts`), not the path of the saved
   log. `get_checks` does the same with `logTail`. The Review view first finds the clone where it opens the worktree of

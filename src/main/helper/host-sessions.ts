@@ -36,6 +36,18 @@ export async function hostSessionLists(links: readonly HostLink[], hosts: Pick<W
 }
 
 /**
+ * Finds a session in the lists, in their order. It reads the next list only when the session is not in the lists before.
+ * With the local list first, a session on this Mac does not wait for a slow SSH host.
+ */
+export async function findSession(id: string, ...lists: (() => Promise<TerminalSession[]>)[]): Promise<TerminalSession | undefined> {
+    for (const list of lists) {
+        const session = (await list()).find(item => item.id === id);
+        if (session) return session;
+    }
+    return undefined;
+}
+
+/**
  * Checks that the SSH host of a session takes input. A local session always does.
  * @throws An `HttpError` with a message for the phone when the host is not connected.
  */

@@ -66,8 +66,10 @@ export function registerGitHubIpc({
     );
     ipcMain.handle(
         IpcChannels.githubSubmitReview,
-        async (_event, target: RepoTarget, number: number, headSha: string, reviewEvent: ReviewEvent, body: string, comments: PendingComment[]) =>
-            (await host(target)).submitReview(target, number, headSha, reviewEvent, body, comments)
+        async (_event, target: RepoTarget, number: number, headSha: string, reviewEvent: ReviewEvent, body: string, comments: PendingComment[]) => {
+            await checkHostRepo(target);
+            return (await host(target)).submitReview(target, number, headSha, reviewEvent, body, comments);
+        }
     );
     ipcMain.handle(IpcChannels.githubReply, async (_event, target: RepoTarget, number: number, commentId: number, body: string) =>
         (await host(target)).replyToComment(target, number, commentId, body)
