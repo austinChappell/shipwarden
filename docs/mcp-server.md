@@ -237,8 +237,10 @@ task. Link a task to the worktree in ShipWarden first."
 - Before `get_pull_request`, `get_checks`, `watch_pull_request`, or a pull request write tool uses the code host token
   of the Mac for a worktree on an SSH host, ShipWarden checks the repository of the `origin` remote. The first time, and
   each time the remote changes, a dialog asks you to allow that repository (`owner/name`) for the repository on the host.
-- `read_page` and `screenshot` need no approval, also from a host. They read only the browser tab of the worktree, and
-  that tab shows only a page that the user approved with `open_page` or opened in the tab.
+- For an agent on an SSH host, the browser tools give only a page of an origin that you approved: the origin of an
+  `open_page` address, or an origin that you approved later. When the page redirects or navigates to another origin,
+  for example `localhost` of the Mac, `read_page`, `screenshot`, and the other browser tools ask first. The dialog
+  shows the new origin.
 - The app tools that are difficult to undo show a dialog at each call: `worktree_remove`, `agent_answer`, `agent_stop`, `plan_remove`,
   `automation_remove`, and `pr_merge`. **Allow** applies to that call only.
 - Without an answer in 2 minutes, the dialog closes and the tool call fails with this error: "The user did not approve

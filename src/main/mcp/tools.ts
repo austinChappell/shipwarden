@@ -169,6 +169,19 @@ export const MAX_WORKER_WAIT_S = 900;
 export const MAX_CHECK_LOGS = 5;
 
 /**
+ * Returns the origin of a page address, for example "http://localhost:3000". Returns undefined for the blank page,
+ * which has no content. Returns the full text for an address that is not valid, so the check still asks.
+ */
+export function pageOrigin(url: string): string | undefined {
+    try {
+        const { origin } = new URL(url);
+        return origin === 'null' ? undefined : origin;
+    } catch {
+        return url;
+    }
+}
+
+/**
  * Returns true when the caller is a worktree on an SSH host. The write tools that act on the Mac, or with the code host
  * token of the Mac, then ask at each call:
  * - The browser tools run in the browser of the Mac. It can reach addresses that the host cannot reach.
@@ -775,6 +788,12 @@ export const OP_TOOL_DEFINITIONS: readonly ToolDefinition[] = OPS.filter(spec =>
 /** The tools of the ShipWarden MCP server: the tools of this file, and the tools of the operations. */
 export class McpTools implements ToolHost {
     private ops: McpOps | undefined;
+    /**
+     * The origins that the user approved for the browser tab of each worktree on an SSH host. A page can redirect or
+     * navigate to another origin, for example "localhost" of the Mac. So the browser tools give a page to an agent on a
+     * host only when the user approved its origin.
+     */
+    private readonly approvedOrigins = new Map<string, Set<string>>();
 
     constructor(private readonly service: McpToolService) {}
 
@@ -838,14 +857,20 @@ export class McpTools implements ToolHost {
             case 'open_page': {
                 const url = requiredText(args, 'url');
                 await this.approve('open_page', `Open ${url}`, context, onHost(context));
-                return jsonResult({ ...(await this.service.browser.open(worktree, url, context.signal)) });
+                this.addOrigin(url, context);
+                const page = await this.service.browser.open(worktree, url, context.signal);
+                await this.checkOrigin('open_page', page.url, context);
+                return jsonResult({ ...page });
             }
             case 'read_page': {
                 const selector = optionalText(args, 'selector');
-                return jsonResult({ ...(await this.service.browser.read(worktree, selector)) });
+                const page = await this.service.browser.read(worktree, selector);
+                await this.checkOrigin('read_page', page.url, context);
+                return jsonResult({ ...page });
             }
             case 'screenshot': {
                 const { png, page, note } = await this.service.browser.screenshot(worktree);
+                await this.checkOrigin('screenshot', page.url, context);
                 const text = [`${page.title || 'Untitled'} (${page.url})`, ...(note ? [note] : [])].join('\n\n');
                 return {
                     content: [
@@ -858,6 +883,7 @@ export class McpTools implements ToolHost {
                 const target = elementTarget(args);
                 await this.approve('click', `Click ${targetText(target)}`, context, onHost(context));
                 const { element, page } = await this.service.browser.click(worktree, target, context.signal);
+                await this.checkOrigin('click', page.url, context);
                 return jsonResult({ clicked: element, page });
             }
             case 'start_worker': {
@@ -891,9 +917,36 @@ export class McpTools implements ToolHost {
                 await this.approve('type', `Type "${clip(text)}" into ${targetText(target)}`, context, onHost(context));
                 const options = { clear: args.clear !== false, submit: args.submit === true };
                 const { element, page } = await this.service.browser.type(worktree, target, text, options, context.signal);
+                await this.checkOrigin('type', page.url, context);
                 return jsonResult({ typedInto: element, page });
             }
         }
+    }
+
+    /** Keeps the origin of an address that the user approved for the browser tab of a worktree on an SSH host. */
+    private addOrigin(url: string, context: ToolContext): void {
+        const origin = pageOrigin(url);
+        if (!onHost(context) || !origin) return;
+        const origins = this.approvedOrigins.get(context.worktree) ?? new Set<string>();
+        origins.add(origin);
+        this.approvedOrigins.set(context.worktree, origins);
+    }
+
+    /**
+     * Asks the user before a browser tool gives a page of an origin that the user did not approve to an agent on an SSH
+     * host. The dialog shows the origin. An approval keeps the origin for the tab of the worktree.
+     * @throws The error of the approval when the user does not approve.
+     */
+    private async checkOrigin(tool: McpToolName, url: string, context: ToolContext): Promise<void> {
+        const origin = pageOrigin(url);
+        if (!onHost(context) || !origin || this.approvedOrigins.get(context.worktree)?.has(origin)) return;
+        await this.approve(
+            tool,
+            `Give the agent on the host the page of ${origin}. You did not approve this origin. The browser tab of the worktree shows ${url}.`,
+            context,
+            true
+        );
+        this.addOrigin(url, context);
     }
 
     private async approve(tool: McpToolName, summary: string, context: ToolContext, once = false): Promise<void> {

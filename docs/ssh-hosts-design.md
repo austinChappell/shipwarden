@@ -603,8 +603,12 @@ use one read of the remote: for a worktree on a host, `ReviewProviders` gives ea
 `remoteOf`. So the host cannot change the remote between the check and the call. The `pr.*` operations of #371 use the
 same check.
 
-`read_page` and `screenshot` need no approval. They read only the browser tab of the worktree. That tab shows only a
-page that the user approved with `open_page` at that call, or a page that the user opened in the tab.
+`read_page` and `screenshot` need no approval for a page of an approved origin. A page can redirect or navigate to
+another origin, for example `localhost` of the Mac or a page of the internal network. So for an agent on a host, the
+app keeps the origins that the user approved for the tab of the worktree: the origin of each `open_page` address, and
+each origin that the user approved later. When a browser tool (`open_page`, `click`, `type`, `read_page`, or
+`screenshot`) gets a page of another origin, it asks before it gives the page to the agent. The dialog shows the new
+origin and the full address. **Deny** gives the agent no content. The blank page has no origin and needs no approval.
 
 So an approval in a worktree on a host never applies to work on the Mac.
 

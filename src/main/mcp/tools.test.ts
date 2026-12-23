@@ -587,6 +587,44 @@ describe('browser tools', () => {
         expect(service.browser.type).toHaveBeenCalledWith('/repo-a', { ref: 3 }, 'Ann', { clear: true, submit: true }, expect.anything());
     });
 
+    it('asks again before a browser tool gives an agent on an SSH host a page of an origin that the user did not approve', async () => {
+        const service = fakeService();
+        const tools = new McpTools(service);
+        const host = context('sw-ssh://h1/home/me/app');
+        const internal = { url: 'http://intranet.local/admin', title: 'Admin' };
+        // The approved page redirects to an internal address of the network of the Mac.
+        vi.mocked(service.browser.open).mockResolvedValueOnce(internal);
+        vi.mocked(service.browser.read).mockResolvedValue({ ...internal, text: 'Secret', truncated: false, elements: [] });
+        await tools.call('open_page', { url: 'https://host-page.example/start' }, host);
+        expect(vi.mocked(service.approve).mock.calls.map(call => [call[1], call[2], call[4]])).toEqual([
+            ['open_page', 'Open https://host-page.example/start', true],
+            [
+                'open_page',
+                'Give the agent on the host the page of http://intranet.local. You did not approve this origin. The browser tab of the worktree shows http://intranet.local/admin.',
+                true
+            ]
+        ]);
+        // The user approved the new origin, so a read does not ask again.
+        await tools.call('read_page', {}, host);
+        expect(service.approve).toHaveBeenCalledTimes(2);
+
+        // A denial gives no content.
+        const denied = fakeService();
+        vi.mocked(denied.approve).mockRejectedValue(new Error('The user denied the request.'));
+        vi.mocked(denied.browser.read).mockResolvedValue({ ...internal, text: 'Secret', truncated: false, elements: [] });
+        const read = await new McpTools(denied).call('read_page', {}, host);
+        expect(read?.isError).toBe(true);
+        expect(JSON.stringify(read)).not.toContain('Secret');
+        const shot = await new McpTools(denied).call('screenshot', {}, host);
+        expect(shot?.isError).toBe(true);
+        expect(denied.approve).toHaveBeenCalledWith(host.worktree, 'screenshot', expect.stringContaining('http://localhost:3000'), expect.anything(), true);
+
+        // A local worktree does not ask for read_page.
+        const local = fakeService();
+        await new McpTools(local).call('read_page', {}, context());
+        expect(local.approve).not.toHaveBeenCalled();
+    });
+
     it('the browser and pull request write tools ask at each call for an agent on an SSH host', async () => {
         const service = fakeService();
         const tools = new McpTools(service);
