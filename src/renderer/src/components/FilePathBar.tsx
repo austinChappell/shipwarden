@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type MouseEvent } from 'react';
 import { Check, ChevronRight, Copy, FolderOpen, GitCommitHorizontal, History, ListTree, SquareArrowOutUpRight } from 'lucide-react';
+import { isRemoteWorkspacePath, pathOnHost } from '@shared/workspace-path';
 import { toggleBlame, useBlameVisible } from '../editor/blame-visible';
 import { openInEditorLabel, openInExternalEditor, useExternalEditor } from '../files/external-editor';
 import { copyFilePath, onFilePathCopied } from '../files/file-path-copy';
@@ -30,6 +31,7 @@ const COPIED_MS = 1500;
  * The bar at the top of a file tab. It shows the relative path of the file, with the folders in a muted color.
  * The buttons show the git blame (⌥⌘B) and the git history of the file, copy the relative path (⇧⌘C), show the file in the file explorer (⇧⌘E), show the file in Finder (⌥⌘R)
  * and open the file in the external editor at the cursor line (⌥⌘O).
+ * A file on an SSH host has no buttons for Finder and the external editor.
  * A right click on the bar opens a menu with the same actions and "Copy path".
  */
 export function FilePathBar({ root, path, onError, onRevealInExplorer, canBlame, historyShown, onToggleHistory }: Props) {
@@ -39,7 +41,9 @@ export function FilePathBar({ root, path, onError, onRevealInExplorer, canBlame,
     const editorLabel = openInEditorLabel(useExternalEditor());
     const parts = path.split('/');
     const name = parts.pop() ?? path;
-    const absolute = `${root}/${path}`;
+    const absolute = `${pathOnHost(root)}/${path}`;
+    /** The Finder and the external editors cannot open a file on an SSH host. */
+    const local = !isRemoteWorkspacePath(root);
 
     useEffect(
         () =>
@@ -66,8 +70,12 @@ export function FilePathBar({ root, path, onError, onRevealInExplorer, canBlame,
             { id: 'copy-path', label: 'Copy path' },
             { type: 'separator' },
             ...(onRevealInExplorer ? [{ id: 'reveal-explorer', label: 'Reveal in file explorer' }] : []),
-            { id: 'reveal-finder', label: 'Reveal in Finder' },
-            { id: 'open-editor', label: editorLabel }
+            ...(local
+                ? [
+                      { id: 'reveal-finder', label: 'Reveal in Finder' },
+                      { id: 'open-editor', label: editorLabel }
+                  ]
+                : [])
         ];
         switch (await showContextMenu(items)) {
             case 'copy-relative-path':
@@ -138,13 +146,22 @@ export function FilePathBar({ root, path, onError, onRevealInExplorer, canBlame,
                         onClick={onRevealInExplorer}
                     />
                 )}
-                <IconButton size="sm" label={keyText('Reveal in Finder (⌥⌘R)')} icon={<FolderOpen size={14} strokeWidth={1.6} />} onClick={revealInFinder} />
-                <IconButton
-                    size="sm"
-                    label={keyText(`${editorLabel} (⌥⌘O)`)}
-                    icon={<SquareArrowOutUpRight size={14} strokeWidth={1.6} />}
-                    onClick={openInEditor}
-                />
+                {local && (
+                    <>
+                        <IconButton
+                            size="sm"
+                            label={keyText('Reveal in Finder (⌥⌘R)')}
+                            icon={<FolderOpen size={14} strokeWidth={1.6} />}
+                            onClick={revealInFinder}
+                        />
+                        <IconButton
+                            size="sm"
+                            label={keyText(`${editorLabel} (⌥⌘O)`)}
+                            icon={<SquareArrowOutUpRight size={14} strokeWidth={1.6} />}
+                            onClick={openInEditor}
+                        />
+                    </>
+                )}
             </span>
         </div>
     );

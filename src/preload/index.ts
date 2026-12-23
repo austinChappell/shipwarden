@@ -144,6 +144,7 @@ const api: ShipWardenApi = {
         reveal: (root, file) => ipcRenderer.invoke(IpcChannels.filesReveal, root, file),
         openInDefaultApp: (root, file) => ipcRenderer.invoke(IpcChannels.filesOpenInDefaultApp, root, file),
         write: (root, file, content) => ipcRenderer.invoke(IpcChannels.filesWrite, root, file, content),
+        save: (root, file, content, base) => ipcRenderer.invoke(IpcChannels.filesSave, root, file, content, base),
         createFile: (root, file) => ipcRenderer.invoke(IpcChannels.filesCreateFile, root, file),
         createFolder: (root, folder) => ipcRenderer.invoke(IpcChannels.filesCreateFolder, root, folder),
         move: (root, from, to) => ipcRenderer.invoke(IpcChannels.filesMove, root, from, to),

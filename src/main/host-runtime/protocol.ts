@@ -144,6 +144,7 @@ const FILE_METHOD_SET: Record<Exclude<keyof HostFiles, 'readExternal' | 'copyIn'
     readFile: true,
     readRange: true,
     writeFile: true,
+    saveFile: true,
     createFile: true,
     createFolder: true,
     move: true,

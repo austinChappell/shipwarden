@@ -36,6 +36,7 @@ one command.
 | App | `status`, `project list`, `project repo add <folder>`, `project repo clone <repo>` |
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>`, `worktree task link <task>`, `worktree task unlink` |
 | Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
+| Files of a worktree | `file list [folder] [--all]`, `file read <file> [--start-line <n>] [--end-line <n>]`, `file search <query> [--case-sensitive]`, `file write <file> (--content <text>\|--empty) [--hash <hash>]`, `file create <path> [--content <text>\|--folder]`, `file move <from> <to>`, `file delete <path>` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
 | Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan create <title> --pull-requests <pr>`, `plan update <plan>`, `plan duplicate <plan>`, `plan remove <plan>`, `plan pr add <plan> <pr>`, `plan decision confirm <plan> <decision> [--no-confirmed]`, `plan task target <plan> [--connection <name>] [--collection <id>\|--clear]`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
 | Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step task <plan> <step> (<task>\|--new\|--clear)`, `plan step pr link <plan> <step> <pr>`, `plan step continue`, `plan step done`, `plan step skip` |
@@ -83,6 +84,10 @@ shipwarden chat apply "Login plan"
 
 # Add a script to the ▷ menu. It shows a notification when it ends.
 shipwarden script add Test --command "npm test"
+
+# Read and save a file of a worktree on an SSH host. The save fails when the file changed after the read.
+shipwarden file read src/app.ts --worktree eng-42-login --json
+shipwarden file write src/app.ts --worktree eng-42-login --hash <hash> --content - < app.ts
 
 # Approve and merge a pull request.
 shipwarden pr review 42 --repo acme/api --event approve

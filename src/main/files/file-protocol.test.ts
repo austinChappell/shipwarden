@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fileUrl } from '@shared/file-url';
 import { createFileProtocolHandler } from './file-protocol';
-import { isInside } from './file-service';
+import { FileService, isInside } from './file-service';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
 
@@ -102,5 +102,62 @@ describe('file protocol handler', () => {
     it('refuses other methods', async () => {
         const response = await handler()(new Request(fileUrl(root, 'img/a.png'), { method: 'POST', body: 'x' }));
         expect(response.status).toBe(405);
+    });
+
+    describe('for a root on an SSH host', () => {
+        const REMOTE = 'sw-ssh://build-1/home/me/app';
+        const reads: [number, number][] = [];
+        const service = new FileService();
+        const remote = (url: string, headers: Record<string, string> = {}, known = true) =>
+            createFileProtocolHandler(
+                async value => {
+                    if (!known) throw new Error('not known');
+                    return value;
+                },
+                () => ({
+                    root,
+                    files: {
+                        info: (...args) => service.info(...args),
+                        readRange: (folder, file, start, length) => {
+                            reads.push([start, length]);
+                            return service.readRange(folder, file, start, length);
+                        }
+                    }
+                })
+            )(new Request(url, { headers }));
+
+        beforeEach(() => void reads.splice(0));
+
+        it('sends an image and a byte range from the host', async () => {
+            const response = await remote(fileUrl(REMOTE, 'img/a.png'));
+            expect(response.status).toBe(200);
+            expect(response.headers.get('content-type')).toBe('image/png');
+            expect(Buffer.from(await response.arrayBuffer())).toEqual(PNG);
+            const part = await remote(fileUrl(REMOTE, 'noext'), { Range: 'bytes=2-5' });
+            expect(part.status).toBe(206);
+            expect(part.headers.get('content-type')).toBe('image/png');
+            expect(part.headers.get('content-range')).toBe(`bytes 2-5/${PNG.length}`);
+            expect([...new Uint8Array(await part.arrayBuffer())]).toEqual([...PNG.subarray(2, 6)]);
+        });
+
+        it('reads a large file in parts, and only the parts that the page reads', async () => {
+            const video = Buffer.alloc(5 * 1024 * 1024, 7);
+            await fs.writeFile(path.join(root, 'a.mp4'), video);
+            const response = await remote(fileUrl(REMOTE, 'a.mp4'));
+            expect(Buffer.from(await response.arrayBuffer()).equals(video)).toBe(true);
+            expect(reads.length).toBeGreaterThan(3);
+            reads.splice(0);
+            const reader = (await remote(fileUrl(REMOTE, 'a.mp4'))).body?.getReader();
+            await reader?.read();
+            await reader?.cancel();
+            expect(reads.length).toBeLessThanOrEqual(3);
+        });
+
+        it('refuses a text file, a link to a file outside, a missing file, and an unknown root', async () => {
+            expect((await remote(fileUrl(REMOTE, '.env'))).status).toBe(403);
+            expect((await remote(fileUrl(REMOTE, 'link.png'))).status).toBe(403);
+            expect((await remote(fileUrl(REMOTE, 'img/missing.png'))).status).toBe(404);
+            expect((await remote(fileUrl(REMOTE, 'img/a.png'), {}, false)).status).toBe(403);
+        });
     });
 });

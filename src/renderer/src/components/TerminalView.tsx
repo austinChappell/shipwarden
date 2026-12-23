@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CloudOff, History, MessagesSquare } from 'lucide-react';
+import { History, MessagesSquare } from 'lucide-react';
 import type { TerminalSession, TerminalSettings } from '@shared/terminal';
 import type { Position } from '../terminal/line-select';
 import { matchAtOrBefore } from '../terminal/terminal-find';
@@ -11,7 +11,8 @@ import { isFindKey } from './log-find';
 import { Button } from './ui';
 import { PromptPicker } from '../prompts/PromptPicker';
 import { DictationBar, DictationButton } from '../dictation/Dictation';
-import { useRemoteHostOf, type RemoteHostInfo } from '../hosts/host-queries';
+import { HostOfflineNotice } from '../hosts/HostOfflineNotice';
+import { useRemoteHostOf } from '../hosts/host-queries';
 
 interface Props {
     session: TerminalSession;
@@ -53,22 +54,6 @@ function OutdatedHostNotice() {
             <Button size="sm" onClick={() => void stopOutdatedHosts().catch(reason => setError(errorText(reason)))}>
                 Stop old sessions…
             </Button>
-        </div>
-    );
-}
-
-/**
- * The bar above a terminal on an SSH host that is not connected. The terminal keeps its last screen and takes no
- * input. After the reconnect, it shows the output that it did not get.
- */
-function HostOfflineNotice({ host }: { host: RemoteHostInfo }) {
-    const state = host.state === 'offline' ? 'is offline' : host.state === 'connecting' ? 'is connecting' : 'is reconnecting';
-    return (
-        <div className="host-notice" role="status">
-            <CloudOff size={14} strokeWidth={1.8} className="host-notice-icon" />
-            <span className="host-notice-text" title={host.title}>
-                {`The host "${host.name}" ${state}. This tab shows its last screen and does not take input. The session continues to run on the host.`}
-            </span>
         </div>
     );
 }
@@ -202,7 +187,11 @@ export function TerminalView({ session, settings, focused = true, onShowChat }: 
     return (
         <>
             {outdated && <OutdatedHostNotice />}
-            {!outdated && offline && remoteHost && <HostOfflineNotice host={remoteHost} />}
+            {!outdated && offline && remoteHost && (
+                <HostOfflineNotice host={remoteHost}>
+                    This tab shows its last screen and does not take input. The session continues to run on the host.
+                </HostOfflineNotice>
+            )}
             <div
                 className={`terminal${notice ? ' below-notice' : ''}`}
                 ref={containerRef}

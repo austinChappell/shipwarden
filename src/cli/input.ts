@@ -13,7 +13,8 @@ export function resolveArgs(
     read: (source: number | string) => string = source => readFileSync(source, 'utf8')
 ): CliArgs {
     const args: CliArgs = { ...given };
-    if (stdin) args[stdin] = read(0).trim();
+    // The text of a file keeps its last line break. A prompt or a description does not need it.
+    if (stdin) args[stdin] = stdin === 'content' ? read(0) : read(0).trim();
     for (const [name, file] of Object.entries(files ?? {})) args[name] = read(resolve(file));
     if (args.input === undefined) return args;
     let input: unknown = args.input;

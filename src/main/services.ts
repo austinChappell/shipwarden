@@ -105,6 +105,7 @@ import { isCliWriteAction, writeToolLabel } from '@shared/mcp';
 import { CLI_NAME, type CliPageRequest, type CliPageResult, type CliResponse } from '@shared/cli';
 import { CliActions } from './cli/cli-actions';
 import { OP_HANDLERS, OpsRunner } from './ops';
+import { filesOfRoot } from './ops/ops-runner';
 import automationsReference from '../../docs/automations.md?raw';
 import type { DraftSources } from './automations/automation-drafter';
 import { CliHost } from './cli/cli-host';
@@ -1081,6 +1082,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             agentFor: async (repo, agentId) => {
                 const current = await settings.get();
                 return agentId ? current.agents.find(agent => agent.id === agentId) : agentForRepo(current, repo);
+            },
+            files: worktree => {
+                const { host, path } = hosts.resolve(worktree);
+                return filesOfRoot(host.files, path);
             },
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),

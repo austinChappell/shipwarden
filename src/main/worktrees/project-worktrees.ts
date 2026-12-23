@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { RepoRef } from '@shared/github';
-import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { sameRepo } from '../ipc/args';
 
 /** The parts that `ProjectWorktrees` needs. */
@@ -41,10 +41,12 @@ export class ProjectWorktrees {
     /**
      * Returns the worktree that contains a file, and the absolute path of the file. `root` is the folder of the file
      * view, and `file` is relative to it. When `root` is not a worktree, for example the home folder of the Terminal
-     * view, the result is the deepest worktree of a project that contains the file. Else it throws an error.
+     * view, the result is the deepest worktree of a project that contains the file. Else it throws an error. A root on an
+     * SSH host also throws: the Finder and the apps of this Mac cannot open its files.
      */
     async locate(root: unknown, file: unknown): Promise<{ worktree: string; absolute: string }> {
         const folder = String(root);
+        if (isRemoteWorkspacePath(folder)) throw new Error(REMOTE_NOT_AVAILABLE);
         const absolute = path.resolve(folder, String(file));
         const inside = (parent: string) => {
             const relative = path.relative(parent, absolute);

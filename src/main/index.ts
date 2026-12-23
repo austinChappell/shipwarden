@@ -273,7 +273,13 @@ app.whenReady().then(async () => {
     void services.pruneOldCheckpoints().catch(error => console.warn('[checkpoints] The cleanup failed:', error));
     protocol.handle(
         FILE_SCHEME,
-        createFileProtocolHandler(worktree => services.projectWorktrees.check(worktree))
+        createFileProtocolHandler(
+            worktree => services.projectWorktrees.check(worktree),
+            root => {
+                const { host, path } = services.hosts.resolve(root);
+                return { files: host.files, root: path };
+            }
+        )
     );
     protocol.handle(
         AZURE_IMAGE_SCHEME,

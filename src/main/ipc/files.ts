@@ -1,7 +1,9 @@
 import { ipcMain, shell } from 'electron';
 import { IpcChannels } from '@shared/api';
+import type { SaveBase } from '@shared/files';
 import { isMediaKind } from '@shared/file-types';
-import { detectKind, resolveInside } from '../files/file-service';
+import { isRemoteWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
+import { detectKind, resolveInside, textHash } from '../files/file-service';
 import type { HostFiles, WorkspaceHosts } from '../hosts/workspace-host';
 import type { Services } from '../services';
 
@@ -44,6 +46,7 @@ export function registerFileIpc({ hosts, projectWorktrees }: Pick<Services, 'hos
         shell.showItemInFolder((await projectWorktrees.locate(root, file)).absolute);
     });
     ipcMain.handle(IpcChannels.filesOpenInDefaultApp, async (_event, root: string, file: string) => {
+        if (isRemoteWorkspacePath(String(root))) throw new Error(REMOTE_NOT_AVAILABLE);
         const absolute = resolveInside(await projectWorktrees.check(root), String(file));
         // Only viewable media files open. Thus the page cannot start a program or a script.
         if (!isMediaKind(await detectKind(absolute))) {
@@ -57,6 +60,9 @@ export function registerFileIpc({ hosts, projectWorktrees }: Pick<Services, 'hos
     ipcMain.handle(IpcChannels.filesReadExternal, (_event, absolutePath: string) => onHost(absolutePath, (files, path) => files.readExternal(path)));
     ipcMain.handle(IpcChannels.filesWrite, (_event, root: string, file: string, content: string) =>
         onHost(root, (files, path) => files.writeFile(path, file, content))
+    );
+    ipcMain.handle(IpcChannels.filesSave, (_event, root: string, file: string, content: string, base: SaveBase) =>
+        onHost(root, (files, path) => files.saveFile(path, String(file), String(content), 'text' in base ? textHash(base.text) : base.hash))
     );
     // The changes of files and folders work only in a known worktree.
     ipcMain.handle(IpcChannels.filesCreateFile, async (_event, root: string, file: string) =>

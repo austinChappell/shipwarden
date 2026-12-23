@@ -9,7 +9,7 @@ import type { NoteInfo } from './notes';
 import type { AppKeyAction, ShortcutAction } from './shortcuts';
 import type { WorkflowRun } from './pipelines';
 import type { WorkflowJobSpec } from './workflow-graph';
-import type { ContentSearchResult, FileEntry, FilesChangedEvent } from './files';
+import type { ContentSearchResult, FileEntry, FilesChangedEvent, SaveBase, SaveResult } from './files';
 import type { EditorList } from './editors';
 import type { FileInfo } from './file-types';
 import type {
@@ -374,6 +374,8 @@ export interface ShipWardenApi {
         /** Opens an image, PDF, audio or video file in the default app of macOS. Other files are refused. */
         openInDefaultApp(root: string, file: string): Promise<void>;
         write(root: string, file: string, content: string): Promise<void>;
+        /** Saves a file only when the file on disk is still the file of `base`. Else the result is a conflict. */
+        save(root: string, file: string, content: string, base: SaveBase): Promise<SaveResult>;
         /** Makes an empty file. A path with "/" also makes the missing folders. */
         createFile(root: string, file: string): Promise<void>;
         /** Makes a folder. A path with "/" also makes the missing parent folders. */
@@ -1099,6 +1101,7 @@ export const IpcChannels = {
     editorsList: 'editors:list',
     editorsOpen: 'editors:open',
     filesWrite: 'files:write',
+    filesSave: 'files:save',
     filesCreateFile: 'files:createFile',
     filesCreateFolder: 'files:createFolder',
     filesMove: 'files:move',

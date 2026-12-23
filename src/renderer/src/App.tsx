@@ -108,6 +108,8 @@ import { requestSidebarFocus } from './sidebar-focus';
 import { useBrowserStates } from './browser/browser-store';
 import { openLink } from './links';
 import { setFileOpener } from './file-links';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { listenForWatchWarnings } from './files/file-queries';
 import { errorText } from './util';
 import { BLANK_PAGE } from '@shared/browser';
 import { worktreeLabel, type Worktree } from '@shared/worktrees';
@@ -656,6 +658,7 @@ export function App() {
     // The main process changes the coordinator runs. Each change comes here and patches the cache.
     useEffect(() => listenForPlanChanges(), []);
     useEffect(() => listenForHostChanges(), []);
+    useEffect(() => listenForWatchWarnings(), []);
     /** The agents that the check of an SSH host found. The "+" menu of a remote worktree shows only these agents. */
     const hostAgentsOf = useHostAgentsOf();
     planRunner.setContext({
@@ -993,6 +996,8 @@ export function App() {
             // The file of the active tab. Other tabs and views have no file, so the keys do nothing there.
             const file = mainView === 'worktree' || terminalView ? tabs.activeFile : undefined;
             if (!workspacePath || !file) return;
+            // The Finder cannot show a file on an SSH host. The path bar has no button for it.
+            if (action === 'revealFileInFinder' && isRemoteWorkspacePath(workspacePath)) return;
             const done = action === 'copyFilePath' ? copyFilePath(workspacePath, file, file) : api.files.reveal(workspacePath, file);
             await done.catch(err => setError(errorText(err)));
             return;
@@ -1001,7 +1006,7 @@ export function App() {
             // The file of the active tab at its cursor line. Without a file, the selected worktree.
             const file = mainView === 'worktree' || terminalView ? tabs.activeFile : undefined;
             const root = file ? workspacePath : mainView === 'worktree' ? selectedPath : undefined;
-            if (!root) return;
+            if (!root || isRemoteWorkspacePath(root)) return;
             await openInExternalEditor(root, file).catch(err => setError(errorText(err)));
             return;
         }

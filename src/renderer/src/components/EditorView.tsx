@@ -18,6 +18,7 @@ import {
     type QuestionAction,
     type ZoneHandle
 } from './DiffView';
+import { useReconnects } from '../hosts/host-queries';
 import { useMissingServer } from '../lsp/missing-servers';
 import { useServerCrash } from '../lsp/server-crashes';
 import { BlameGutter } from './BlameGutter';
@@ -76,6 +77,17 @@ export function EditorView({
     const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | undefined>(undefined);
     const [ready, setReady] = useState(false);
     const [failure, setFailure] = useState<string>();
+    /** Changes to open the file again, after the host of a file that did not load connects. */
+    const [attempt, setAttempt] = useState(0);
+    const failedRef = useRef(false);
+    failedRef.current = failure !== undefined;
+    const reconnects = useReconnects(root);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: Only a new connect tries again. An open file stays as it is.
+    useEffect(() => {
+        if (!failedRef.current) return;
+        setFailure(undefined);
+        setAttempt(value => value + 1);
+    }, [reconnects]);
     const missing = useMissingServer(root, path);
     const crash = useServerCrash(root, path);
     const [asking, setAsking] = useState<AskRange>();
@@ -99,6 +111,7 @@ export function EditorView({
 
     useEffect(() => codeQuestions.load(root, path, reportError), [root, path, reportError]);
 
+    // biome-ignore lint/correctness/useExhaustiveDependencies: A new attempt opens the file again.
     useEffect(() => {
         const container = containerRef.current;
         if (!container) {
@@ -253,7 +266,7 @@ export function EditorView({
             editor.dispose();
             editorRef.current = undefined;
         };
-    }, [root, path, reportError]);
+    }, [root, path, reportError, attempt]);
 
     /**
      * The questions to show, each at its last line. A saved answer shows only where the file has the text of its lines.

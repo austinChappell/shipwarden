@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MultiFileDiff } from '@pierre/diffs/react';
 import { FileText, LoaderCircle, Minus, Plus, Undo2 } from 'lucide-react';
 import type { ChangeContents, ChangeSide, FileChange } from '@shared/git';
+import { changesFolder, parentPath } from '@shared/files';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { gitChanged, onGitChanged } from '../git/git-store';
 import { errorText } from '../util';
 import { confirmDiscard } from './ChangesPanel';
@@ -9,7 +11,6 @@ import { readStyle, STYLE_KEY, THEME_CSS, useColorMode, type DiffStyle } from '.
 import { DIFF_THEME } from './diff-style';
 import { radioGroupKeys } from './keyboard';
 import { Button, ButtonGroup, IconButton, RefreshButton } from './ui';
-import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { useOfflineHost } from '../hosts/host-queries';
 
 interface Props {
@@ -29,8 +30,7 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
     const [busy, setBusy] = useState(false);
     const [diffStyle, setDiffStyle] = useState<DiffStyle>(readStyle);
     const mode = useColorMode();
-    // The editor cannot open a file on an SSH host yet. An offline host takes no stage, unstage, or discard.
-    const remote = isRemoteWorkspacePath(worktree);
+    // An offline host takes no stage, unstage, or discard.
     const offline = useOfflineHost(worktree);
     const locked = busy || !!offline;
     const lockedTitle = offline ? `${offline.title}. Wait until the host connects.` : undefined;
@@ -46,7 +46,11 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
 
     useEffect(() => {
         void load();
-        const offFiles = window.shipwarden.files.onChanged(event => event.root === worktree && void load());
+        const offFiles = window.shipwarden.files.onChanged(event => {
+            if (event.root !== worktree) return;
+            // Each read of a worktree on an SSH host goes through the SSH link, so only a change of the folder of the file loads.
+            if (!isRemoteWorkspacePath(worktree) || changesFolder(event, parentPath(change.path))) void load();
+        });
         const offGit = onGitChanged(() => void load());
         window.addEventListener('focus', load);
         return () => {
@@ -54,7 +58,7 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
             offGit();
             window.removeEventListener('focus', load);
         };
-    }, [load, worktree]);
+    }, [load, worktree, change.path]);
 
     const changeStyle = (value: DiffStyle) => {
         setDiffStyle(value);
@@ -138,7 +142,7 @@ export function ChangeDiffView({ worktree, change, side, onOpenFile }: Props) {
                         Discard
                     </Button>
                 )}
-                {change.kind !== 'deleted' && !remote && (
+                {change.kind !== 'deleted' && (
                     <IconButton size="sm" icon={<FileText size={14} strokeWidth={1.6} />} label="Open the file" onClick={() => onOpenFile(change.path)} />
                 )}
                 <RefreshButton size="sm" label="Load again" onRefresh={load} />

@@ -1,4 +1,5 @@
 import { findFilePaths, worktreeRelativePath, type FilePathMatch } from '@shared/file-paths';
+import { pathOnHost } from '@shared/workspace-path';
 
 /** Opens a file of a worktree in a file tab. App sets it. */
 type FileOpener = (worktree: string, path: string, line?: number, column?: number) => void;
@@ -42,8 +43,11 @@ export interface FileLink extends FilePathMatch {
 
 /** Returns the file paths of the text that are files of the worktree. `cwd` is the folder for relative paths. */
 export async function findFileLinks(text: string, worktree: string, cwd?: string): Promise<FileLink[]> {
+    // The output of an agent on an SSH host has paths of the host, not `sw-ssh://` paths.
+    const root = pathOnHost(worktree);
+    const folder = cwd && pathOnHost(cwd);
     const candidates = findFilePaths(text).flatMap(match => {
-        const file = worktreeRelativePath(match.path, worktree, cwd);
+        const file = worktreeRelativePath(match.path, root, folder);
         return file ? [{ ...match, file }] : [];
     });
     const exists = await Promise.all(candidates.map(link => isWorktreeFile(worktree, link.file)));

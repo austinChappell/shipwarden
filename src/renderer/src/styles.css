@@ -706,6 +706,11 @@ button {
     font-size: 12px;
 }
 
+.host-notice.inline {
+    position: static;
+    flex: none;
+}
+
 .host-notice-icon {
     flex: none;
     color: var(--accent);
@@ -1588,6 +1593,17 @@ details.chat-tool[open] > .chat-tool-summary {
 .explorer-message {
     padding: 8px 14px;
     color: var(--muted);
+}
+
+/* A note above the tree: the host is not connected, or the file watch of the host has a problem. */
+.explorer-note {
+    flex: none;
+    margin: 0;
+    padding: 4px 14px 8px;
+    color: var(--warning);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+    user-select: text;
 }
 
 .explorer-message.error {

@@ -19,6 +19,7 @@ import { CliHost } from '../../src/main/cli/cli-host';
 import type { McpWorktree } from '../../src/main/mcp/tools';
 import { OP_HANDLERS } from '../../src/main/ops';
 import { OpsRunner, type OpsService } from '../../src/main/ops/ops-runner';
+import { textHash } from '../../src/main/files/file-service';
 import { agentFileHostsOf, remoteAgentFileHosts } from '../../src/main/agents/agent-files';
 import { readChatTranscript } from '../../src/main/agents/transcript-reader';
 import { ChatTranscriptWatcher } from '../../src/main/agents/transcript-watcher';
@@ -444,6 +445,10 @@ describe('SshWorkspaceHost on the plain test host', () => {
         expect(await host.files.readFile(uri, 'src/a.ts')).toBe('export const needle = 1;\n');
         await host.files.writeFile(uri, 'src/b.ts', 'export const other = 2;\n');
         expect((await bulk.run('cat /home/tester/files/src/b.ts')).stdout).toBe('export const other = 2;\n');
+        const conflict = await host.files.saveFile(uri, 'src/b.ts', 'mine\n', textHash('old\n'));
+        expect(conflict).toEqual({ status: 'conflict', hash: textHash('export const other = 2;\n') });
+        expect(await host.files.saveFile(uri, 'src/b.ts', 'mine\n', conflict.hash)).toEqual({ status: 'saved', hash: textHash('mine\n') });
+        expect((await bulk.run('cat /home/tester/files/src/b.ts')).stdout).toBe('mine\n');
         expect((await host.files.searchContents(uri, 'NEEDLE')).matches).toEqual([{ path: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
         expect((await host.files.readRange(uri, 'src/a.ts', 7, 5)).toString('utf8')).toBe('const');
         expect(await host.files.readFile(uri, 'big.txt')).toBe('y'.repeat(400_000));

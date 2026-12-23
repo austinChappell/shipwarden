@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { changesFolder } from '@shared/files';
 
 /**
  * Returns a number that increases when a folder of the worktree changes.
@@ -15,9 +16,8 @@ export function useFolderVersion(root: string, folders: () => Iterable<string>):
         api.watch(root);
         const stop = api.onChanged(event => {
             if (event.root !== root) return;
-            const changed = new Set(event.directories);
             for (const folder of foldersRef.current()) {
-                if (changed.has(folder)) {
+                if (changesFolder(event, folder)) {
                     setVersion(value => value + 1);
                     return;
                 }

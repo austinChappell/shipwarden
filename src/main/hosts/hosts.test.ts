@@ -58,6 +58,7 @@ function fakeFileService() {
         readRange: vi.fn(async () => Buffer.alloc(0)),
         readExternal: vi.fn(async () => 'text'),
         writeFile: vi.fn(async () => undefined),
+        saveFile: vi.fn(async () => ({ status: 'saved' as const, hash: '' })),
         createFile: vi.fn(async () => undefined),
         createFolder: vi.fn(async () => undefined),
         move: vi.fn(async () => undefined),

@@ -3,6 +3,7 @@ import { ExternalLink, FileX, FolderOpen, Maximize, ZoomIn, ZoomOut } from 'luci
 import { formatSize, type FileInfo } from '@shared/file-types';
 import { fileUrl } from '@shared/file-url';
 import { baseName } from '@shared/files';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { clampZoom, fitZoom, stepZoom } from '../files/zoom';
 import { Button, ButtonGroup, IconButton } from './ui';
 
@@ -19,9 +20,10 @@ function errorText(error: unknown): string {
     return (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
-/** The buttons that show the file in the Finder or open it in the default app. */
+/** The buttons that show the file in the Finder or open it in the default app. A file on an SSH host has none. */
 function FileActions({ root, path, onError, canOpen }: { root: string; path: string; onError(message: string): void; canOpen: boolean }) {
     const files = window.shipwarden.files;
+    if (isRemoteWorkspacePath(root)) return null;
     return (
         <>
             {canOpen && (
@@ -182,7 +184,9 @@ export function MediaPlayerView({ root, path, info, version, onError }: FileProp
             </ViewerBar>
             <div className="viewer-stage media-stage">
                 {failed ? (
-                    <div className="viewer-message">Chromium cannot play this file. Open it in the default app.</div>
+                    <div className="viewer-message">
+                        {isRemoteWorkspacePath(root) ? 'Chromium cannot play this file.' : 'Chromium cannot play this file. Open it in the default app.'}
+                    </div>
                 ) : info.kind === 'audio' ? (
                     <audio controls src={source} onError={() => setFailed(true)} />
                 ) : (
@@ -214,7 +218,9 @@ export function UnsupportedFileView({ root, path, info, reason, onError }: Unsup
                         : 'ShipWarden cannot show this file. It is larger than 5 MB.'}
                 </div>
                 <div className="unsupported-size">{formatSize(info.size)}</div>
-                <Button onClick={() => window.shipwarden.files.reveal(root, path).catch(error => onError(errorText(error)))}>Show in Finder</Button>
+                {!isRemoteWorkspacePath(root) && (
+                    <Button onClick={() => window.shipwarden.files.reveal(root, path).catch(error => onError(errorText(error)))}>Show in Finder</Button>
+                )}
             </div>
         </div>
     );

@@ -1,7 +1,18 @@
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { compareEntries, fileNameError, freeName, isSameOrInside, joinPath, type ContentMatch, type ContentSearchResult, type FileEntry } from '@shared/files';
+import {
+    compareEntries,
+    fileNameError,
+    freeName,
+    isSameOrInside,
+    joinPath,
+    type ContentMatch,
+    type ContentSearchResult,
+    type FileEntry,
+    type SaveResult
+} from '@shared/files';
 import { kindFromExtension, MAX_TEXT_FILE_SIZE, sniffKind, type FileInfo, type FileKind } from '@shared/file-types';
 
 /** ShipWarden does not open text files that are larger than this limit. */
@@ -16,6 +27,11 @@ const HIDDEN_NAMES = new Set(['.git', '.DS_Store']);
 const SKIPPED_FOLDERS = ['node_modules', '.git'];
 /** The maximum number of files in the file list of a folder without git. */
 const MAX_PLAIN_FILES = 50_000;
+
+/** Returns the hash of the text of a file. `saveFile` compares it with the text that the editor read. */
+export function textHash(text: string): string {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+}
 
 interface GitResult {
     stdout: string;
@@ -304,6 +320,25 @@ export class FileService {
 
     async writeFile(root: string, file: string, content: string): Promise<void> {
         await fs.writeFile(resolveInside(root, file), content, 'utf8');
+    }
+
+    /**
+     * Saves a text file only when the file on disk still has the text with the hash `expected` (`textHash`). Null: the
+     * file must not exist. A file that already has the new text is saved: a save can finish on an SSH host after the
+     * link dropped, and the user then saves again.
+     */
+    async saveFile(root: string, file: string, content: string, expected: string | null): Promise<SaveResult> {
+        const absolute = resolveInside(root, file);
+        const current = await fs.readFile(absolute).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return undefined;
+            throw error;
+        });
+        const hash = current ? textHash(current.toString('utf8')) : null;
+        const next = textHash(content);
+        if (hash === next) return { status: 'saved', hash: next };
+        if (hash !== expected) return { status: 'conflict', hash };
+        await fs.writeFile(absolute, content, 'utf8');
+        return { status: 'saved', hash: next };
     }
 
     /** Makes an empty file. A path with "/" also makes the missing folders. */

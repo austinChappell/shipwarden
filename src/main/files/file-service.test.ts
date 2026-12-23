@@ -3,7 +3,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FileService, MAX_RANGE_BYTES, parseGitGrep, resolveInside } from './file-service';
+import { FileService, MAX_RANGE_BYTES, parseGitGrep, resolveInside, textHash } from './file-service';
 
 describe('FileService', () => {
     let root: string;
@@ -79,6 +79,20 @@ describe('FileService', () => {
     it('reads and writes text files', async () => {
         await service.writeFile(root, 'src/index.ts', 'changed\n');
         expect(await service.readFile(root, 'src/index.ts')).toBe('changed\n');
+    });
+
+    it('saves a file only when the file on disk is the file of the hash', async () => {
+        const file = path.join(root, 'README.md');
+        const old = textHash('# Demo\nHello World\n');
+        expect(await service.saveFile(root, 'README.md', 'new\n', textHash('other'))).toEqual({ status: 'conflict', hash: old });
+        expect(await fs.readFile(file, 'utf8')).toBe('# Demo\nHello World\n');
+        expect(await service.saveFile(root, 'README.md', 'new\n', old)).toEqual({ status: 'saved', hash: textHash('new\n') });
+        // The same save again is not a conflict: the first one finished, but its answer did not come.
+        expect(await service.saveFile(root, 'README.md', 'new\n', old)).toMatchObject({ status: 'saved' });
+        await fs.rm(file);
+        expect(await service.saveFile(root, 'README.md', 'x\n', textHash('new\n'))).toEqual({ status: 'conflict', hash: null });
+        expect(await service.saveFile(root, 'README.md', 'x\n', null)).toMatchObject({ status: 'saved' });
+        await expect(service.saveFile(root, '../x', 'x', null)).rejects.toThrow('outside the worktree');
     });
 
     it('does not open binary files', async () => {

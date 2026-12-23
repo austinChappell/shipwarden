@@ -33,6 +33,7 @@ import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
 import { hostPaths } from './host-paths';
 import type { ApprovalRequest } from '../mcp/approvals';
+import type { HostFiles } from '../hosts/workspace-host';
 import { findWorktree, type McpWorktree } from '../mcp/tools';
 
 /** Who runs an operation, and from where. */
@@ -105,6 +106,35 @@ export interface OpsHost {
     appTools: boolean;
 }
 
+/** The file methods that the operations use. */
+const OPS_FILE_METHODS = [
+    'listDirectory',
+    'listFiles',
+    'searchContents',
+    'info',
+    'readFile',
+    'writeFile',
+    'saveFile',
+    'createFile',
+    'createFolder',
+    'move',
+    'delete'
+] as const satisfies readonly (keyof HostFiles)[];
+
+type OpsFileMethod = (typeof OPS_FILE_METHODS)[number];
+
+/** The files of one worktree. The methods are the methods of the file explorer and the editor, without the root. */
+export type OpsFiles = {
+    [K in OpsFileMethod]: HostFiles[K] extends (root: string, ...args: infer A) => infer R ? (...args: A) => R : never;
+};
+
+/** Returns the files of a root of a host. The operations and the window then run the same file service. */
+export function filesOfRoot(files: Pick<HostFiles, OpsFileMethod>, root: string): OpsFiles {
+    return Object.fromEntries(
+        OPS_FILE_METHODS.map(name => [name, (...args: unknown[]) => (files[name] as (...params: unknown[]) => unknown)(root, ...args)])
+    ) as unknown as OpsFiles;
+}
+
 /** The parts of the app that the operations use. The tests give fakes. */
 export interface OpsService {
     version: string;
@@ -146,6 +176,8 @@ export interface OpsService {
      * It is undefined when no agent has the ID.
      */
     agentFor(repo: string, agentId?: string): Promise<AgentDefinition | undefined>;
+    /** The files of a worktree: a local path or a `sw-ssh://` path. The host of the worktree runs the file service. */
+    files(worktree: string): OpsFiles;
     /** The saved scripts of a repository folder. */
     scripts(repo: string): Promise<RepoScript[]>;
     /** Asks the user, as for the MCP write tools. Rejects when the user denies. */
