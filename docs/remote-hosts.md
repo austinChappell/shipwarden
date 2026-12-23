@@ -143,6 +143,10 @@ copies a login, an API key, or the keychain of the Mac to the host. Log in one t
 
 To use an API key in place of a login, set it in the shell profile of the host, for example `~/.bashrc`.
 
+To move the data folders of the agents, set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` in the shell profile of the host. When
+the runtime starts, it reads these variables from your login shell. The chat, the token counts, and the search then read
+the transcripts in these folders. After a change of the variables, the runtime uses the new folders when it starts again.
+
 `gh` and `git push` over HTTPS on the host need the login of the host, for example `gh auth login`.
 
 ### Agent forwarding
@@ -217,6 +221,10 @@ When git on the host cannot log in to the remote, the Changes tab shows the erro
 Select **Remove** on the host row. ShipWarden stops the SSH connection and removes the host from the list. The
 runtime, the worktrees, and the running agents stay on the host. To stop the agents, stop them before you remove the
 host. To remove the runtime, remove the folder `~/.shipwarden/host` on the host.
+
+ShipWarden also deletes the session text of the host from the search index of the Mac. The transcripts stay on the
+host. ShipWarden also removes the approvals of the host and the saved "owner/name" of its repositories. So a new host
+with the same name does not get them. Add the repositories of the new host to a project again.
 
 ## CLI and MCP tools
 
@@ -295,7 +303,7 @@ Automations and factories use only repositories on the Mac. `automation create`,
 
 ## Limits
 
-- **No files.** The Files tab and the chat view of an agent tab show "Not available for remote worktrees yet". A file
+- **No files.** The Files tab shows "Not available for remote worktrees yet". A file
   in the Changes tab does not open in the editor. Files come in phase 3, and language servers in phase 4.
 - **No commit graph and no branches buttons** for a remote repository.
 - **No new checkpoints.** The Checkpoints tab works, but an agent turn on a host does not save a checkpoint yet.
@@ -305,6 +313,12 @@ Automations and factories use only repositories on the Mac. `automation create`,
   `gh pr create` with the git login of the host.
 - **Some pull request features need a clone on the Mac.** The Review view, the review checkouts, `ask_agent` with a
   repository, and the PR groups use only the repositories on the Mac.
+- **No attachments in the chat of an agent on the host.** The chat refuses images and documents for an agent on a host.
+  The app gives an image through the clipboard of the Mac, and a document as a file on the Mac. The agent on the host
+  cannot read them. Put the file in the worktree on the host, and write its path in the prompt.
+- **A pinned session of an agent on the host keeps its first name.** For a session of the Mac, Claude Code on the Mac
+  reads the transcript and names the pin. ShipWarden does not send the session text of a host to the login of the Mac.
+  Rename the pin in Agents › Pinned sessions.
 - **No setup or teardown scripts** for remote worktrees.
 - **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
 - **The usage view** shows only the logins of the Mac.

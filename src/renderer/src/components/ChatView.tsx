@@ -5,6 +5,7 @@ import { isImageOnlyPaste } from '@shared/shortcuts';
 import { insertDictatedText } from '@shared/dictation';
 import { attachmentKindOf, MAX_DOCUMENTS, truncationNote, unsupportedFileText } from '@shared/documents';
 import type { TerminalSession } from '@shared/terminal';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { showsAgentDialog } from '@shared/agent-text';
 import { type AgentDialog, type AgentDialogChoice, agentDialogOf } from '@shared/agent-dialog';
 import { errorText, formatDuration } from '../util';
@@ -38,6 +39,13 @@ import { DictationBar, DictationButton } from '../dictation/Dictation';
 import { dictationStore } from '../dictation/dictation-store';
 
 const api = window.shipwarden;
+
+/**
+ * The error for an attachment to an agent on an SSH host. The app gives an image through the clipboard of the Mac, and a
+ * document as a path on the Mac. The agent on the host cannot read either of them.
+ */
+const REMOTE_ATTACHMENT_TEXT =
+    'The chat cannot attach files for an agent on an SSH host yet. The agent cannot read the clipboard or the files of the Mac. Put the file in the worktree on the host, and write its path in the prompt.';
 
 /** A file that the user dropped, pasted, or chose. `file` is set for a dropped or pasted file. */
 interface IncomingFile {
@@ -245,6 +253,8 @@ function doneText(items: readonly ChatItem[], endedAt?: number): string | undefi
  */
 export function ChatView({ session, focused = true }: Props) {
     const file = session.agentTranscript ?? '';
+    /** The agent runs on an SSH host. Its transcript and its folder have sw-ssh:// paths. */
+    const onHost = isRemoteWorkspacePath(file) || isRemoteWorkspacePath(session.cwd);
     // A tab without a transcript is a Claude Code tab that is starting (see `canShowChat`).
     const agentName = CHAT_AGENT_NAMES[chatFormatOf(file) ?? 'claude'];
     const state = session.agentState;
@@ -377,6 +387,10 @@ export function ChatView({ session, focused = true }: Props) {
     /** Adds dropped, pasted, or chosen files to the next prompt: images as images, and documents as text files. */
     const attachFiles = async (files: readonly IncomingFile[]) => {
         setAttachError(undefined);
+        if (onHost) {
+            setAttachError(REMOTE_ATTACHMENT_TEXT);
+            return;
+        }
         let room = MAX_DOCUMENTS - documents.length;
         for (const incoming of files) {
             const kind = attachmentKindOf(incoming.name, incoming.file?.type);
@@ -401,6 +415,10 @@ export function ChatView({ session, focused = true }: Props) {
     };
 
     const chooseFiles = async () => {
+        if (onHost) {
+            setAttachError(REMOTE_ATTACHMENT_TEXT);
+            return;
+        }
         const paths = await api.documents.choose();
         await attachFiles(paths.map(path => ({ name: path.slice(path.lastIndexOf('/') + 1), path })));
     };

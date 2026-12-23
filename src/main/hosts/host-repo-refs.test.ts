@@ -122,4 +122,33 @@ describe('HostRepoRefs', () => {
         await expect(refs.check('sw-ssh://build-1/home/me/x', REMOTE)).rejects.toThrow('is not on a code host');
         expect(await refs.get(REMOTE)).toEqual({ owner: 'o', name: 'api' });
     });
+
+    it('removes the values of a removed host, and of a repository that no project has after a project delete', async () => {
+        const { dir, refs } = await setup();
+        const projects = new ProjectStore(
+            join(dir, 'projects.json'),
+            join(dir, 'state.json'),
+            async uri => uri,
+            (root, known) => refs.record(root, known),
+            root => refs.remove(root)
+        );
+        const other = 'sw-ssh://build-2/home/me/src/api';
+        const state = await projects.load();
+        const second = (await projects.create('Second')).projects.find(project => project.name === 'Second')?.id ?? '';
+        await projects.addRepo(state.activeId, REMOTE);
+        await projects.addRepo(second, REMOTE);
+        await projects.addRepo(state.activeId, other);
+
+        // The repository stays in the second project, so its value stays. The delete of that project removes the value.
+        await projects.removeRepo(state.activeId, REMOTE);
+        expect(await refs.get(REMOTE)).toEqual({ owner: 'o', name: 'api' });
+        await projects.delete(second);
+        expect(await refs.get(REMOTE)).toBeUndefined();
+
+        // The removal of a host removes only the values of that host.
+        await refs.record(REMOTE, { repo: { owner: 'o', name: 'api' } });
+        await refs.removeHost('build-1');
+        expect(await refs.get(REMOTE)).toBeUndefined();
+        expect(await refs.get(other)).toEqual({ owner: 'o', name: 'api' });
+    });
 });

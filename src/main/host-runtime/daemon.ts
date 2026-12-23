@@ -16,9 +16,13 @@ import { HostCliConfig } from './cli-config';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
 import { McpConfigFiles } from './mcp-config';
 import { CLI_APP_ID_ENV } from '@shared/cli';
+import { agentDataRoots, mergeAgentRoots } from '../agents/agent-files';
+import { readLoginAgentEnv } from './login-env';
+import { AgentFilesService } from './agent-files';
 import { RelayServer, relayHasApp } from './relay';
 import {
     AGENT_KEY_ENV,
+    AgentFileMethods,
     agentSocketLink,
     BULK_FILE_MAX_AGE_MS,
     CHANGES_METHODS,
@@ -62,6 +66,16 @@ export interface RuntimeDaemonOptions {
     swrPath?: string;
     /** The version of the runtime in the config file of the CLI. */
     version?: string;
+    /**
+     * The environment that gives `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. The default is the environment of the process and
+     * the values of the login shell (see `loginEnv`).
+     */
+    env?: NodeJS.ProcessEnv;
+    /**
+     * Reads `CLAUDE_CONFIG_DIR` and `CODEX_HOME` from the login shell. The daemon uses it only when `env` is not set.
+     * The default runs the login shell of the user.
+     */
+    loginEnv?: () => Promise<NodeJS.ProcessEnv>;
 }
 
 /** The daemon removes the old MCP config files at this interval. */
@@ -250,7 +264,7 @@ export function remoteSessionEnv(
 
 /**
  * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
- * the checkpoint methods, the MCP config files, the relay socket, and the config of the `shipwarden` command
+ * the checkpoint methods, the agent files, the MCP config files, the relay socket, and the config of the `shipwarden` command
  * (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`. The
  * relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
@@ -292,6 +306,11 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         swrPath,
         version: options.version ?? options.buildId
     });
+    // The transcript readers of the app read only the files in the data folders of the agents. The daemon gets few
+    // variables, and often only the shell profile sets CLAUDE_CONFIG_DIR and CODEX_HOME. So the daemon also reads them
+    // from the login shell, where the agents start.
+    const envs = options.env ? [options.env] : [process.env, await (options.loginEnv ?? readLoginAgentEnv)().catch(() => ({}))];
+    const agentFiles = new AgentFilesService(mergeAgentRoots(...envs.map(env => agentDataRoots(options.home, env))));
     const writeCli = () => void cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
     // At each hello of a current app, also a ping, the daemon takes the file again when the file is missing or when the
     // daemon in the file has no app, for example after the daemon of a different build stopped.
@@ -328,7 +347,8 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         helloExtra: (): Omit<RuntimeHello, keyof PtyHostHello> => ({
             platform: `${process.platform}-${process.arch}`,
             home: options.home,
-            shellIntegration
+            shellIntegration,
+            agentRoots: agentFiles.roots
         }),
         // The `shipwarden` command of a session sends the app ID of the entry that started it, so the relay selects that
         // entry when one app has two entries for this host.
@@ -346,7 +366,15 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             ...resultHandlers(CHANGES_METHODS, changesMethod, options.changes ?? new GitChangesService(hostTrash(paths.trash)), bulk),
             ...resultHandlers(CHECKPOINT_METHODS, checkpointMethod, checkpointApi, bulk),
             [McpConfigMethods.write]: params => mcpFiles.write(params as Parameters<McpConfigFiles['write']>[0], requestApp.getStore()),
-            [McpConfigMethods.remove]: configFile => mcpFiles.remove(configFile)
+            [McpConfigMethods.remove]: configFile => mcpFiles.remove(configFile),
+            [AgentFileMethods.stat]: file => agentFiles.stat(file),
+            [AgentFileMethods.readRange]: async (file, start, length) => bulk.wrap(await agentFiles.readRange(file, start, length), AgentFileMethods.readRange),
+            [AgentFileMethods.list]: async folder => bulk.wrap(await agentFiles.list(folder), AgentFileMethods.list),
+            [AgentFileMethods.copy]: (source, target) => agentFiles.copy(source, target)
+        },
+        appMethods: {
+            [AgentFileMethods.watch]: (app, file) => agentFiles.watch(app, file),
+            [AgentFileMethods.unwatch]: (app, file) => agentFiles.unwatch(app, file)
         }
     });
     await server.start();
@@ -379,6 +407,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     server.stop = () => {
         stopCleanup();
         clearInterval(pruneTimer);
+        agentFiles.dispose();
         relay.stop();
         cli.remove();
         stopServer();

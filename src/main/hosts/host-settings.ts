@@ -39,6 +39,8 @@ export interface HostSettingsOptions {
     control(target: SshTarget, operation: 'check' | 'exit'): Promise<boolean>;
     /** Called with the CPU type of a host after a good check. The runtime install uses it. */
     onArchitecture?(id: string, architecture: HostArchitecture): void;
+    /** Called after the user removes a host, with its ID. */
+    onRemoved?(id: string): void;
     /** Called after each change of a host status, with the full list. */
     onChanged?(list: HostStatus[]): void;
     /** Only the tests change these. */
@@ -191,7 +193,8 @@ export class HostSettings {
 
     /**
      * Stops the connection and the SSH master of a host, and removes the host from `hosts.json`. The runtime, the
-     * worktrees, and the running sessions stay on the host.
+     * worktrees, and the running sessions stay on the host. `onRemoved` gets the ID, so the app can remove the data of
+     * the host.
      */
     async remove(id: string): Promise<HostStatus[]> {
         await this.start();
@@ -203,6 +206,7 @@ export class HostSettings {
         this.syncConnections();
         await this.options.control(this.target(config), 'exit').catch(() => false);
         await this.options.store.remove(id);
+        this.options.onRemoved?.(id);
         this.changed();
         return this.statuses();
     }

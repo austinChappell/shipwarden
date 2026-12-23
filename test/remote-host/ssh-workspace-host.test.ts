@@ -18,13 +18,18 @@ import { CliHost } from '../../src/main/cli/cli-host';
 import type { McpWorktree } from '../../src/main/mcp/tools';
 import { OP_HANDLERS } from '../../src/main/ops';
 import { OpsRunner, type OpsService } from '../../src/main/ops/ops-runner';
+import { agentFileHostsOf, remoteAgentFileHosts } from '../../src/main/agents/agent-files';
+import { readChatTranscript } from '../../src/main/agents/transcript-reader';
+import { ChatTranscriptWatcher } from '../../src/main/agents/transcript-watcher';
+import { RecentSessions } from '../../src/main/agents/recent-sessions';
 import { dockerAvailable, startDockerHost, type DockerHost } from './docker-host';
 import { loadPackage } from './runtime-package';
 
 /**
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
- * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, and the shipwarden command on the host. It needs the runtime package (see
+ * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, the shipwarden command, and the
+ * transcript readers on the host. It needs the runtime package (see
  * runtime-install.test.ts).
  */
 
@@ -410,5 +415,50 @@ describe('SshWorkspaceHost on the plain test host', () => {
         expect(missing.code).toBe(4);
         expect(missing.stderr).toContain(RELAY_NOT_CONNECTED);
         await host.start();
+    }, 180_000);
+    it('reads, watches, and resumes a transcript of an agent on the host', async () => {
+        if (host.state !== 'connected') await host.start();
+        const session = '1c9b47cc-a11d-4e49-a0f7-78590b290474';
+        const file = `/home/tester/.claude/projects/-home-tester/${session}.jsonl`;
+        const line = (text: string) =>
+            JSON.stringify({
+                type: 'user',
+                uuid: text,
+                cwd: '/home/tester',
+                entrypoint: 'cli',
+                timestamp: new Date().toISOString(),
+                message: { role: 'user', content: text }
+            });
+        const write = await bulk.run(
+            `mkdir -p /home/tester/.claude/projects/-home-tester && printf '%s\\n' ${shellQuote(line('Hello from the host'))} > ${file}`
+        );
+        expect(write.code).toBe(0);
+        const registry = { resolve: (uri: string) => ({ host, path: uri.slice('sw-ssh://docker'.length) }), all: () => [host] };
+        const hosts = agentFileHostsOf(registry);
+        const uri = `sw-ssh://docker${file}`;
+
+        const first = await readChatTranscript(uri, -1, hosts);
+        expect(first.lines.map(item => JSON.parse(item).message.content)).toEqual(['Hello from the host']);
+
+        // The watch of the runtime reports a new line, and the next read gets only that line.
+        const changed: string[] = [];
+        const watcher = new ChatTranscriptWatcher(changedFile => changed.push(changedFile), [], hosts);
+        await watcher.start(uri);
+        await bulk.run(`printf '%s\\n' ${shellQuote(line('Second prompt'))} >> ${file}`);
+        await until(() => changed.includes(uri));
+        const second = await readChatTranscript(uri, first.offset, hosts);
+        expect(second.lines.map(item => JSON.parse(item).message.content)).toEqual(['Second prompt']);
+        watcher.dispose();
+
+        // A file outside the agent data folders is refused on the host.
+        await expect(host.agentFiles.stat('/etc/passwd')).rejects.toThrow('is not in an agent data folder');
+
+        // The recent sessions list the host, and a resume copies the transcript into the folder of another worktree.
+        const recent = new RecentSessions({ roots: () => [], hosts, remoteHosts: () => remoteAgentFileHosts(registry) });
+        expect((await recent.list()).map(item => [item.transcript, item.cwd])).toEqual([[uri, 'sw-ssh://docker/home/tester']]);
+        const destination = await recent.prepareResume(uri, 'sw-ssh://docker/home/tester/src');
+        expect(destination).toBe(`sw-ssh://docker/home/tester/.claude/projects/-home-tester-src/${session}.jsonl`);
+        const copied = await bulk.run(`cat /home/tester/.claude/projects/-home-tester-src/${session}.jsonl`);
+        expect(copied.stdout).toContain('Second prompt');
     }, 180_000);
 });

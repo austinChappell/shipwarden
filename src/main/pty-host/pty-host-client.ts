@@ -143,6 +143,11 @@ export class PtyHostClient {
         return lists.flat();
     }
 
+    /** Returns true when this client knows the session from a `create` or a `list`. */
+    has(id: string): boolean {
+        return this.owners.has(id);
+    }
+
     async replay(id: string): Promise<TerminalReplay> {
         const link = await this.ownerOf(id);
         return link.connection.sendRequest<TerminalReplay>(HostMethods.replay, id);

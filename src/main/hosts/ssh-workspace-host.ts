@@ -17,7 +17,9 @@ import type { WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
 import { LOCAL_HOST, parseWorkspacePath, REMOTE_NOT_AVAILABLE, workspacePath } from '@shared/workspace-path';
 import {
+    AGENT_FILE_CHANGED,
     AGENT_KEY_ENV,
+    AgentFileMethods,
     BULK_ID_PATTERN,
     bulkFilePath,
     CHANGES_METHODS,
@@ -31,6 +33,9 @@ import {
     runtimeSocketFolder,
     WORKTREE_METHODS,
     worktreeMethod,
+    type AgentFileChangedParams,
+    type AgentFileEntry,
+    type AgentFileStat,
     type RelayCliParams,
     type RelayMcpParams,
     type RuntimeHello,
@@ -44,6 +49,7 @@ import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daem
 import { shellQuote } from './ssh-args';
 import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
+import type { HostAgentFiles } from '../agents/agent-files';
 import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /** The time between two `hello` pings on a connected link. */
@@ -55,6 +61,8 @@ export const RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 16_00
 export const STEADY_RETRY_MS = 30_000;
 /** The time for the `hello` and the `list` of a new channel. */
 const ATTACH_TIMEOUT_MS = 30_000;
+/** The most events of unknown sessions that the host holds while a create or a connect is in progress. */
+const MAX_EARLY_EVENTS = 2000;
 /**
  * The time for a `list` on a connected link. After it, the list gives the last known sessions. So a stalled link does
  * not stop the callers that also need the local sessions.
@@ -97,6 +105,19 @@ export interface HostCarryOver {
     seqs: [string, number][];
     outdatedBuilds: [string, string][];
     everConnected: boolean;
+    /** The transcript watches. The new host watches them on its first connect, and their stop functions act on it. */
+    agentWatches?: AgentWatches;
+}
+
+/**
+ * The transcript watches of a host ID. When `SshHosts.sync` replaces a host, the new host takes the same object and
+ * becomes its owner. So a stop function of a watch of the old host sends `agentFiles/unwatch` through the new host.
+ */
+export interface AgentWatches {
+    /** The listeners of each watched transcript, by its path on the host. */
+    readonly files: Map<string, Set<() => void>>;
+    /** The host that has the watches now. */
+    owner: SshWorkspaceHost;
 }
 
 export interface SshWorkspaceHostOptions {
@@ -335,6 +356,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly changes: HostChanges;
     /** The checkpoints of the worktrees on the host. */
     readonly checkpoints: HostCheckpoints;
+    /** The files in the data folders of the agents on the host, for the transcript readers. */
+    readonly agentFiles: HostAgentFiles;
     /** The `hello` answer of the daemon on the last connection. */
     hello: RuntimeHello | undefined;
     /** Why the last try failed, or why the link dropped. */
@@ -370,13 +393,27 @@ export class SshWorkspaceHost implements WorkspaceHost {
      * replay first, and then these chunks.
      */
     private held: Map<string, [string, number][]> | undefined;
+    /**
+     * The events of sessions that this host does not know yet. An event can arrive before `create` returns, or before the
+     * list of a connect. The host sends them when the session is known, and drops them when no create or connect is in
+     * progress.
+     */
+    private early: { id: string; send: () => void }[] = [];
+    /** The number of creates and connects in progress. */
+    private waits = 0;
+    /** The sessions that a `kill` removed. Their exit event can come after the kill, and the app still gets it. */
+    private readonly killed = new Set<string>();
+    /** The transcript watches. The host watches them again after a reconnect. */
+    private readonly agentWatches: AgentWatches;
 
     constructor(private readonly options: SshWorkspaceHostOptions) {
         this.id = options.id;
+        this.agentWatches = options.carryOver?.agentWatches ?? { files: new Map(), owner: this };
+        this.agentWatches.owner = this;
         this.timing = { ...DEFAULT_TIMING, ...options.timing };
         const { events } = options;
         // The same functions get the events of the current daemon and of the outdated daemons.
-        const hostEvents: TerminalEvents = {
+        const deliver: TerminalEvents = {
             data: (id, data, seq) => {
                 const held = this.held?.get(id);
                 if (held) {
@@ -395,14 +432,36 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 options.router?.forget(id);
                 events.exit(id, exitCode);
             },
-            agentState: (id, update) => {
+            agentState: (id, hostUpdate) => {
+                // The transcript is a file on the host. The app keeps its sw-ssh:// path, so the readers find the host. Each
+                // process on the host with the hook token can send this value, so the app drops a path that is not absolute.
+                const { transcript: hostTranscript, ...rest } = hostUpdate;
+                const transcript = this.toAppTranscript(hostTranscript);
+                const update: typeof hostUpdate = transcript ? { ...rest, transcript } : rest;
                 const session = this.sessions.get(id);
                 if (session) {
-                    this.sessions.set(id, { ...session, agentState: update.state, agentMessage: update.message, agentWaitFor: update.waitFor });
+                    this.sessions.set(id, {
+                        ...session,
+                        agentState: update.state,
+                        agentMessage: update.message,
+                        agentWaitFor: update.waitFor,
+                        ...(update.transcript ? { agentTranscript: update.transcript } : {})
+                    });
                 }
                 events.agentState(id, update);
             },
             commandEnd: (id, exitCode) => events.commandEnd?.(id, exitCode)
+        };
+        // A changed runtime can send events with the ID of a session of the Mac or of a different host. The app gets only
+        // the events of the sessions of this host.
+        const hostEvents: TerminalEvents = {
+            data: (id, data, seq) => this.gate(id, () => deliver.data(id, data, seq)),
+            exit: (id, exitCode) => {
+                if (this.killed.delete(id)) deliver.exit(id, exitCode);
+                else this.gate(id, () => deliver.exit(id, exitCode));
+            },
+            agentState: (id, update) => this.gate(id, () => deliver.agentState(id, update)),
+            commandEnd: (id, exitCode) => this.gate(id, () => deliver.commandEnd?.(id, exitCode))
         };
         this.hostEvents = hostEvents;
         this.client = new PtyHostClient({
@@ -423,9 +482,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 // the same login. Without forwarding, the session gets no key and no agent.
                 const { agentKey } = this.options;
                 const sessionEnv = agentKey ? { ...env, [AGENT_KEY_ENV]: agentKey } : env;
-                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
-                this.sessions.set(session.id, session);
-                return session;
+                return this.whileWaiting(async () => {
+                    const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
+                    if (this.belongsToOther(session.id)) {
+                        throw new Error(`The host "${this.options.name}" gave the ID of a session that is not on this host.`);
+                    }
+                    this.sessions.set(session.id, session);
+                    return session;
+                });
             },
             list: () => this.listSessions(),
             replay: async id => {
@@ -435,6 +499,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
             kill: async id => {
                 if (this.currentState !== 'connected') throw this.notConnected();
                 await this.ownerOf(id).kill(id);
+                // An exit that came before the answer is in the session. Only a session without it waits for its exit.
+                if (this.sessions.get(id)?.exited === false) this.killed.add(id);
                 this.sessions.delete(id);
                 this.seqs.delete(id);
                 this.outdatedOwners.delete(id);
@@ -475,6 +541,20 @@ export class SshWorkspaceHost implements WorkspaceHost {
         this.worktrees = worktreeProxy(request);
         this.changes = changesProxy(request, readBulk, paths);
         this.checkpoints = checkpointProxy(request, readBulk, paths);
+        this.agentFiles = {
+            roots: () => {
+                if (!this.hello?.agentRoots) throw this.notConnected();
+                return this.hello.agentRoots;
+            },
+            stat: async file => ((await request(AgentFileMethods.stat, [file])) as AgentFileStat | null) ?? undefined,
+            readRange: async (file, start, length) =>
+                Buffer.from(String(await remoteValue(await request(AgentFileMethods.readRange, [file, start, length]), readBulk)), 'base64'),
+            list: async folder => (await remoteValue(await request(AgentFileMethods.list, [folder]), readBulk)) as AgentFileEntry[],
+            copy: async (source, target) => {
+                await request(AgentFileMethods.copy, [source, target]);
+            },
+            watch: (file, onChange) => this.watchAgentFile(file, onChange)
+        };
     }
 
     get state(): HostConnectionState {
@@ -546,7 +626,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
             sessions: [...this.sessions.values()],
             seqs: [...this.seqs],
             outdatedBuilds: [...this.outdatedBuilds],
-            everConnected: this.everConnected
+            everConnected: this.everConnected,
+            agentWatches: this.agentWatches
         };
     }
 
@@ -602,10 +683,88 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return path.startsWith('/') ? workspacePath({ host: this.id, path }) : path;
     }
 
-    /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. */
+    /**
+     * Returns the `sw-ssh://` path of a transcript on this host. The value comes from the host. So the function returns
+     * undefined for a value that is not an absolute path, for example a relative path or a `sw-ssh://` path of a
+     * different host. The app then does not read a file of the Mac or of a different host for this host.
+     */
+    private toAppTranscript(file: string | undefined): string | undefined {
+        if (!file?.startsWith('/')) return undefined;
+        return workspacePath({ host: this.id, path: file });
+    }
+
+    /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. The transcript is a path too. */
     private toApp(session: TerminalSession): TerminalSession {
         const uri = (path: string) => this.toAppPath(path);
-        return { ...session, cwd: uri(session.cwd), ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}) };
+        const { agentTranscript, ...rest } = session;
+        const transcript = this.toAppTranscript(agentTranscript);
+        return {
+            ...rest,
+            cwd: uri(session.cwd),
+            ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
+            ...(transcript ? { agentTranscript: transcript } : {})
+        };
+    }
+
+    /**
+     * Watches a transcript on the host. The first listener of a file sends `agentFiles/watch`, and the last one sends
+     * `agentFiles/unwatch`. After a reconnect, `rewatchAgentFiles` sends the watches again. While the host is not
+     * connected, the function keeps the listener and returns. The watch then starts after the connect.
+     * @throws An `Error` when the runtime cannot watch the file.
+     */
+    private async watchAgentFile(file: string, onChange: () => void): Promise<() => void> {
+        const hostPath = posix.normalize(file);
+        const listener = () => onChange();
+        const watches = this.agentWatches.files;
+        const existing = watches.get(hostPath);
+        if (existing) {
+            existing.add(listener);
+        } else {
+            // The set is in the map before the request, so a second call during the request sends no second watch.
+            const listeners = new Set([listener]);
+            watches.set(hostPath, listeners);
+            try {
+                await this.request(AgentFileMethods.watch, [hostPath]);
+            } catch (error) {
+                // While the host is not connected, the listener stays. `rewatchAgentFiles` then starts the watch after
+                // the connect and calls the listener, so the chat reads the file again.
+                if (this.currentState !== 'connected') return this.unwatchFunction(hostPath, listener);
+                listeners.delete(listener);
+                if (listeners.size === 0 && watches.get(hostPath) === listeners) watches.delete(hostPath);
+                throw error;
+            }
+        }
+        return this.unwatchFunction(hostPath, listener);
+    }
+
+    /**
+     * Returns the function that removes one listener of a watch. The last listener of a file stops the watch on the
+     * host. The function acts on the current owner of the watches, also after `SshHosts.sync` replaced this host.
+     */
+    private unwatchFunction(hostPath: string, listener: () => void): () => void {
+        const watches = this.agentWatches;
+        return () => {
+            const current = watches.files.get(hostPath);
+            if (!current?.delete(listener) || current.size > 0) return;
+            watches.files.delete(hostPath);
+            const owner = watches.owner;
+            if (owner.currentState === 'connected') void owner.request(AgentFileMethods.unwatch, [hostPath]).catch(() => undefined);
+        };
+    }
+
+    /** Sends the watches of the transcripts again on a new connection. The files can have changed while the link was down. */
+    private rewatchAgentFiles(): void {
+        for (const [hostPath, listeners] of this.agentWatches.files) {
+            void this.request(AgentFileMethods.watch, [hostPath]).then(
+                () => listeners.forEach(listener => listener()),
+                error => console.warn(`[hosts] No watch of ${hostPath} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`)
+            );
+        }
+    }
+
+    private agentFileChanged(params: AgentFileChangedParams | undefined): void {
+        const file = typeof params?.file === 'string' ? params.file : '';
+        this.agentWatches.files.get(file)?.forEach(listener => listener());
     }
 
     /**
@@ -672,11 +831,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.sessions.clear();
             router?.forgetHost(this.id);
         }
-        sessions.forEach(session => {
+        const own = this.ownSessions(sessions);
+        own.forEach(session => {
             this.sessions.set(session.id, session);
             router?.record(session.id, this);
         });
-        return sessions;
+        return own;
     }
 
     /**
@@ -706,6 +866,48 @@ export class SshWorkspaceHost implements WorkspaceHost {
             )
         ]);
         return lists.flat();
+    }
+
+    /** Returns true when the session belongs to the Mac or to a different host. */
+    private belongsToOther(id: string): boolean {
+        return this.options.router?.belongsToOther(id, this.id) ?? false;
+    }
+
+    /** Returns the sessions of a list without the sessions that belong to the Mac or to a different host. */
+    private ownSessions(sessions: TerminalSession[]): TerminalSession[] {
+        return sessions.filter(session => {
+            if (!this.belongsToOther(session.id)) return true;
+            console.warn(`[hosts] "${this.options.name}" listed the session ${session.id} of a different host. The app ignores it.`);
+            return false;
+        });
+    }
+
+    /**
+     * Sends the event of a session of this host. The event of an unknown session waits while a create or a connect is in
+     * progress, because its session can come with the result. Otherwise the host drops it.
+     */
+    private gate(id: string, send: () => void): void {
+        if (this.sessions.has(id)) {
+            send();
+            return;
+        }
+        if (this.waits > 0 && this.early.length < MAX_EARLY_EVENTS) this.early.push({ id, send });
+    }
+
+    /** Runs a create or a connect. After it, the host sends the held events of the known sessions. */
+    private async whileWaiting<T>(run: () => Promise<T>): Promise<T> {
+        this.waits++;
+        try {
+            return await run();
+        } finally {
+            this.waits--;
+            const early = this.early;
+            this.early = [];
+            for (const event of early) {
+                if (this.sessions.has(event.id)) event.send();
+                else if (this.waits > 0) this.early.push(event);
+            }
+        }
     }
 
     /** Returns the client of the daemon that has the session. */
@@ -780,7 +982,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private connectNow(): Promise<void> {
         clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
-        this.connecting ??= this.tryConnect().finally(() => {
+        this.connecting ??= this.whileWaiting(() => this.tryConnect()).finally(() => {
             this.connecting = undefined;
         });
         return this.connecting;
@@ -829,6 +1031,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.lastError = undefined;
             this.setState('connected');
             this.schedulePing();
+            this.rewatchAgentFiles();
             await this.reconcile([...sessions, ...outdated], reconnect, seen);
             this.options.onSessions?.([...this.sessions.values()]);
         } catch (error) {
@@ -906,6 +1109,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
      * The client of the connection calls `listen` later.
      */
     private listenRelay(connection: MessageConnection): void {
+        connection.onNotification(AGENT_FILE_CHANGED, (params: AgentFileChangedParams) => this.agentFileChanged(params));
         connection.onRequest(RelayMethods.mcp, (params: RelayMcpParams, cancel: CancellationToken) => this.relayMcp(params, cancel, connection));
         connection.onRequest(
             RelayMethods.cli,
@@ -997,7 +1201,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
      */
     private async reconcile(sessions: TerminalSession[], reconnect: boolean, seen: ReadonlyMap<string, number>): Promise<void> {
         const before = new Map(this.sessions);
-        this.remember(sessions, true);
+        sessions = this.remember(sessions, true);
         if (!reconnect) return;
         const { events } = this.options;
         const now = new Map(sessions.map(session => [session.id, session]));

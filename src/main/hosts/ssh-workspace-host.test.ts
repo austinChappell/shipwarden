@@ -7,7 +7,7 @@ import { PassThrough } from 'stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from '@shared/hosts';
 import type { AgentUpdate } from '@shared/agents';
-import type { TerminalReplay } from '@shared/terminal';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
 import { runMcpShim } from '../host-runtime/mcp-shim';
@@ -429,6 +429,7 @@ class FakeLink {
                     socketPath,
                     buildId,
                     home: this.home,
+                    loginEnv: async () => ({}),
                     idleMs: this.idleMs,
                     startupGraceMs: this.idleMs,
                     onIdle: reason => {
@@ -870,6 +871,67 @@ describe('SshWorkspaceHost', () => {
         expect(router.hostOf(session.id)).toBe(second.host);
     });
 
+    it('drops the events and the list entries of sessions on the Mac or on a different host', async () => {
+        const router = new TerminalRouter(fakeLocal(), id => id === 'mac-1');
+        router.record('other-1', { id: 'h2' } as SshWorkspaceHost);
+        const { host, recorded } = makeHost(FAST, router);
+        await host.start();
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        const internals = host as unknown as {
+            hostEvents: TerminalEvents;
+            whileWaiting<T>(run: () => Promise<T>): Promise<T>;
+            remember(sessions: TerminalSession[]): TerminalSession[];
+            sessions: Map<string, TerminalSession>;
+        };
+        const events = internals.hostEvents;
+        const done = { state: 'done' as const, at: 1 };
+
+        // A changed runtime sends events with the IDs of a session on the Mac, of a session on a different host, and of
+        // an unknown session. The app gets none of them.
+        for (const id of ['mac-1', 'other-1', 'unknown']) {
+            events.agentState(id, done);
+            events.exit(id, 0);
+            events.data(id, 'x', 1);
+        }
+        expect(recorded.states.map(([id]) => id)).not.toContain('mac-1');
+        expect(recorded.exits).toEqual([]);
+        expect(Object.keys(recorded.data)).not.toContain('mac-1');
+        expect(recorded.states.some(([id]) => id === 'other-1' || id === 'unknown')).toBe(false);
+
+        // The events of a session of this host go to the app.
+        events.agentState(session.id, done);
+        expect(recorded.states).toContainEqual([session.id, done]);
+
+        // An event that comes before its session is known waits for the create, and then goes to the app.
+        const late = { ...session, id: 'late-1' };
+        await internals.whileWaiting(async () => {
+            events.agentState('late-1', done);
+            events.agentState('never-1', done);
+            expect(recorded.states.some(([id]) => id === 'late-1')).toBe(false);
+            internals.sessions.set('late-1', late);
+        });
+        expect(recorded.states).toContainEqual(['late-1', done]);
+        expect(recorded.states.some(([id]) => id === 'never-1')).toBe(false);
+
+        // A list of the host does not take a session of the Mac or of a different host.
+        const listed = internals.remember([
+            { ...session, id: 'mac-1' },
+            { ...session, id: 'other-1' },
+            { ...session, id: 'mine-1' }
+        ]);
+        expect(listed.map(item => item.id)).toEqual(['mine-1']);
+        expect(router.hostOf('other-1').id).toBe('h2');
+        expect(host.knownSession('mac-1')).toBeUndefined();
+    });
+
+    it('gives the exit of a killed session that comes after the kill', async () => {
+        const { host, recorded } = makeHost();
+        await host.start();
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        await host.terminals.kill(session.id);
+        await until(() => recorded.exits.some(([id]) => id === session.id));
+    });
+
     it('shows the sessions of a daemon of an older build as outdated, and sends their input to it', async () => {
         const router = new TerminalRouter(fakeLocal());
         const old = makeHost(FAST, router);
@@ -1024,6 +1086,35 @@ describe('SshWorkspaceHost', () => {
         expect(recorded.exits).toEqual([[session.id, 3]]);
     });
 
+    it('keeps the transcript watches when a new host replaces the host, and stops them through the new host', async () => {
+        const first = makeHost();
+        await first.host.start();
+        const folder = join(link.home, '.claude', 'projects', '-home-me-app');
+        mkdirSync(folder, { recursive: true });
+        const transcript = join(folder, '22222222-2222-3333-4444-555555555555.jsonl');
+        writeFileSync(transcript, '{"a":1}\n');
+        let changes = 0;
+        const stop = await first.host.agentFiles.watch(transcript, () => changes++);
+        // SshHosts.sync makes a new host, for example after a change of agent forwarding.
+        const carryOver = first.host.handOff();
+        first.host.dispose();
+        const { host } = makeHost(FAST, undefined, true, carryOver);
+        await host.start();
+        // The first connect of the new host watches the file again and calls the listener.
+        await until(() => changes > 0);
+        const seen = changes;
+        writeFileSync(transcript, '{"b":2}\n', { flag: 'a' });
+        await until(() => changes > seen);
+
+        // The stop function of the old host sends the unwatch through the new host.
+        stop();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const stopped = changes;
+        writeFileSync(transcript, '{"c":3}\n', { flag: 'a' });
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(changes).toBe(stopped);
+    });
+
     it('gives the last known sessions when a list does not answer in time', async () => {
         const { host } = makeHost();
         await host.start();
@@ -1033,6 +1124,78 @@ describe('SshWorkspaceHost', () => {
         const started = Date.now();
         expect((await host.terminals.list()).map(item => item.id)).toEqual([session.id]);
         expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it('reads, lists, copies, and watches the agent transcripts on the host, and gives the transcript as a sw-ssh path', async () => {
+        const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [300, 200] });
+        await host.start();
+        const folder = join(link.home, '.claude', 'projects', '-home-me-app');
+        mkdirSync(folder, { recursive: true });
+        const transcript = join(folder, '11111111-2222-3333-4444-555555555555.jsonl');
+        writeFileSync(transcript, '{"a":1}\n{"b":"é"}\n');
+        expect(host.agentFiles.roots().claude).toContain(join(link.home, '.claude'));
+        expect(await host.agentFiles.stat(transcript)).toMatchObject({ size: statSync(transcript).size, isFile: true, isDirectory: false });
+        expect(await host.agentFiles.stat(join(folder, 'missing.jsonl'))).toBeUndefined();
+        expect((await host.agentFiles.readRange(transcript, 8, 100)).toString('utf8')).toBe('{"b":"é"}\n');
+        expect((await host.agentFiles.list(folder)).map(entry => entry.name)).toEqual([posix.basename(transcript)]);
+        const copy = join(link.home, '.claude', 'projects', '-other', 'copy.jsonl');
+        await host.agentFiles.copy(transcript, copy);
+        expect(readFileSync(copy, 'utf8')).toBe(readFileSync(transcript, 'utf8'));
+        // The runtime reads only the data folders of the agents, also through a symbolic link.
+        await expect(host.agentFiles.stat(join(link.home, 'secret.txt'))).rejects.toThrow('is not in an agent data folder');
+        execFileSync('ln', ['-s', link.home, join(link.home, '.claude', 'escape')]);
+        await expect(host.agentFiles.readRange(join(link.home, '.claude', 'escape', '.shipwarden', 'host', 'token'), 0, 10)).rejects.toThrow('symbolic link');
+        await expect(host.agentFiles.copy(transcript, join(link.home, '.claude', 'x.sh'))).rejects.toThrow('Only a transcript');
+
+        // A watch gets the changes, and the host watches the file again after a reconnect.
+        let changes = 0;
+        const stop = await host.agentFiles.watch(transcript, () => changes++);
+        writeFileSync(transcript, '{"c":3}\n', { flag: 'a' });
+        await until(() => changes > 0);
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        await until(() => host.state === 'connected');
+        const seen = changes;
+        writeFileSync(transcript, '{"d":4}\n', { flag: 'a' });
+        await until(() => changes > seen);
+        stop();
+
+        // A watch that starts while the link is down starts after the connect, and its listener gets one call.
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        let offlineChanges = 0;
+        const stopOffline = await host.agentFiles.watch(transcript, () => offlineChanges++);
+        await until(() => host.state === 'connected');
+        await until(() => offlineChanges > 0);
+        const seenOffline = offlineChanges;
+        writeFileSync(transcript, '{"e":5}\n', { flag: 'a' });
+        await until(() => offlineChanges > seenOffline);
+        stopOffline();
+        await expect(host.agentFiles.watch(join(link.home, 'other.jsonl'), () => undefined)).rejects.toThrow('is not in an agent data folder');
+
+        // The transcript of a hook is a path on the host. The app gets its sw-ssh path, in the event and in the list.
+        const hook =
+            'curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+            `-d '{"prompt":"hi","transcript_path":"${transcript}"}' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; exec sleep 30`;
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: hook }, SHELL_ENV);
+        await until(() => recorded.states.some(([id]) => id === session.id));
+        const uri = `sw-ssh://h1${transcript}`;
+        expect(recorded.states.find(([id]) => id === session.id)?.[1].transcript).toBe(uri);
+        expect(host.knownSession(session.id)?.agentTranscript).toBe(uri);
+        expect((await host.terminals.list()).find(item => item.id === session.id)?.agentTranscript).toBe(uri);
+
+        // A transcript that is not an absolute path on the host does not go to the app: not a relative path, which the Mac
+        // can resolve to a file of its own, and not the sw-ssh path of a different host.
+        for (const bad of [transcript.slice(1), 'sw-ssh://other/home/x/.claude/projects/p/s.jsonl']) {
+            const badHook =
+                'curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+                `-d '{"prompt":"hi","transcript_path":"${bad}"}' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; exec sleep 30`;
+            const badSession = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: badHook }, SHELL_ENV);
+            await until(() => recorded.states.some(([id]) => id === badSession.id));
+            expect(recorded.states.find(([id]) => id === badSession.id)?.[1].transcript).toBeUndefined();
+            expect(host.knownSession(badSession.id)?.agentTranscript).toBeUndefined();
+            expect((await host.terminals.list()).find(item => item.id === badSession.id)?.agentTranscript).toBeUndefined();
+        }
     });
 
     it('gives sw-ssh:// paths to the app and the paths on the host to the runtime', async () => {

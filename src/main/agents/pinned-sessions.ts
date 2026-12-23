@@ -21,7 +21,9 @@ import {
 } from '@shared/pinned-sessions';
 import { JsonStore } from '../tasks/json-store';
 import { claudeDataRoots } from '../automations/token-counter';
-import { copyTranscriptFor, modifiedAt } from './session-resume';
+import { isRemoteWorkspacePath, parseWorkspacePath } from '@shared/workspace-path';
+import { noAgentFileHosts, type AgentFileHosts } from './agent-files';
+import { copyTranscriptFor, modifiedAt, resumeMachineOf } from './session-resume';
 import { readTranscript, transcriptPath } from './transcript-reader';
 
 interface PinFile {
@@ -39,6 +41,17 @@ export interface PinnedSessionsOptions {
     now?: () => number;
     /** The folder of the backup copies of the pinned transcripts. The default is "pinned-transcripts" next to `file`. */
     backupDir?: string;
+    /** Finds the host of a `sw-ssh://` transcript. A pin of an agent on an SSH host reads its transcript there. */
+    hosts?: AgentFileHosts;
+}
+
+/** Returns true when the path is absolute: a path of this Mac, or a `sw-ssh://` path with an absolute path on its host. */
+function isAbsoluteAppPath(folder: string): boolean {
+    try {
+        return isRemoteWorkspacePath(folder) ? parseWorkspacePath(folder).path.startsWith('/') : path.isAbsolute(folder);
+    } catch {
+        return false;
+    }
 }
 
 /** Where a resumed session runs. */
@@ -56,12 +69,16 @@ export interface ResumeTarget {
  *
  * Claude Code deletes old transcripts (the setting "cleanupPeriodDays"). So ShipWarden keeps a backup copy of the
  * transcript of each pin in `backupDir`. A resume uses the copy when the transcript of Claude Code is gone.
+ *
+ * A pin of an agent on an SSH host has the `sw-ssh://` path of its transcript. ShipWarden reads the transcript on the
+ * host and resumes the session only in a worktree on the same host. It keeps no backup copy of such a transcript.
  */
 export class PinnedSessions {
     private readonly store: JsonStore<PinFile>;
     private readonly roots: () => readonly string[];
     private readonly now: () => number;
     private readonly backupDir: string;
+    private readonly hosts: AgentFileHosts;
     /** The backup that runs now for each session ID. A new backup of the same session waits for it. */
     private readonly backups = new Map<string, Promise<void>>();
 
@@ -70,6 +87,7 @@ export class PinnedSessions {
         this.roots = options.roots ?? claudeDataRoots;
         this.now = options.now ?? Date.now;
         this.backupDir = options.backupDir ?? path.join(path.dirname(options.file), 'pinned-transcripts');
+        this.hosts = options.hosts ?? noAgentFileHosts;
     }
 
     /** The path of the backup copy of the transcript of a session. */
@@ -92,9 +110,10 @@ export class PinnedSessions {
 
     /**
      * Copies the transcript of a pin to its backup copy when the transcript is newer than the copy. A missing transcript
-     * keeps the copy. A failure only logs a warning.
+     * keeps the copy. A failure only logs a warning. A transcript on an SSH host gets no copy.
      */
     private backup(pin: PinnedSession): Promise<void> {
+        if (isRemoteWorkspacePath(pin.transcript)) return Promise.resolve();
         const previous = this.backups.get(pin.sessionId) ?? Promise.resolve();
         const next = previous.then(async () => {
             try {
@@ -141,11 +160,11 @@ export class PinnedSessions {
      * Throws an error when the transcript is not a Claude Code transcript.
      */
     async pin(request: PinRequest): Promise<PinnedSession> {
-        const transcript = transcriptPath(String(request?.transcript ?? ''), this.roots());
+        const transcript = this.checkTranscript(String(request?.transcript ?? ''));
         const sessionId = sessionIdOf(transcript);
         if (!sessionId) throw new Error('The transcript name is not a Claude Code session ID.');
         const cwd = String(request?.cwd ?? '').trim();
-        if (!path.isAbsolute(cwd)) throw new Error('The folder of the session is not an absolute path.');
+        if (!isAbsoluteAppPath(cwd)) throw new Error('The folder of the session is not an absolute path.');
         const existing = (await this.list()).find(pin => pin.sessionId === sessionId);
         if (existing) {
             // A recently unpinned session gets its pin again, with its name.
@@ -162,7 +181,8 @@ export class PinnedSessions {
             sessionId,
             transcript,
             name: cleanSessionName(String(request.fallbackName ?? '')) || 'Pinned session',
-            naming: true,
+            // A session on an SSH host keeps this name (see `name`).
+            ...(isRemoteWorkspacePath(transcript) ? {} : { naming: true }),
             cwd,
             ...(request.repoPath ? { repoPath: String(request.repoPath) } : {}),
             ...(request.branch ? { branch: String(request.branch) } : {}),
@@ -221,15 +241,20 @@ export class PinnedSessions {
         const pin = (await this.list()).find(item => item.id === id);
         if (!pin) throw new Error('The pinned session is not in the list any more.');
         const cwd = String(target?.cwd ?? '').trim();
-        if (!path.isAbsolute(cwd)) throw new Error('The folder of the resume is not an absolute path.');
-        const source = transcriptPath(pin.transcript, this.roots());
-        await this.backups.get(pin.sessionId);
-        // Claude Code can delete an old transcript. Then the backup copy is the source.
-        const backup = this.backupPath(pin.sessionId);
-        const useBackup = (await modifiedAt(source)) === undefined && (await modifiedAt(backup)) !== undefined;
-        const destination = useBackup
-            ? await copyTranscriptFor(backup, pin.sessionId, cwd, path.dirname(path.dirname(source)))
-            : await copyTranscriptFor(source, pin.sessionId, cwd);
+        const machine = resumeMachineOf(pin.transcript, cwd, this.hosts, this.roots());
+        let destination: string;
+        if (isRemoteWorkspacePath(pin.transcript)) {
+            destination = machine.toApp(await copyTranscriptFor(machine.source, pin.sessionId, machine.cwd, undefined, machine.io));
+        } else {
+            const source = machine.source;
+            await this.backups.get(pin.sessionId);
+            // Claude Code can delete an old transcript. Then the backup copy is the source.
+            const backup = this.backupPath(pin.sessionId);
+            const useBackup = (await modifiedAt(source)) === undefined && (await modifiedAt(backup)) !== undefined;
+            destination = useBackup
+                ? await copyTranscriptFor(backup, pin.sessionId, machine.cwd, path.dirname(path.dirname(source)))
+                : await copyTranscriptFor(source, pin.sessionId, machine.cwd);
+        }
         return this.change(id, item => ({
             ...item,
             transcript: destination,
@@ -254,10 +279,17 @@ export class PinnedSessions {
         if (pin) await this.backup(pin);
     }
 
-    /** Asks the agent for a name. A failure keeps the first name. */
+    /**
+     * Asks the agent for a name. A failure keeps the first name. A pin of a session on an SSH host keeps its first name:
+     * `ask` runs Claude Code on the Mac, with the login of the Mac, and the session text of the host must not go there.
+     */
     async name(id: string): Promise<void> {
         const pin = (await this.list()).find(item => item.id === id);
         if (!pin) return;
+        if (isRemoteWorkspacePath(pin.transcript)) {
+            if (pin.naming) await this.change(id, item => ({ ...item, naming: undefined })).catch(() => undefined);
+            return;
+        }
         if (!pin.naming) await this.change(id, item => ({ ...item, naming: true }));
         let name: string | undefined;
         try {
@@ -269,6 +301,17 @@ export class PinnedSessions {
         }
         // The user can rename the pin while the agent works. The name of the user stays.
         await this.change(id, item => ({ ...item, ...(name && item.naming ? { name } : {}), naming: undefined })).catch(() => undefined);
+    }
+
+    /**
+     * Returns the transcript path of a new pin: a local path in a Claude Code data folder, or a `sw-ssh://` path of a
+     * file in a Claude Code data folder of its host.
+     * @throws An `Error` when the transcript is not in a Claude Code data folder, or when its host is not known.
+     */
+    private checkTranscript(transcript: string): string {
+        const remote = this.hosts(transcript);
+        if (!remote) return transcriptPath(transcript, this.roots());
+        return remote.toApp(transcriptPath(remote.path, remote.roots.claude));
     }
 
     private async change(id: string, update: (pin: PinnedSession) => PinnedSession): Promise<PinnedSession> {

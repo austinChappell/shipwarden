@@ -1,6 +1,7 @@
 import { existsSync, watch, type FSWatcher } from 'fs';
 import * as path from 'path';
 import { claudeDataRoots } from '../automations/token-counter';
+import type { AgentFileHosts } from './agent-files';
 import { transcriptPath } from './transcript-reader';
 
 /** The time to collect the change events of one write. An agent writes several lines at a time. */
@@ -157,5 +158,66 @@ export class TranscriptWatcher {
         entry.watcher?.close();
         entry.fileWatcher?.close();
         this.watches.delete(file);
+    }
+}
+
+/**
+ * Watches the transcripts of the chats: a local file with a `TranscriptWatcher`, and a `sw-ssh://` file through the
+ * runtime of its host (`agentFiles/watch`). The change events give the path that the chat uses.
+ */
+export class ChatTranscriptWatcher {
+    private readonly local: TranscriptWatcher;
+    /** The stop functions of the watches of each remote file, one for each call of `start`. */
+    private readonly remote = new Map<string, Promise<(() => void) | undefined>[]>();
+
+    constructor(
+        private readonly onChange: (file: string) => void,
+        roots: readonly string[],
+        private readonly hosts: AgentFileHosts
+    ) {
+        this.local = new TranscriptWatcher(onChange, roots);
+    }
+
+    /**
+     * Starts to watch a transcript. Each call needs one call of `stop`.
+     * @throws An `Error` when the file cannot be watched, or when its host is not connected.
+     */
+    async start(file: string): Promise<void> {
+        const remote = this.hosts(file);
+        if (!remote) {
+            this.local.start(file);
+            return;
+        }
+        transcriptPath(remote.path, [...remote.roots.claude, ...remote.roots.codex]);
+        const started = remote.files.watch(remote.path, () => this.onChange(file));
+        const stops = this.remote.get(file) ?? [];
+        stops.push(started.catch(() => undefined));
+        this.remote.set(file, stops);
+        try {
+            await started;
+        } catch (error) {
+            this.stop(file);
+            throw error;
+        }
+    }
+
+    /** Stops one use of the watch of a transcript. */
+    stop(file: string): void {
+        const stops = this.remote.get(file);
+        if (!stops) {
+            this.local.stop(file);
+            return;
+        }
+        const next = stops.pop();
+        if (stops.length === 0) this.remote.delete(file);
+        void next?.then(stopWatch => stopWatch?.());
+    }
+
+    /** Closes all watches. */
+    dispose(): void {
+        this.local.dispose();
+        for (const file of [...this.remote.keys()]) {
+            while (this.remote.has(file)) this.stop(file);
+        }
     }
 }

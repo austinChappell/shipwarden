@@ -40,6 +40,7 @@ import { QueueStore } from './queue/queue-store';
 import { StatsRecorder } from './stats/stats-recorder';
 import { StatsStore } from './stats/stats-store';
 import { TokenCounter } from './automations/token-counter';
+import { agentFileHostsOf, remoteAgentFileHosts, type AgentFileHosts } from './agents/agent-files';
 import { PinnedSessions } from './agents/pinned-sessions';
 import { RecentSessions } from './agents/recent-sessions';
 import { TranscriptIndex } from './agents/transcript-index';
@@ -254,7 +255,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     const statsStore = new StatsStore(join(userData, 'agent-stats.jsonl'));
     void statsStore.prune();
-    const statsTokens = new TokenCounter();
+    /** Finds the host of a `sw-ssh://` transcript. The transcript readers then read the file on the host. */
+    const agentFileHosts: AgentFileHosts = file => agentFileHostsOf(hosts)(file);
+    const statsTokens = new TokenCounter(undefined, agentFileHosts);
     const stats = new StatsRecorder({
         store: statsStore,
         // Each agent state event calls this. A local session needs no request to the SSH hosts, and a remote session uses
@@ -276,7 +279,12 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * The search index of the Claude Code transcripts (Agents view). It reads the new lines of a transcript at each agent
      * state change and at each change that the chat watch sees. A scan finds the other transcripts.
      */
-    const transcriptIndex = new TranscriptIndex({ file: join(userData, 'transcript-index.db') });
+    const transcriptIndex = new TranscriptIndex({
+        file: join(userData, 'transcript-index.db'),
+        hosts: agentFileHosts,
+        // The registry starts later in this function. The first scan runs after it.
+        connectedHosts: () => hosts.all().flatMap(host => (host.state === 'connected' && host.agentFiles ? [host.id] : []))
+    });
 
     /**
      * Saves a git checkpoint of the worktree at each agent turn (Checkpoints tab). The work runs after the hook answered,
@@ -364,7 +372,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     const hostStore = new HostStore(join(userData, 'hosts.json'));
     const localHost = new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees, changes: gitChanges, checkpoints: checkpointApi });
-    const terminalRouter = new TerminalRouter(localHost);
+    const terminalRouter = new TerminalRouter(localHost, id => ptyHost.has(id));
     /** The runtime packages for the SSH hosts, from the GitHub release of this app version. */
     const hostRuntimes = new HostRuntimeStore({
         folder: join(userData, 'host-runtime'),
@@ -434,6 +442,19 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         sessionRuns: async id => (await localHost.terminals.list()).some(session => session.id === id && !session.exited),
         control: (target, operation) => runSshControl(target, operation),
         onArchitecture: (id, architecture) => hostArchitectures.set(id, architecture),
+        onRemoved: id => {
+            // The search index holds the session text of the host. It must not stay on the Mac.
+            void transcriptIndex
+                .removeHost(id)
+                .catch(error => console.warn(`[transcript-index] The rows of the host ${id} were not removed: ${String(error)}`));
+            // A new host can get the same ID. Its agents and its CLI must not get the approvals of the removed host.
+            // The MCP host starts later in this function. A remove comes after the start.
+            void mcp.approvals.revokeHost(id).catch(error => console.warn(`[mcp] The approvals of the host ${id} were not removed: ${String(error)}`));
+            // The trusted "owner/name" of the repositories of the host must not go to a new host with the same ID.
+            void hostRepoRefs
+                .removeHost(id)
+                .catch(error => console.warn(`[hosts] The saved repositories of the host ${id} were not removed: ${String(error)}`));
+        },
         onChanged: list => window.send(IpcChannels.hostsChanged, list)
     });
     // Starts the connections of the checked hosts. The app opens no SSH connection without hosts in hosts.json.
@@ -812,6 +833,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     pinnedSessions = new PinnedSessions({
         file: join(userData, 'pinned-sessions.json'),
+        hosts: agentFileHosts,
         onChanged: state => window.send(IpcChannels.pinsChanged, state),
         ask: async (pin, prompt) => {
             await shellReady;
@@ -1182,7 +1204,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         checkpoints,
         pruneOldCheckpoints,
         pinnedSessions,
-        recentSessions: new RecentSessions(),
+        recentSessions: new RecentSessions({ hosts: agentFileHosts, remoteHosts: () => remoteAgentFileHosts(hosts) }),
+        agentFileHosts,
         transcriptIndex,
         confirm,
         mcp,

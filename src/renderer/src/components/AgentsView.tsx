@@ -326,7 +326,7 @@ export function AgentsView({
             ...(session.branch ? { branch: session.branch } : {}),
             fallbackName: session.name
         })
-            .then(() => showToast('Session pinned', 'The agent is naming it. Find it in Pinned sessions.'))
+            .then(pin => showToast('Session pinned', `${pin.naming ? 'The agent is naming it. ' : ''}Find it in Pinned sessions.`))
             .catch(error =>
                 showToast(
                     'The session did not pin',

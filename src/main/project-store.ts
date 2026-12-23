@@ -81,7 +81,8 @@ export class ProjectStore {
     }
 
     async delete(id: string): Promise<ProjectsState> {
-        return this.save(deleteProject(await this.get(), id));
+        const before = await this.get();
+        return this.removeGone(before, await this.save(deleteProject(before, id)));
     }
 
     async setActive(id: string): Promise<ProjectsState> {
@@ -107,9 +108,19 @@ export class ProjectStore {
     }
 
     async removeRepo(id: string, repo: string): Promise<ProjectsState> {
-        const state = await this.save(removeRepo(await this.get(), id, repo));
-        if (isRemoteWorkspacePath(repo) && !state.projects.some(project => project.repos.includes(repo))) await this.remoteRemoved?.(repo);
-        return state;
+        const before = await this.get();
+        return this.removeGone(before, await this.save(removeRepo(before, id, repo)));
+    }
+
+    /** Calls `remoteRemoved` for each repository on an SSH host that was in a project before and is in no project now. */
+    private async removeGone(before: ProjectsState, after: ProjectsState): Promise<ProjectsState> {
+        if (!this.remoteRemoved) return after;
+        const kept = new Set(after.projects.flatMap(project => project.repos));
+        const gone = new Set(before.projects.flatMap(project => project.repos).filter(repo => isRemoteWorkspacePath(repo) && !kept.has(repo)));
+        for (const repo of gone) {
+            await this.remoteRemoved(repo).catch(error => console.warn(`[projects] The saved repository of ${repo} was not removed: ${String(error)}`));
+        }
+        return after;
     }
 
     async move(id: string, toIndex: number): Promise<ProjectsState> {

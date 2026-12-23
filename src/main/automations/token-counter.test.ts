@@ -2,7 +2,9 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { TokenCounter } from './token-counter';
+import { localAgentFiles, type AgentFileIo, type HostAgentFiles } from '../agents/agent-files';
+import { MAX_AGENT_FILE_READ_BYTES } from '../host-runtime/agent-files';
+import { TOKEN_READ_PART_BYTES, TokenCounter } from './token-counter';
 
 function line(id: string, at: string, usage: Record<string, number>): string {
     return `${JSON.stringify({ type: 'assistant', timestamp: at, message: { id, usage } })}\n`;
@@ -65,6 +67,40 @@ describe('TokenCounter', () => {
         await mkdir(subagents, { recursive: true });
         await writeFile(path.join(subagents, 'agent-1.jsonl'), line('s', '2026-11-10T10:00:01Z', { input_tokens: 3 }));
         expect((await counter.count(file, 0)).tokens).toBe(8);
+    });
+
+    it('reads a large file on a host in parts, also with a character across two parts', async () => {
+        // Each line has "é" (2 bytes in UTF-8). The padding puts one "é" across the end of the first part.
+        const first = line('a', '2026-11-10T10:00:00Z', { output_tokens: 5 });
+        const prefix = '{"type":"user","text":"';
+        const fill = TOKEN_READ_PART_BYTES - first.length - Buffer.byteLength(prefix) - 1;
+        const filler = `${prefix}${'x'.repeat(fill)}é"}\n`;
+        const padding = '{"type":"user","text":"' + 'é'.repeat(1000) + '"}\n';
+        const body = first + filler + padding.repeat(Math.ceil((MAX_AGENT_FILE_READ_BYTES - TOKEN_READ_PART_BYTES) / padding.length) + 10);
+        await writeFile(file, body + line('b', '2026-11-10T10:01:00Z', { output_tokens: 7 }));
+        const lengths: number[] = [];
+        // The fake host refuses a read of more than 8 MiB, as the runtime does.
+        const io: AgentFileIo = {
+            ...localAgentFiles,
+            readRange: async (target, start, length) => {
+                if (length > MAX_AGENT_FILE_READ_BYTES) throw new Error(`A read can have at most ${MAX_AGENT_FILE_READ_BYTES} bytes.`);
+                lengths.push(length);
+                return localAgentFiles.readRange(target, start, length);
+            }
+        };
+        const remote = new TokenCounter([], target =>
+            target.startsWith('sw-ssh://h')
+                ? {
+                      files: io as HostAgentFiles,
+                      path: target.slice('sw-ssh://h'.length),
+                      roots: { claude: [root], codex: [] },
+                      toApp: onHost => `sw-ssh://h${onHost}`
+                  }
+                : undefined
+        );
+        expect((await remote.count(`sw-ssh://h${file}`, 0)).tokens).toBe(12);
+        expect(lengths.length).toBeGreaterThan(2);
+        expect(Math.max(...lengths)).toBeLessThanOrEqual(TOKEN_READ_PART_BYTES);
     });
 
     it('refuses a file outside the Claude Code folder', async () => {
