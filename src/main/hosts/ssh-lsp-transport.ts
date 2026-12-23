@@ -14,6 +14,8 @@ import type { LspServerExit, LspServerProcess, LspServerStart, LspTransport } fr
 import { toAppMessage, toHostMessage } from '../lsp/lsp-uris';
 import type { ServerCommand } from '../lsp/servers';
 
+const NOT_RUNNING = 'The language server on the host is not running.';
+
 type Request = (method: string, params: unknown[]) => Promise<unknown>;
 
 export interface SshLspTransportOptions {
@@ -81,6 +83,13 @@ interface RemoteServer {
     received: Promise<void>;
     /** The large message that is on its way to the host. The later messages wait for it. Undefined when there is none. */
     uploading?: Promise<void>;
+    /** True after a message was lost. The server then gets no more messages, and the app ignores its messages. */
+    broken?: boolean;
+}
+
+/** Returns true for a request. Its caller gets the error when the send fails, so the server and the app still agree. */
+function isRequest(message: Message): boolean {
+    return 'method' in message && 'id' in message;
 }
 
 /**
@@ -125,11 +134,8 @@ export class SshLspTransport implements LspTransport {
         if (!params || !server) return;
         server.received = server.received
             .then(() => this.handle(params, server))
-            .catch(error => {
-                // Without this message, a request can wait forever. So stop the server.
-                this.stop(params.id);
-                this.finish(params.id, { code: null, signal: null, lost: error instanceof Error ? error.message : String(error) });
-            });
+            // Without this message, a request can wait forever. So stop the server.
+            .catch(error => this.fail(params.id, server, error));
     }
 
     /** The link to the host dropped. The runtime stops the servers of the connection. */
@@ -143,7 +149,10 @@ export class SshLspTransport implements LspTransport {
         } else if ('exit' in params) {
             this.finish(params.id, params.exit);
         } else {
+            if (server.broken) return;
             const message = (await this.options.value(params.message)) as Message;
+            // A send can fail during the read. An answer that comes after it can be for old text.
+            if (server.broken) return;
             server.reader.receive(toAppMessage(message, this.options.hostId));
         }
     }
@@ -161,21 +170,55 @@ export class SshLspTransport implements LspTransport {
     }
 
     /**
+     * Stops a server after a bulk transfer lost one of its messages. The answer to the stop request shows if the link is up:
+     * - The host answers: the link is up, so no reconnect starts the server again. The exit has `failed`, and the user sees it.
+     * - The request fails: the link is dropping. The exit has `lost`, and the server starts again after the reconnect.
+     * When the link drops before the answer, `linkDropped` reports the exit.
+     */
+    private fail(id: string, server: RemoteServer, error: unknown): void {
+        if (server.broken || this.servers.get(id) !== server) return;
+        server.broken = true;
+        const reason = error instanceof Error ? error.message : String(error);
+        void this.options.request(LspMethods.stop, [id]).then(
+            () => this.finish(id, { code: null, signal: null, failed: reason }),
+            () => this.finish(id, { code: null, signal: null, lost: reason })
+        );
+    }
+
+    /**
      * Sends a message to a server. A large message, for example a big file in `textDocument/didOpen`, uses a second `ssh`
      * command. The messages after it wait, because a server needs the messages in order. A small message does not wait
      * for the answer of the message before it.
+     *
+     * When a notification or an answer is lost, the server has old text or waits forever. So the server stops.
      */
     private async send(id: string, message: Message): Promise<void> {
         const server = this.servers.get(id);
-        if (!server) throw new Error('The language server on the host is not running.');
+        if (!server || server.broken) throw new Error(NOT_RUNNING);
         const params = [id, toHostMessage(message, this.options.hostId)];
         const large = Buffer.byteLength(JSON.stringify(params)) > MAX_INLINE_RESULT_BYTES;
         if (!large && !server.uploading) {
-            await this.options.request(LspMethods.send, params);
+            try {
+                await this.options.request(LspMethods.send, params);
+            } catch (error) {
+                // The host refuses a small message only when the server is stopping. Its exit comes next and tells the reason.
+                if (!isRequest(message) && !server.broken) {
+                    server.broken = true;
+                    this.stop(id);
+                }
+                throw error;
+            }
             return;
         }
         const send = async () => {
-            await this.options.bulkRequest(LspMethods.send, params);
+            // A message before this one can fail while this one waits.
+            if (server.broken || this.servers.get(id) !== server) throw new Error(NOT_RUNNING);
+            try {
+                await this.options.bulkRequest(LspMethods.send, params);
+            } catch (error) {
+                if (!isRequest(message)) this.fail(id, server, error);
+                throw error;
+            }
         };
         const sent = (server.uploading ?? Promise.resolve()).then(send, send);
         server.uploading = sent;

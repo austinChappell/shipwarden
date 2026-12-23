@@ -397,6 +397,9 @@ The `lsp/` group (`LspService` in `src/main/host-runtime/lsp-service.ts`) carrie
   goes through a bulk file, in both directions. The messages of a server stay in order.
 - A server belongs to the connection that started it. When the link drops, the runtime stops the server. The app then
   reports no crash, because the server had no fault.
+- When a bulk file fails, a message is lost, and the server can have old text. So the app stops the server. If the host
+  answers the `lsp/stop` request, the link is up, and the app reports a crash with the reason. If not, the link is
+  dropping, and the server starts again after the reconnect. A request that the app cannot send only gives an error.
 - The runtime changes the `processId` of `initialize` to its own process ID. A server can stop when that process does not
   exist, and the process of the app is on the Mac.
 - `SshLspTransport` (`src/main/hosts/ssh-lsp-transport.ts`) changes the URIs of the messages. The host uses

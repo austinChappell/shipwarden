@@ -138,6 +138,31 @@ describe('LspManager', () => {
         expect(messages[0]).toEqual({ key: 'ruby:sw-ssh://h1/tmp', method: 'shipwarden/serverExited', params: { code: null } });
     });
 
+    it('reports a crash with the reason when the app stopped the server because a message was lost', async () => {
+        const messages: LspServerMessage[] = [];
+        const local = new LocalLspTransport();
+        let fail: () => void = () => undefined;
+        const lsp: LspTransport = {
+            resolve: async () => ({ command: process.execPath, args: ['-e', WORKING_SERVER] }),
+            start: async options => {
+                const process = await local.start(options);
+                const exit = new Promise<LspServerExit>(resolve => {
+                    fail = () => resolve({ code: null, signal: null, failed: 'The disk is full.' });
+                });
+                return { ...process, exit };
+            }
+        };
+        const manager = new LspManager(message => messages.push(message), Promise.resolve(), {} as ServerInstaller, {
+            resolve: () => ({ host: hostWith(lsp), path: '/tmp' })
+        });
+        const info = await manager.ensure('sw-ssh://h1/tmp', 'ruby');
+        manager.notify(info!.key, 'exit', {});
+        fail();
+        await vi.waitFor(() => expect(messages).toHaveLength(2));
+        expect(messages[0]).toMatchObject({ method: SERVER_CRASHED, params: { reason: 'a message was lost: The disk is full' } });
+        expect(messages[1]).toMatchObject({ method: 'shipwarden/serverExited' });
+    });
+
     it('does not start a local server for a worktree on an SSH host', async () => {
         const messages: LspServerMessage[] = [];
         const manager = new LspManager(message => messages.push(message), Promise.resolve(), {} as ServerInstaller, hosts);

@@ -9,6 +9,11 @@ export interface LspServerExit {
     startError?: string;
     /** Why the app lost the server, for example because the link to the SSH host dropped. The server has no fault. */
     lost?: string;
+    /**
+     * Why the app stopped the server itself: a message to or from the server was lost, but the host is still connected. The
+     * user must see this reason, because no reconnect starts the server again.
+     */
+    failed?: string;
 }
 
 /** What `LspTransport.start` starts. */

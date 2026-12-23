@@ -80,7 +80,9 @@ const CLIENT_CAPABILITIES: ClientCapabilities = {
 };
 
 /** Returns why a server stopped, for the crash banner. */
-function stopReason({ code, signal, startError }: LspServerExit): string {
+function stopReason({ code, signal, startError, failed }: LspServerExit): string {
+    // The banner adds the period.
+    if (failed !== undefined) return `a message was lost: ${failed.replace(/\.$/, '')}`;
     return startError === undefined ? exitReason(code, signal) : `it did not start: ${startError}`;
 }
 
