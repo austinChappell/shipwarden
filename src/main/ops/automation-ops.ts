@@ -2,6 +2,8 @@ import { basename } from 'path';
 import {
     ACTION_TYPES,
     flattenActions,
+    normalizeAutomation,
+    normalizeDefinition,
     SECRET_MASK,
     TRIGGER_TYPES,
     type Automation,
@@ -13,7 +15,8 @@ import { STATIONS, stationOf, withStation } from '@shared/blueprints';
 import { DraftFailedError, draftAutomation } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { checkLocalRepo, findRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** A short text of an automation for a person: the trigger, the actions, the repositories, and the limits. */
 export function automationText(automation: Automation): string {
@@ -66,41 +69,75 @@ function withSavedSecrets(value: Record<string, unknown>, saved: Automation | un
     return { value: { ...value, binding: { ...binding, secrets: values } }, restored };
 }
 
-/** Returns the HTTP requests of the actions that use the secret, as JSON text. A wrong value gives null. */
-function requestsWithSecret(actions: unknown, name: string): string | null {
-    if (!Array.isArray(actions)) return null;
+/** Returns the actions as JSON text after the store checks them. A wrong value gives null. */
+function actionsText(value: unknown): string | null {
     try {
-        const marker = `{{secret.${name}}}`;
-        const requests = flattenActions(actions as AutomationAction[]).filter(
-            action =>
-                action.type === 'http' &&
-                JSON.stringify(action)
-                    .replace(/\{\{\s*/g, '{{')
-                    .replace(/\s*\}\}/g, '}}')
-                    .includes(marker)
-        );
-        return JSON.stringify(requests);
+        return JSON.stringify(normalizeDefinition(value).actions);
     } catch {
         return null;
     }
 }
 
 /**
- * Refuses a save from an SSH host that keeps the saved value of a secret (SECRET_MASK) when an HTTP request that uses
- * the secret changed. Else the host could send the secret to a different address without knowing the value.
+ * Refuses a save from an SSH host that keeps the saved value of a secret (SECRET_MASK) when the actions changed. Else
+ * the host could send the secret to a different address without knowing the value. A check of only the HTTP requests
+ * that use the secret is not sufficient: the address of a request can come from the answer of an earlier request
+ * ("http.*" variables).
  * @throws A `CliError` that tells the agent what to do.
  */
 function checkRestoredSecrets(call: OpCall, value: Record<string, unknown>, saved: Automation | undefined, restored: readonly string[]): void {
-    if (!call.requestHost || !saved) return;
-    const changed = restored.filter(name => {
-        const now = requestsWithSecret(value.actions, name);
-        return now === null || now !== requestsWithSecret(saved.actions, name);
-    });
-    if (changed.length === 0) return;
+    if (!call.requestHost || !saved || restored.length === 0) return;
+    const now = actionsText(value);
+    if (now !== null && now === actionsText(saved)) return;
     throw new CliError(
         'badRequest',
-        `An HTTP request that uses the secret ${changed.map(name => `"${name}"`).join(', ')} changed. From an SSH host, ShipWarden keeps the saved value of a secret only for the same requests. Give the new value of the secret, or ask the user to change the automation on the Mac.`
+        `The actions changed, and the automation keeps the saved value of the secret ${restored.map(name => `"${name}"`).join(', ')}. From an SSH host, ShipWarden keeps the saved value of a secret only when the actions do not change. Give the new value of the secret, or ask the user to change the automation on the Mac.`
     );
+}
+
+/**
+ * Refuses an automation with a repository on an SSH host. The store keeps only the repositories on this Mac, so the
+ * automation would act on all repositories.
+ * @throws A `CliError` that tells the agent what to give.
+ */
+function checkLocalRepos(value: Record<string, unknown>): void {
+    const binding = value.binding as { repos?: unknown; labelRepos?: unknown } | undefined;
+    if (!binding || typeof binding !== 'object') return;
+    const repos = Array.isArray(binding.repos) ? binding.repos : [];
+    const ruleRepos = Array.isArray(binding.labelRepos) ? binding.labelRepos.map(rule => (rule as { repo?: unknown } | null)?.repo) : [];
+    for (const repo of [...repos, ...ruleRepos]) {
+        if (typeof repo === 'string') checkLocalRepo(repo);
+    }
+}
+
+/** Returns the label of an action type. */
+function actionLabel(action: AutomationAction): string {
+    return ACTION_TYPES.find(item => item.type === action.type)?.label ?? action.type;
+}
+
+/** Returns the text of one action for an approval: its label, the start of its prompt, or the address of its request. */
+function actionDetail(action: AutomationAction): string {
+    switch (action.type) {
+        case 'sendToAgent':
+        case 'startAgent':
+        case 'runHeadless':
+            return `${actionLabel(action)}: "${clip(action.prompt, 160)}"`;
+        case 'http':
+            return `${actionLabel(action)}: ${action.method} ${clip(action.url, 200)}`;
+        default:
+            return actionLabel(action);
+    }
+}
+
+/**
+ * Returns the text of an automation for the approval of a request from an SSH host: the trigger, the repositories, and
+ * all actions, also the actions in "If" actions. The user must see what the host wants to save.
+ */
+export function automationDetails(automation: Automation): string {
+    const trigger = TRIGGER_TYPES.find(item => item.type === automation.trigger.type)?.label ?? automation.trigger.type;
+    const repos = automation.binding.repos?.length ? automation.binding.repos.join(', ') : 'all repositories';
+    const actions = flattenActions(automation.actions).map(actionDetail);
+    return `When: ${trigger}. Repositories: ${repos}. Actions: ${actions.join('; ') || 'none'}.`;
 }
 
 /** Saves an automation. The store checks it and gives an error with the reason for a wrong value. */
@@ -126,11 +163,20 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const existing = (await call.service.automations.list()).automations;
         const replaces = existing.find(item => item.id === raw.id || (previousId && item.id === previousId));
         const name = typeof raw.name === 'string' ? raw.name : String(raw.id ?? '');
+        checkLocalRepos(raw);
         const { value: withSecrets, restored } = withSavedSecrets(raw, replaces);
         checkRestoredSecrets(call, raw, replaces, restored);
         const status = typeof raw.status === 'string' ? ` with the status "${raw.status}"` : '';
         const kept = restored.length > 0 ? `. It keeps the saved values of the secrets ${restored.map(item => `"${item}"`).join(', ')}` : '';
-        await call.approve(`${replaces ? 'Change' : 'Create'} the automation "${name}"${status}${kept}`);
+        let details = '';
+        if (call.requestHost) {
+            try {
+                details = `. ${automationDetails(normalizeAutomation(withSecrets))}`;
+            } catch (error) {
+                throw new CliError('badRequest', error instanceof Error ? error.message : String(error));
+            }
+        }
+        await call.approve(`${replaces ? 'Change' : 'Create'} the automation "${name}"${status}${kept}${details}`);
         const saved = await save(call, withSecrets, previousId);
         return {
             message: `${replaces ? 'Changed' : 'Created'} the automation "${saved.name}" (${saved.id}). Its status is "${saved.status}".`,
@@ -144,9 +190,11 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const wanted = (call.input.repo as string[] | undefined)?.map(item => {
             const repo = findRepo(repos, item);
             if (!repo) throw new CliError('notFound', `No project of ShipWarden has the repository "${item}".`);
-            return repo;
+            return checkLocalRepo(repo);
         });
-        const here = (await call.here())?.repo;
+        // An automation uses only repositories on this Mac. A repository on an SSH host is not a hint for the drafter.
+        const current = (await call.here())?.repo;
+        const here = current && !isRemoteWorkspacePath(current) ? current : undefined;
         const requested = call.text('status') as AutomationStatus | undefined;
         // The drafter runs an agent on the Mac with the description in its prompt. A request from an SSH host must not
         // start it without the user, also for a draft.
@@ -187,9 +235,7 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
                 saved: false
             };
         }
-        const trigger = TRIGGER_TYPES.find(item => item.type === automation.trigger.type)?.label ?? automation.trigger.type;
-        const actions = automation.actions.map(action => ACTION_TYPES.find(item => item.type === action.type)?.label ?? action.type).join(', ');
-        await call.approve(`Create the automation "${automation.name}" (${status}). When: ${trigger}. Do: ${actions}.`);
+        await call.approve(`Create the automation "${automation.name}" (${status}). ${automationDetails(automation)}`);
         const saved = await save(call, automation);
         return {
             message: [`Created the automation. ${agent} wrote it.`, '', automationText(saved), ...notes].join('\n'),

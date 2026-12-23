@@ -471,7 +471,9 @@ export const CORE_OPS: Record<string, OpHandler> = {
                 break;
         }
         const key = worktree?.path ?? automation.binding.repos?.[0];
-        await call.approve(`Run the automation "${automation.name}"${worktree ? ` on "${worktree.name}"` : ''}`, key);
+        // The actions run in the app on the Mac, for example HTTP requests with saved secrets. So a request from an SSH
+        // host asks at each call: the key (a worktree on the host) does not show where the work occurs.
+        await call.approve(`Run the automation "${automation.name}"${worktree ? ` on "${worktree.name}"` : ''}`, key, call.requestHost !== undefined);
         const result = await call.page({ action: 'automation.run', automationId: automation.id, repoPath: worktree?.repo, worktreePath: worktree?.path });
         return { ...result, automation: automation.id };
     }

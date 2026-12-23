@@ -16,7 +16,7 @@ import {
 } from '@shared/blueprints';
 import { automationsOf, checkFactories, findFactory, isLoose, leaveFactory, removeFactory, requireRepos, withFactory, type Factory } from '@shared/factories';
 import { CliError } from '../cli/cli-server';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { checkLocalRepo, findRepo, type OpCall, type OpHandler } from './ops-runner';
 
 const STATE_TEXT: Record<StationState, string> = {
     on: 'on',
@@ -58,7 +58,7 @@ function reposNamed(known: readonly string[], wanted: readonly string[] | undefi
     return (wanted ?? []).map(item => {
         const repo = findRepo(known, item);
         if (!repo) throw new CliError('notFound', `No project of ShipWarden has the repository "${item}". Use project.list to get the repositories.`);
-        return repo;
+        return checkLocalRepo(repo);
     });
 }
 

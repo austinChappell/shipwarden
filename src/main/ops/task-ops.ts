@@ -1,6 +1,7 @@
 import { ciStateOf, type CiState } from '@shared/agent-overview';
 import { worktreeAgentState } from '@shared/agents';
 import { latestChecks, summarizeChecks, type PullRequest, type RepoRef, type RepoTarget } from '@shared/github';
+import { checkHostRepo } from './pr-ops';
 import { parsePullRequestLink } from '@shared/pr-groups';
 import { factoryLine, progressText, taskProgress, type LaneFacts } from '@shared/task-progress';
 import { linkKey, missingLinks, pullRequestsOfTask, statsLinks, tasksOfPullRequest, type TaskPullRequestState } from '@shared/task-pull-requests';
@@ -92,9 +93,13 @@ async function pullRequestToLink(call: OpCall): Promise<{ ref: { repo: RepoRef; 
         if (!pr || !ref) {
             throw new CliError('notFound', `The branch of "${worktree.name}" has no pull request. Give the pull request with "pr".`);
         }
+        // The branch status reads the "origin" remote, and an SSH host can change it.
+        await checkHostRepo(call, ref.repo);
         return { ref, pr, worktree };
     }
     const ref = pullRequestRefOf(wanted);
+    // The load uses the code host token of the Mac. A request from an SSH host can load only the repositories of projects.
+    await checkHostRepo(call, ref.repo);
     const pr = await call.service.pullRequests.get(ref.repo, ref.number).catch(() => undefined);
     if (!pr) throw new CliError('notFound', `ShipWarden cannot load ${ref.repo.owner}/${ref.repo.name}#${ref.number}. Check the repository and the number.`);
     const worktree = (await call.worktrees()).find(item => item.pullRequest?.url === pr.url);

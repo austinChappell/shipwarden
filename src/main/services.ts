@@ -55,6 +55,7 @@ import { GitChangesService } from './git/git-changes-service';
 import { CheckpointRecorder } from './git/checkpoint-recorder';
 import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
+import { HostRepoRefs } from './hosts/host-repo-refs';
 import { HostRepos } from './hosts/host-repos';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
@@ -143,10 +144,17 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const userData = app.getPath('userData');
     const localWorktrees = new GitWorktreeService();
     // The worktree methods of the hosts come later in this function. The store calls them only after the start.
-    const projects = new ProjectStore(join(userData, 'projects.json'), join(userData, 'state.json'), async uri => {
-        const list = await hostWorktrees.list(uri);
-        return list.find(item => item.isMain)?.path ?? list[0]?.path ?? uri;
-    });
+    // The review providers come later in this function. The store reads a remote only after the start.
+    const hostRepoRefs = new HostRepoRefs(join(userData, 'host-repo-refs.json'), root => reviewProviders.repoFor(root));
+    const projects = new ProjectStore(
+        join(userData, 'projects.json'),
+        join(userData, 'state.json'),
+        async uri => {
+            const list = await hostWorktrees.list(uri);
+            return list.find(item => item.isMain)?.path ?? list[0]?.path ?? uri;
+        },
+        (root, known) => hostRepoRefs.record(root, known)
+    );
     const files = new FileService(file => shell.trashItem(file));
 
     const fileWatcher = new FileWatcher(event => window.send(IpcChannels.filesChanged, event));
@@ -1009,6 +1017,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             },
             worktrees: async () => worktreesFromSnapshot(await remoteSnapshot.build(), '', true),
             projects: async () => (await projects.get()).projects,
+            hostRepoRef: repo => hostRepoRefs.get(repo),
             hosts: async () =>
                 (await hostSettings.list()).map(status => ({
                     id: status.config.id,

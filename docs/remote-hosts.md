@@ -252,8 +252,14 @@ ShipWarden without a dialog. This data includes:
   (`agent list --all`).
 - The worktrees, the projects, the plans, the PR groups, and the tasks of all projects.
 - The pull requests of the repositories of your projects, with their comments and their checks (`pr get`, `pr list`,
-  and `pr checks`). ShipWarden uses the code host token of the Mac for these calls. A request from a host can give
-  "owner/name" only for a repository of a project. Other repositories fail.
+  and `pr checks`). ShipWarden uses the code host token of the Mac for these calls. Each command of a host that gives a
+  pull request or a repository on the code host (the `pr` commands, `group create`, `group pr add`, `task pr link`, and
+  the pull requests of a plan) can use only a repository of a project. Other repositories fail.
+
+  For a repository on a host, ShipWarden uses the "owner/name" that it saved when you added the repository to a
+  project. It does not read the "origin" remote on the host again, because the host can change it. The write dialogs
+  show this "owner/name". If ShipWarden has no saved value, for example for a repository that you added before this
+  version, the command fails. Remove the repository from the project and add it again.
 - The chats of the plans (`chat get`) and the agent reviews of the pull requests (`review get`).
 - The full JSON of each automation (`automation get`). This includes a token that you typed directly into a web
   address or a header of an automation. The host gets `•••` for the value of each secret.
@@ -263,11 +269,19 @@ Hosts shows this notice too. A host that you added before this version gets this
 
 Do not type a token directly into an automation. Use a secret, for example `{{secret.CI_TOKEN}}` (see
 [automations.md](automations.md)). When the host saves an automation with `•••` as the value of a secret, the secret
-keeps its saved value only when the HTTP requests that use the secret did not change. Else the save fails, and you must
+keeps its saved value only when the actions of the automation did not change. Else the save fails, and you must
 change the automation on the Mac.
+
+When a host saves an automation, the dialog shows the trigger, the repositories, and each action: the start of each
+prompt and the address of each HTTP request.
 
 `automation create` from a host asks you before ShipWarden starts the agent on the Mac that writes the automation, also
 with `--draft`. The agent gets the description of the host in its prompt.
+
+`automation run` from a host asks you at each call. The actions run in the app on the Mac.
+
+Automations and factories use only repositories on the Mac. `automation create`, `automation save`, `factory create`,
+`factory update`, and `blueprint apply` refuse a repository on a host.
 
 ## Limits
 

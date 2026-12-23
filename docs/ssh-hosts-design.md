@@ -666,9 +666,24 @@ after the agent got the error, also when the user approves later.
 - A "read" operation does not ask, also from a host. So a connected host can read the data of ShipWarden, for example
   the agents of all machines and the automations (`docs/remote-hosts.md`). A request from a host gets `•••` for the
   value of each secret of an automation. `automation save` keeps the saved value of a secret with `•••` only when the
-  HTTP requests that use the secret did not change. A request from a host can give "owner/name" for a pull request
-  only for a repository of a project, because the app uses the code host token of the Mac. `automation create` from a
-  host asks before the drafter agent starts on the Mac, also for a draft.
+  actions did not change. A check of only the HTTP requests that use the secret is not sufficient: a template filter
+  (`{{secret.NAME|json}}`) and an address from the answer of an earlier request (`http.*`) can send the secret to a
+  different address. For a request from a host, the dialog of `automation save` and `automation create` shows the
+  trigger, the repositories, and all actions (`flattenActions`), with the start of each prompt and the address of each
+  HTTP request. `automation create` from a host asks before the drafter agent starts on the Mac, also for a draft.
+  `automation run` from a host asks at each call: its key is the target worktree, but the actions run on the Mac.
+- The app uses the code host token of the Mac for the pull request calls. So a request from a host can use only a
+  repository of a project. For a repository on a host, the app does not trust the "origin" remote: the host can change
+  it. `HostRepoRefs` (`src/main/hosts/host-repo-refs.ts`) saves the repository on the code host when the user adds the
+  repository to a project (the remote at that time, or the repository of a clone). `projectRepoRef` gives this value
+  for a request from a host. `placeOf` then sends the call to that `RepoRef`, not to the path, and its label is
+  "owner/name", so each dialog names the repository that changes. With a worktree and no number, a branch status of a
+  different repository fails. `checkHostRepo` applies the same rule to "owner/name" of `pr`, `group create`,
+  `group pr add`, `task pr link`, and the pull requests of a plan. A repository without a saved value fails, and the
+  user must add it again.
+- Automations and factories support only repositories on the Mac until phase 6. The store removes a `sw-ssh://`
+  repository without an error, and an automation without repositories acts on all repositories. So the operations
+  refuse a repository on a host before the approval (`checkLocalRepo`).
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 

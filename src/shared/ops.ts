@@ -900,7 +900,7 @@ export const OPS: readonly OpSpec[] = [
                 path: true,
                 type: 'strings',
                 description:
-                    'A repository of the automation: its folder or its folder name. Without it, the agent selects the repositories from the description.'
+                    'A repository of the automation: its folder or its folder name. The repository must be on this Mac. Without it, the agent selects the repositories from the description.'
             },
             { name: 'status', type: 'string', enum: ['on', 'off', 'dry-run'], description: 'The status of the new automation. The default is "dry-run".' },
             { name: 'draft', type: 'boolean', description: 'True only shows the automation. ShipWarden does not save it.' }
@@ -981,7 +981,7 @@ export const OPS: readonly OpSpec[] = [
                 type: 'strings',
                 required: true,
                 description:
-                    'A repository of the factory: its folder or its folder name. A factory needs one repository or more. The repository must not be in a different factory.'
+                    'A repository of the factory: its folder or its folder name. A factory needs one repository or more. The repository must be on this Mac, and it must not be in a different factory.'
             },
             { name: 'automation', type: 'strings', description: 'An automation that exists to put in the factory: its ID or its name.' }
         ]
@@ -1000,7 +1000,7 @@ export const OPS: readonly OpSpec[] = [
                 name: 'addRepo',
                 type: 'strings',
                 path: true,
-                description: 'A repository to add: its folder or its folder name. It must not be in a different factory.'
+                description: 'A repository to add: its folder or its folder name. It must be on this Mac, and it must not be in a different factory.'
             },
             {
                 name: 'removeRepo',
@@ -1073,7 +1073,7 @@ export const OPS: readonly OpSpec[] = [
                 path: true,
                 type: 'strings',
                 description:
-                    'A repository: its folder or its folder name. With "factory", the repository goes into the factory. Without "factory", the pull request and agent automations act only on these repositories, also when a repository is in a factory. Without "repo", they act on all repositories. An event automation on all repositories skips the repositories that are in a factory until you set "binding.includeFactoryRepos" to true with automation.save.'
+                    'A repository: its folder or its folder name. The repository must be on this Mac. With "factory", the repository goes into the factory. Without "factory", the pull request and agent automations act only on these repositories, also when a repository is in a factory. Without "repo", they act on all repositories. An event automation on all repositories skips the repositories that are in a factory until you set "binding.includeFactoryRepos" to true with automation.save.'
             },
             { name: 'careful', type: 'boolean', description: 'True: each run of each new automation waits for the approval of the user.' },
             { name: 'only', type: 'strings', description: 'An automation of the blueprint to use: its ID or its name. Without it, all automations.' },

@@ -107,7 +107,7 @@ export function registerProjectIpc({
 
         // The new project comes only after the clone. A failed clone must not leave an empty project.
         const projectId = 'projectId' in target ? target.projectId : (await projects.create(target.newProjectName)).activeId;
-        await projects.addRepo(projectId, root);
+        await projects.addRepo(projectId, root, host ? repo : undefined);
         return { state: await projects.setActive(projectId), repo: (await mainWorktreeRoot(root)) ?? root };
     });
 }

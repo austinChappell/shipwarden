@@ -14,6 +14,7 @@ import {
     setActiveProject,
     type ProjectsState
 } from '@shared/projects';
+import type { RepoRef } from '@shared/github';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { JsonStore } from './tasks/json-store';
 
@@ -33,7 +34,12 @@ export class ProjectStore {
          * Returns the main worktree of a repository on an SSH host, as a `sw-ssh://` URI. The host runs git. Without it, the
          * store refuses paths on SSH hosts.
          */
-        private readonly remoteRoot?: (uri: string) => Promise<string>
+        private readonly remoteRoot?: (uri: string) => Promise<string>,
+        /**
+         * Saves the repository on the code host of a repository on an SSH host that a project gets. `known` is the
+         * repository of a clone. Requests from the host use the saved value (`HostRepoRefs`).
+         */
+        private readonly remoteAdded?: (root: string, known?: RepoRef) => Promise<void>
     ) {
         this.store = new JsonStore<Partial<ProjectsState>>(file, () => ({}));
     }
@@ -83,10 +89,13 @@ export class ProjectStore {
     /**
      * Adds the repository that contains the folder to a project. A folder that is not in a git repository goes into the
      * project as it is. A `sw-ssh://` folder is on an SSH host, and the host finds its repository. Throws an error when
-     * the path is not a folder, or when the host is not connected.
+     * the path is not a folder, or when the host is not connected. `known` is the repository on the code host of a clone
+     * on an SSH host.
      */
-    async addRepo(id: string, folder: string): Promise<ProjectsState> {
-        const root = isRemoteWorkspacePath(folder) ? await this.remoteRepoRoot(folder) : ((await mainWorktreeRoot(folder)) ?? (await plainFolder(folder)));
+    async addRepo(id: string, folder: string, known?: RepoRef): Promise<ProjectsState> {
+        const remote = isRemoteWorkspacePath(folder);
+        const root = remote ? await this.remoteRepoRoot(folder) : ((await mainWorktreeRoot(folder)) ?? (await plainFolder(folder)));
+        if (remote) await this.remoteAdded?.(root, known);
         return this.save(addRepo(await this.get(), id, root));
     }
 

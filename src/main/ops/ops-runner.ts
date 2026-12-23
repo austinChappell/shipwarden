@@ -28,7 +28,7 @@ import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import { outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
 import { hostPaths } from './host-paths';
@@ -118,6 +118,11 @@ export interface OpsService {
     /** All worktrees of the projects, with their tasks, pull requests, and agents. */
     worktrees(): Promise<McpWorktree[]>;
     projects(): Promise<Project[]>;
+    /**
+     * The repository on the code host of a project repository on an SSH host, as ShipWarden saved it when the user added
+     * the repository. It is undefined when ShipWarden has no saved value.
+     */
+    hostRepoRef(repo: string): Promise<RepoRef | undefined>;
     /** The SSH hosts of Settings › Hosts, with the states of their connections. */
     hosts(): Promise<OpsHost[]>;
     /** The code folder of Settings › Worktrees. It is undefined when it is not set. */
@@ -172,6 +177,19 @@ export function findRepo(repos: readonly string[], wanted: string): string | und
     const text = wanted.trim().replace(/\/+$/, '');
     const unique = [...new Set(repos)];
     return unique.find(repo => repo === text) ?? unique.find(repo => basename(repo) === text);
+}
+
+/**
+ * Refuses a repository on an SSH host for an automation or a factory. They support only repositories on this Mac: the
+ * automation store and the factory store remove other repositories without an error.
+ * @throws A `CliError` that tells the agent what to give.
+ */
+export function checkLocalRepo(repo: string): string {
+    if (!isRemoteWorkspacePath(repo)) return repo;
+    throw new CliError(
+        'badRequest',
+        `The repository "${repo}" is on an SSH host. Automations and factories use only repositories on this Mac. Give a repository on this Mac.`
+    );
 }
 
 /**
