@@ -185,6 +185,30 @@ describe('ServerInstaller for an SSH host', () => {
         expect(goTarget('linux', 'ia32')).toBeUndefined();
     });
 
+    it('plans TypeScript for the two Linux CPUs', async () => {
+        for (const arch of ['x64', 'arm64']) {
+            const { install } = await installer.plan('typescript', { ...target, arch });
+            expect(install?.source).toBe(`https://registry.npmjs.org/@typescript/typescript-linux-${arch}/latest`);
+        }
+    });
+
+    it.each([
+        ['linux', 'x64/../../evil'],
+        ['linux/../../evil', 'x64'],
+        ['linux', 'ia32'],
+        ['darwin', 'arm64']
+    ])('refuses TypeScript for the host values "%s" and "%s", and downloads nothing', async (platform, arch) => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+        const host = { ...target, platform, arch };
+        const plan = await installer.plan('typescript', host);
+        expect(plan.install).toBeUndefined();
+        expect(plan.unavailable).toContain('cannot install TypeScript');
+        await expect(installer.install('typescript', host)).rejects.toThrow('cannot install TypeScript');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(uploads).toEqual([]);
+    });
+
     it('tells the fix for gopls when this Mac has no Go', async () => {
         vi.stubEnv('PATH', '/no/such/folder');
         expect((await installer.plan('gopls', target)).unavailable).toContain('Go is not in the PATH of this Mac');

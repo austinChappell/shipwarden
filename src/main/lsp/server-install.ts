@@ -133,6 +133,14 @@ export function goTarget(platform: string, arch: string): { GOOS: string; GOARCH
     return cpu && platform === 'linux' ? { GOOS: platform, GOARCH: cpu } : undefined;
 }
 
+/**
+ * Tells if ShipWarden installs the native TypeScript server on an SSH host with this platform and CPU.
+ * The host sends the two values, and they become a part of an npm URL. Thus this function accepts only known values.
+ */
+export function hasTypeScriptBuild(platform: string, arch: string): boolean {
+    return platform === 'linux' && (arch === 'x64' || arch === 'arm64');
+}
+
 /** The files of one language server for an SSH host. */
 export interface ServerArchive {
     /** The subfolder of the server in the folder of the target. */
@@ -203,6 +211,9 @@ export class ServerInstaller {
         switch (serverId) {
             case 'typescript':
                 if (!target) break;
+                if (!hasTypeScriptBuild(platform, arch)) {
+                    return { unavailable: `ShipWarden cannot install TypeScript for ${platform} ${arch}.` };
+                }
                 return {
                     install: {
                         description: `ShipWarden downloads TypeScript 7 and ${LEGACY_TYPESCRIPT_PACKAGE} from the npm registry. A worktree with an older TypeScript uses ${LEGACY_TYPESCRIPT_PACKAGE}.${upload}`,
