@@ -888,9 +888,12 @@ describe('SshWorkspaceHost', () => {
             whileWaiting<T>(run: () => Promise<T>): Promise<T>;
             remember(sessions: TerminalSession[]): TerminalSession[];
             sessions: Map<string, TerminalSession>;
+            clockOffsetMs: number;
         };
         const events = internals.hostEvents;
         const done = { state: 'done' as const, at: 1 };
+        // The app gets the time on its own clock. The estimate of the clock offset is not always 0, also on one machine.
+        const received = () => ({ ...done, at: done.at - internals.clockOffsetMs });
 
         // A changed runtime sends events with the IDs of a session on the Mac, of a session on a different host, and of
         // an unknown session. The app gets none of them.
@@ -906,7 +909,7 @@ describe('SshWorkspaceHost', () => {
 
         // The events of a session of this host go to the app.
         events.agentState(session.id, done);
-        expect(recorded.states).toContainEqual([session.id, done]);
+        expect(recorded.states).toContainEqual([session.id, received()]);
 
         // An event that comes before its session is known waits for the create, and then goes to the app.
         const late = { ...session, id: 'late-1' };
@@ -916,7 +919,7 @@ describe('SshWorkspaceHost', () => {
             expect(recorded.states.some(([id]) => id === 'late-1')).toBe(false);
             internals.sessions.set('late-1', late);
         });
-        expect(recorded.states).toContainEqual(['late-1', done]);
+        expect(recorded.states).toContainEqual(['late-1', received()]);
         expect(recorded.states.some(([id]) => id === 'never-1')).toBe(false);
 
         // A list of the host does not take a session of the Mac or of a different host.

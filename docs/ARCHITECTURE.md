@@ -39,6 +39,11 @@ This document is a draft. We change it when we make decisions.
 | 2026-12-18 | A `WorkspaceHost` interface hides the place of a worktree. A remote repository or worktree is the string `sw-ssh://<host id>/<path>`. `Project` gets no new field. | All stores keep their string keys without a migration. A local path never starts with `sw-ssh://`, so `LocalWorkspaceHost` keeps the behavior of today. |
 | 2026-12-18 | On the host, a transient systemd user unit keeps the runtime alive, with `setsid` as the fallback. The app shows the `loginctl enable-linger` command. It does not run it. | The agents continue to run when the Mac sleeps. The linger command changes the system state, and on some hosts it needs the password. |
 | 2026-12-18 | Agent forwarding is off by default, with a setting for each host. Phase 1 has no "Clone on host": the user adds a folder that exists on the host. A development build installs the package of `dist/host-runtime/`, and `npm run runtime:package -- <x64\|arm64>` makes it in Docker. `npm run runtime:pty` can fill the cache of `pty.node` (`~/.cache/shipwarden/host-runtime/pty/`) first. | Root on the host can use a forwarded agent. A clone flow on the host can come later. Developers need no CI run to test a host. |
+| 2026-12-20 | An agent on an SSH host gets the ShipWarden MCP server as a stdio server: `swr mcp` on the host. It sends each message with the token of the session to a relay socket of the daemon (`relay-<buildId>.sock`, mode 0600, in the 0700 socket folder). The daemon sends it as `relay/mcp` through the SSH channel to the app that issued the token (the app that started the agent), and `McpHttpServer.handleRelayed` runs it with the same tools and approvals. | An agent on the host cannot reach `127.0.0.1` of the Mac. A TCP port on the loopback of the host is open to each user of a shared host. All four agents support stdio servers. The app keeps the tools, the tokens, and the approvals in one place. |
+| 2026-12-20 | The `shipwarden` command on a host is `swr cli`. The daemon writes `~/.shipwarden/cli.json` on the host with its relay socket and a new token, in the `CliConfig` shape, each time an app connects. The daemon checks the token and sends the request as `relay/cli`. `CliHost.relay` runs it with the handler of a local request. | The CLI code reads the same file and sends the same line, so the CLI has one code path (`src/cli/run.ts`). The token never leaves the host. The `shipwarden` command of a session goes to the app that started the session (`SHIPWARDEN_APP_ID`), else to the newest app. An MCP message goes to the app that issued its token, because only that app knows the token. |
+| 2026-12-20 | The daemon answers "ShipWarden is not connected to this host. Try again later." with the code `noWindow` when no app is connected. It gives the same answer when the link drops during a relay request. The app stops a relayed call when its agent goes away or the link drops, also during an approval. | The agent gets a fast and clear error, and the CLI exits with code 4 as for a closed app. A write that the agent saw as failed must not occur later, after a late approval. |
+| 2026-12-20 | The transcript readers read the agent files on a host through a small `agentFiles/` group of the runtime, not through the `files/` group of phase 3. The group has stat, read, list, copy, and watch, with an allow list of the agent data folders. A remote transcript is a `sw-ssh://` path. | Phase 5 comes before phase 3. The chat view needs only the transcripts. The allow list keeps the group out of the other files of the host. |
+| 2026-12-20 | `ask_agent` to a remote worktree runs the print command on a second `ssh` process on the ControlMaster. The command runs in an interactive login shell of the host, with `timeout` on the host. The plan runner waits while the host of a step is not connected. | The files and the agent login are on the host. A long answer does not block the terminal channel. A step must not fail because the Mac slept. |
 
 ## The old name (Yardmaster)
 
@@ -1285,7 +1290,8 @@ The user guide is in [cli.md](cli.md).
 ### Remote hosts (SSH)
 
 A repository can live on a Linux host that the user reaches with SSH. Phase 1 added the terminals and the worktrees,
-and phase 2 added git and the checkpoints. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-hosts-design.md](ssh-hosts-design.md).
+phase 2 added git and the checkpoints, and phase 5 added the ShipWarden tools and the chat view for the agents on the
+host. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-hosts-design.md](ssh-hosts-design.md).
 
 ```
 ┌──────────── Main process (Mac) ─────────────┐          ┌──────────────── Linux host ────────────────┐
@@ -1371,10 +1377,50 @@ for each repository and worktree.
   `worktrees.clone` on the host and returns a `sw-ssh://` URI. The clone runs in the main process, not through the page
   bridge, because a clone can take longer than the 5-minute limit of the bridge.
 - `checkRemoteAgent` refuses an agent when the host is not connected, or when the last check did not find the agent.
-- A remote session gets the hook files of the host (`remoteSessionCommand`) and no MCP config. The process list, the
-  stale shell closer, and the checkpoint recorder use only the local sessions.
+- A remote session gets the hook files of the host (`remoteSessionCommand`), the stdio MCP server, and the folder of
+  the `shipwarden` script at the start of its `PATH`. The process list, the stale shell closer, and the checkpoint
+  recorder use only the local sessions.
 - Tests: unit tests next to the code, and `npm run test:remote` against a Docker sshd host (`test/remote-host/`), with
   and without systemd.
+
+**The relay (phase 5)** carries the MCP messages and the CLI requests of the agents on a host to the app. Nothing listens
+on a TCP port.
+
+```
+┌──────────────── Linux host ─────────────────┐          ┌──────────── Main process (Mac) ──────────────┐
+│ agent ─ stdio ─▶ swr mcp ──┐                │          │ SshWorkspaceHost                             │
+│ shipwarden ─▶ swr cli ─────┤ one JSON line  │          │  ├ relay/mcp ─▶ McpHost.relay                │
+│                            ▼                │   ssh    │  │             └ McpHttpServer.handleRelayed │
+│ swr daemon: RelayServer (relay-<id>.sock) ──┼─ stdio ──┼─▶└ relay/cli ─▶ CliHost.relay ─▶ OpsRunner   │
+│   token check, cancel, "not connected"      │          │                                              │
+└─────────────────────────────────────────────┘          └──────────────────────────────────────────────┘
+```
+
+- `RelayServer` (`src/main/host-runtime/relay.ts`) reads one JSON request line on each connection and writes one answer
+  line, as `CliServer` does. A line with `relay: "mcp"` goes as `relay/mcp` to the app that issued its token
+  (`mcpFiles.appOf`). A token without a record goes to the newest connected app. Each other line is a `CliRequest`. The
+  daemon checks its token and sends it without the token as `relay/cli` to the app of `SHIPWARDEN_APP_ID`, which the
+  daemon sets in each session that an app starts. Without it, or when that app is not connected, the request goes to the
+  newest connected app. When the agent closes the connection, the daemon cancels the request in the app. Without an app,
+  or when the link drops, the answer is the `noWindow` error `RELAY_NOT_CONNECTED`.
+- `swr mcp` (`mcp-shim.ts`) is the stdio MCP server. It sends each message with `SHIPWARDEN_MCP_TOKEN` on its own
+  connection, so a long tool call does not block the other calls.
+- Before an agent starts, the app gets a token from `McpTokens.issueStdio` and calls `mcp/writeConfig` of the runtime
+  (`mcp-config.ts`). Claude Code and Gemini CLI get a 0600 file in `~/.shipwarden/host/mcp`. Codex and opencode get the
+  token from the environment of the session. `mcp/removeConfig` runs when the agent exits. The worktree of the token is
+  the `sw-ssh://` worktree path, so the tools and the approvals use the remote key.
+- `HostCliConfig` (`cli-config.ts`) writes `~/.shipwarden/cli.json` and `~/.shipwarden/host/bin/shipwarden` on the
+  host. `SshWorkspaceHost` changes the `cwd` of a relayed CLI request to a `sw-ssh://` path (`relayedCliRequest`).
+- The outdated daemons answer the relay too (`outdated-daemon.ts`), so the agents of an older build keep their tools
+  while the app connects to them.
+- The transcript readers use the `agentFiles/` group (`host-runtime/agent-files.ts`). `agentFileHostsOf`
+  (`src/main/agents/agent-files.ts`) sends a `sw-ssh://` transcript to its host. The chat reader, the chat watcher, the
+  token counter, the stats, the search index, and the pinned and recent sessions use it. A watch goes again to the
+  daemon after a reconnect.
+- `WorkspaceHost.ask` runs `ask_agent` and `ask.run` on the host of the target worktree (`hostAsk` in
+  `ssh-workspace-host.ts`).
+- The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). The PR group
+  agents look for the head branch in each clone of the repository (`findRepoPaths`).
 
 ## Planned parts
 

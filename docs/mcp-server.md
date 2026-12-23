@@ -25,8 +25,8 @@ your config files, and your own MCP servers stay.
 - A server of your own with the name `shipwarden` has priority in Gemini CLI and opencode.
 - In Claude Code, the tools show as `mcp__shipwarden__<tool>`. Run `/mcp` in Claude Code or Codex to see the server.
 - An agent that you type in a shell tab (`claude`) does not get the server. Start it from the Agent button.
-- An agent in a worktree on an SSH host does not get the server yet. It gets the hooks, so its state shows. The relay
-  for agents on a host comes in phase 5. See [remote-hosts.md](remote-hosts.md).
+- An agent in a worktree on an SSH host gets the server as a stdio server: `swr mcp` on the host. See
+  [Agents on an SSH host](#agents-on-an-ssh-host).
 
 ## Tools
 
@@ -253,6 +253,45 @@ task. Link a task to the worktree in ShipWarden first."
 - The `shipwarden` CLI uses the same approvals for its write commands. An approval of a tool in a worktree also
   applies to the same CLI command in that worktree. See [cli.md](cli.md).
 
+## Agents on an SSH host
+
+An agent tab in a remote worktree (see [remote-hosts.md](remote-hosts.md)) cannot reach `127.0.0.1` of the Mac. So
+the agent gets a stdio server in place of the URL: the command `swr mcp` of the ShipWarden runtime on the host.
+
+| Agent | How the agent gets the server | Where the token is |
+| --- | --- | --- |
+| Claude Code | `--mcp-config <file>`, with the file in `~/.shipwarden/host/mcp` on the host | In the file |
+| Codex | `-c mcp_servers.shipwarden.command=<swr>`, `args=["mcp"]`, and `env_vars=["SHIPWARDEN_MCP_TOKEN"]` | In the environment of the tab |
+| Gemini CLI | A copy of the hook settings file of the host with `mcpServers.shipwarden`, in `~/.shipwarden/host/mcp` | In the file |
+| opencode | `mcp.shipwarden` of type `local` in the inline config, with `{env:SHIPWARDEN_MCP_TOKEN}` | In the environment of the tab |
+
+1. `swr mcp` reads one JSON-RPC message on each line of stdin.
+2. It sends the message with the token to the relay socket of the runtime. The socket is a Unix socket in a 0700
+   folder, with mode 0600.
+3. The runtime sends the message through the SSH connection to ShipWarden on the Mac. When two Macs are connected, the
+   message goes to the Mac that started the agent. When that Mac is not connected, the tool fails with the "not
+   connected" error, also when the other Mac is connected.
+4. ShipWarden checks the token and runs the tool, as for an HTTP request. `swr mcp` writes the answer on stdout.
+
+- The tools and the worker depth are the same as for a local agent. The worktree of the token is the `sw-ssh://` path
+  of the worktree. The approvals have two differences:
+  - A write tool that acts on a worktree on the Mac or on another host, or that names no worktree, asks for approval
+    at each call.
+  - `open_page`, `click`, `type`, `create_pull_request`, `update_pull_request`, and `reply_to_comment` ask for approval
+    at each call, also on the worktree of the agent. The browser tools use the browser of the Mac, which can reach
+    addresses that the host cannot reach. The pull request tools use the code host token of the Mac, and they find the
+    repository from the `origin` remote on the host, which the host can change.
+- Each file on the host has mode 0600. ShipWarden removes it when the agent exits. The runtime removes the files that
+  are older than 30 days.
+- When ShipWarden is not connected to the host, each request gets the error "ShipWarden is not connected to this host.
+  Try again later." When the link drops during a call, the call fails with the same error, and ShipWarden stops the
+  tool. So a write tool that waits for an approval makes no change, also when the user approves it later.
+- When the agent exits or cancels a call, ShipWarden stops the tool.
+- `ask_agent` runs the agent of the other worktree on its own machine: on the host of a remote worktree, in the
+  worktree on the host. The question works in all directions between the Mac and the hosts. `ask_agent` with only a
+  repository uses a clone on the Mac.
+- The browser tools use the browser of ShipWarden on the Mac. `localhost` in that browser is the Mac, not the host.
+
 ## Security
 
 - The server listens only on 127.0.0.1.
@@ -281,7 +320,5 @@ reach it again after an app restart.
   waiting worker.
 
 - Agents in shell tabs: give them a token through the shell integration.
-- Agents on an SSH host: the stdio shim `swr mcp` and the relay to the app (phase 5 of
-  [ssh-hosts-design.md](ssh-hosts-design.md)).
 - opencode in a shell tab: the `opencode` function of the shell integration does not add `--standalone`, so opencode 2
   does not load the state plugin there.

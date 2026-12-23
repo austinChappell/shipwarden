@@ -105,6 +105,22 @@ run on the host.
   forwarding for the host in Settings › Hosts.
 - The file features and `chat` do not work for a remote worktree yet. They fail with "Not available for remote
   worktrees yet". Tell the user. Do not try a workaround.
+- A plan step can use a remote repository. Give the `sw-ssh://` key as `--repo` when two repositories of the project
+  have the same folder name.
+
+### When you run on an SSH host
+
+You can run in a worktree on an SSH host. Then `pwd` is a path on the host, and the `shipwarden` command and the MCP
+tools send each call through the SSH connection to ShipWarden on the Mac.
+
+- If a command fails with "ShipWarden is not connected to this host" (exit code 4), the Mac is asleep, ShipWarden is
+  closed, or the link dropped. Continue the work that does not need ShipWarden. Try again after a few minutes. Do not
+  retry in a fast loop.
+- If a write command fails with this error while it waits for an approval, no change occurred. Run it again after the
+  reconnect.
+- If `shipwarden` is not on the `PATH`, run `~/.shipwarden/host/bin/shipwarden`.
+- Run `shipwarden skill install` on the host. It writes the skill into `~/.claude/skills` on the host.
+- The browser of ShipWarden runs on the Mac. It cannot open a server on `localhost` of the host.
 
 ## Plans and PR groups
 
@@ -164,4 +180,4 @@ shipwarden task status "In review"
 - 1: the command failed. The error text tells why.
 - 2: the command or its values are not correct.
 - 3: the time of the command ended (`--timeout`).
-- 4: ShipWarden is not running, or its window is closed.
+- 4: ShipWarden is not running, its window is closed, or ShipWarden is not connected to this SSH host.
