@@ -648,7 +648,8 @@ describe('SshWorkspaceHost', () => {
         agentKey?: string,
         mcp?: SshWorkspaceHostOptions['mcp'],
         appId?: string,
-        cli?: SshWorkspaceHostOptions['cli']
+        cli?: SshWorkspaceHostOptions['cli'],
+        background = false
     ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
@@ -662,6 +663,7 @@ describe('SshWorkspaceHost', () => {
             ...(mcp ? { mcp } : {}),
             ...(appId ? { appId } : {}),
             ...(cli ? { cli } : {}),
+            ...(background ? { background } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -1308,6 +1310,59 @@ describe('SshWorkspaceHost', () => {
         });
         expect(got).toEqual(['entry 1']);
         second.host.dispose();
+    });
+
+    it('connects the app and the background helper at the same time, and sends the relay requests only to the app', async () => {
+        const mcpToken = 'f'.repeat(43);
+        const app = makeHost(
+            FAST,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            async (_token, message) => ({ jsonrpc: '2.0', id: (message as { id: number }).id, result: 'app' }),
+            'install-1:h1',
+            async () => ({ ok: true, result: { text: 'app' } })
+        );
+        await app.host.start();
+        await app.host.writeMcpConfig('codex', mcpToken);
+        // The helper has the same app ID and connects later, so it is the newest connection.
+        const helper = makeHost(FAST, undefined, true, undefined, undefined, undefined, 'install-1:h1', undefined, true);
+        await helper.host.start();
+        expect([app.host.state, helper.host.state]).toEqual(['connected', 'connected']);
+        expect(link.servers).toHaveLength(1);
+
+        // Both get the output, and both can send input.
+        const session = await helper.host.terminals.create({ cwd: link.home, title: 'cat', cols: 80, rows: 24, command: 'cat' }, SHELL_ENV);
+        expect((await app.host.terminals.list()).map(item => item.id)).toEqual([session.id]);
+        app.host.terminals.write(session.id, 'from-app\r');
+        helper.host.terminals.write(session.id, 'from-helper\r');
+        const got = (recorded: Recorded) => ['from-app', 'from-helper'].every(text => (recorded.data[session.id] ?? '').includes(text));
+        await until(() => got(app.recorded) && got(helper.recorded));
+
+        const relayPath = relaySocketPath(link.socketPath, BUILD);
+        const { token } = JSON.parse(readFileSync(join(link.home, '.shipwarden', 'cli.json'), 'utf8')) as { token: string };
+        const mcp = { relay: 'mcp', token: mcpToken, message: { jsonrpc: '2.0', id: 5, method: 'tools/list' } };
+        const cli = { protocol: 1, token, command: 'agent.list', args: {}, cwd: '/home/dev' };
+        // A ping of the helper must not change this.
+        helper.host.retryNow();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(await relay(relayPath, mcp)).toEqual({ ok: true, result: { jsonrpc: '2.0', id: 5, result: 'app' } });
+        expect(await relay(relayPath, cli)).toEqual({ ok: true, result: { text: 'app' } });
+        expect(await relay(relayPath, { ...cli, appId: 'install-1:h1' })).toEqual({ ok: true, result: { text: 'app' } });
+
+        // While only the helper is connected, the agents get the "not connected" error, and the session continues.
+        app.host.dispose();
+        let answer: unknown;
+        for (let tries = 0; tries < 50; tries++) {
+            answer = await relay(relayPath, mcp);
+            if (!(answer as { ok: boolean }).ok) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        expect(await relay(relayPath, cli)).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        expect((await helper.host.terminals.list())[0]).toMatchObject({ id: session.id, exited: false });
+        await helper.host.terminals.kill(session.id);
     });
 
     it('relays an MCP message of an agent on a daemon of an older build to the app that issued its token', async () => {

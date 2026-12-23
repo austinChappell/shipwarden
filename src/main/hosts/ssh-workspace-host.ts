@@ -168,6 +168,11 @@ export interface SshWorkspaceHostOptions {
      * of an outdated daemon. So the runtime sends the MCP messages of a token to the entry that issued the token.
      */
     appId?: string;
+    /**
+     * True in the background helper. Each `hello` then sends `background` in place of `cli`. So the runtime sends no MCP
+     * message and no `shipwarden` command to this connection, also when the app has the same `appId`.
+     */
+    background?: boolean;
     /** Records the host of each session. */
     router?: TerminalRouter;
     /** The state of the old host that this host replaces. */
@@ -1288,6 +1293,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     channel,
                     token,
                     ...(this.options.appId ? { appId: this.options.appId } : {}),
+                    ...(this.options.background ? { background: true } : {}),
                     events: this.hostEvents,
                     relay: connection => this.listenRelay(connection),
                     onClosed: closed => this.outdated.delete(closed)
@@ -1389,8 +1395,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
             // The tabs ignore the chunks that they show already.
             this.releaseHeld();
             if (this.stopped) return;
+            const previous = this.lastError;
             this.lastError = error instanceof Error ? error.message : String(error);
-            console.warn(`[hosts] ShipWarden cannot connect to "${this.options.name}": ${this.lastError}`);
+            // An offline host fails each 30 seconds. The log of the background helper has no size limit, so log each error one time.
+            if (this.lastError !== previous) console.warn(`[hosts] ShipWarden cannot connect to "${this.options.name}": ${this.lastError}`);
             if (channel && this.channel === channel) this.dropLink();
             else channel?.close();
             this.scheduleRetry();
@@ -1447,13 +1455,13 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
-     * The params of each `hello`: the token, the app ID, `cli`, and the agent key when agent forwarding is on. With the
-     * key, git on the host uses the forwarded SSH agent, for example for `git push`. With `cli`, the `shipwarden` command
-     * of the host uses this daemon. `OutdatedDaemon` does not send `cli`.
+     * The params of each `hello`: the token, the app ID, `cli` (or `background` in the helper), and the agent key when
+     * agent forwarding is on. With the key, git on the host uses the forwarded SSH agent, for example for `git push`. With
+     * `cli`, the `shipwarden` command of the host uses this daemon. `OutdatedDaemon` does not send `cli`.
      */
     private helloParams(): PtyHostHelloParams {
-        const { agentKey, appId } = this.options;
-        return { token: this.token, cli: true, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
+        const { agentKey, appId, background } = this.options;
+        return { token: this.token, ...(background ? { background } : { cli: true }), ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
     }
 
     /**

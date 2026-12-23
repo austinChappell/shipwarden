@@ -44,6 +44,11 @@ export interface HelperServerOptions {
     remote: RemoteServer;
     /** Receives the terminal size that the page sent. */
     onResize(id: string, cols: number, rows: number): void;
+    /**
+     * Called with true at the first `hello` of an app, before the answer, and with false when the last of these apps
+     * disconnects. A connection without a `hello` (for example the check of a second helper) does not count.
+     */
+    onAppConnected?(connected: boolean): void;
 }
 
 /**
@@ -55,6 +60,8 @@ export class HelperServer {
     private server: Server | undefined;
     /** The connected apps. The last one answers the requests of the helper. */
     private readonly apps: MessageConnection[] = [];
+    /** The apps that sent a `hello`. */
+    private readonly greeted = new Set<MessageConnection>();
 
     constructor(private readonly options: HelperServerOptions) {}
 
@@ -143,7 +150,11 @@ export class HelperServer {
         const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
         const { remote } = this.options;
         this.apps.push(connection);
-        connection.onRequest(HelperMethods.hello, (): HelperHello => ({ protocol: HELPER_PROTOCOL, buildId: this.options.buildId, pid: process.pid }));
+        connection.onRequest(HelperMethods.hello, (): HelperHello => {
+            this.greeted.add(connection);
+            if (this.greeted.size === 1) this.options.onAppConnected?.(true);
+            return { protocol: HELPER_PROTOCOL, buildId: this.options.buildId, pid: process.pid };
+        });
         connection.onRequest(HelperMethods.apply, (settings: unknown) => remote.apply(normalizeRemoteSettings(settings)));
         connection.onRequest(HelperMethods.status, () => remote.status());
         connection.onRequest(HelperMethods.startPairing, () => remote.startPairing());
@@ -161,6 +172,7 @@ export class HelperServer {
                 this.apps.splice(index, 1);
                 connection.dispose();
             }
+            if (this.greeted.delete(connection) && this.greeted.size === 0) this.options.onAppConnected?.(false);
         };
         connection.onClose(remove);
         connection.onError(() => remove());

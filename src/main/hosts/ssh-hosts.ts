@@ -34,7 +34,10 @@ export interface SshHostsOptions {
     cli?(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse>;
     /** Called when files change in a watched worktree of a host (`SshWorkspaceHostOptions.onFilesChanged`). */
     onFilesChanged?(event: FilesChangedEvent): void;
-    /** Only the tests change these. */
+    /** True in the background helper (`SshWorkspaceHostOptions.background`). */
+    background?: boolean;
+    /** Only the tests change these. `configFile` replaces `~/.ssh/config`. */
+    configFile?: string;
     transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;
     timing?: Partial<HostTiming>;
@@ -165,7 +168,12 @@ export class SshHosts {
     }
 
     private create(config: HostConfig, carryOver?: HostCarryOver): SshWorkspaceHost {
-        const target: SshTarget = { alias: config.alias, agentForwarding: config.settings.agentForwarding, controlFolder: this.options.controlFolder };
+        const target: SshTarget = {
+            alias: config.alias,
+            agentForwarding: config.settings.agentForwarding,
+            controlFolder: this.options.controlFolder,
+            ...(this.options.configFile ? { configFile: this.options.configFile } : {})
+        };
         // A new host (a changed alias or agent forwarding) gets a new cache, so it checks the runtime again.
         const runtime = keepRuntimeFolder(() => this.options.install(target, config));
         // The connect always sends the key, so a connect without forwarding removes the agent link of this entry. Only a
@@ -182,6 +190,7 @@ export class SshHosts {
             // Two entries of one app can connect to the same daemon (the same login). So the ID names the entry too, as
             // the agent key: the relay must send the MCP messages of a token to the entry of its worktree.
             appId: agentKey,
+            ...(this.options.background ? { background: true } : {}),
             events: this.options.events,
             router: this.options.router,
             ...(carryOver ? { carryOver } : {}),

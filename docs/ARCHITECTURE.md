@@ -1341,7 +1341,8 @@ host.
   8, and 16 seconds, then each 30 seconds, and at once after `resume` or a network change (`network-watch.ts`). After a
   reconnect, the replay of each session goes to the page (`terminals:replayed`), with the agent states that the app
   missed.
-- `SshHosts` keeps one `SshWorkspaceHost` for each host of `hosts.json`. `HostSettings` is the backend of Settings ›
+- `SshHosts` keeps one `SshWorkspaceHost` for each host of `hosts.json`. The background helper uses the same class while the
+  app is closed (see [Background helper](#background-helper)). `hostInstaller` is the install function of both. `HostSettings` is the backend of Settings ›
   Hosts. Hosts are a setup screen, so they have no operation.
 
 **`WorkspaceHost`** (`workspace-host.ts`) has these groups:
@@ -2110,6 +2111,22 @@ default) runs the phone server in a background helper. The page asks before it t
   `UsageService`, which loads only for a start screen or a start and only when Settings › Agents has a budget. A start
   on a task needs the app, because only the page has the task lists. While the app is closed, the helper reads `projects.json`, `settings.json` and `task-links.json`
   again for each snapshot, and runs `git worktree list`. It shows no pull requests then, and an approval gets 503.
+- **SSH hosts.** `HelperHosts` (`src/main/helper/helper-hosts.ts`) has a `WorkspaceHostRegistry` with the local host and an
+  `SshWorkspaceHost` for each host of `hosts.json` with a known CPU type. No feature of the helper uses the SSH hosts yet:
+  the phone, Slack, the automations, and the task queue see only the repositories of this Mac.
+  - **Owner.** `hostOwner` selects the process with the connection: the app while it is connected to the helper socket,
+    else the helper. The helper closes its connections at the `hello` of the app, before it answers. It connects 30
+    seconds after its start, or after the last app disconnects (`HOST_HANDOVER_MS`), and reads `hosts.json` again.
+  - **App start.** `HostSettings.start` waits for `releaseHelperHosts` before the first connection. Else the app sees the
+    helper as another app on a runtime of an older build, and does not show the sessions of that runtime. Without a
+    helper, there is no wait. With a helper that does not answer, the wait is 2 seconds.
+  - **Both connected.** Both processes can be connected to one runtime for a short time. Both then get the output and can
+    send input. The helper sends `background` in `hello`, so the runtime sends the MCP messages and the CLI requests only
+    to the app. While only the helper is connected, the agents get the "not connected" error.
+  - **One login.** Both processes use the same `ControlPath` in `<app data>/ssh`, so one ControlMaster serves both. The
+    master stays open for 10 minutes without a channel, which is longer than the handover.
+  - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.
+    After a sleep without a network change, the ping finds a dead link in about 40 seconds.
 - **Automations.** `HelperAutomations` (`src/main/helper/helper-automations.ts`) runs the automations and the task queue
   while the helper holds the automation lock (see [Automations](#automations)). Only these requests go out: the
   branch summaries and the checks of GitHub, and the HTTP actions. They use the trusted certificates of
