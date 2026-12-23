@@ -103,7 +103,8 @@ describe('HostSettings', () => {
     it('adds a host, checks it, keeps the CPU type, and then connects', async () => {
         const { settings, synced, retries, preflight } = create();
         const added = await settings.add({ alias: ' me@build-1:2222 ' });
-        expect(added).toMatchObject([{ config: { id: 'build-1-2222', alias: 'me@build-1:2222', settings: { agentForwarding: false } } }]);
+        // A new host gets the shipwarden command.
+        expect(added).toMatchObject([{ config: { id: 'build-1-2222', alias: 'me@build-1:2222', settings: { agentForwarding: false, appTools: true } } }]);
         // No connection before a good check.
         expect(synced.at(-1)).toEqual([]);
         await settle(settings);
@@ -160,8 +161,14 @@ describe('HostSettings', () => {
     });
 
     it('starts the connections of the checked hosts at start, and checks the others', async () => {
-        await store.save({ id: 'old', alias: 'old', displayName: 'old', architecture: 'arm64', settings: { agentForwarding: false } });
-        await store.save({ id: 'new', alias: 'new', displayName: 'new', settings: { agentForwarding: false } });
+        await store.save({
+            id: 'old',
+            alias: 'old',
+            displayName: 'old',
+            architecture: 'arm64',
+            settings: { agentForwarding: false, appTools: false }
+        });
+        await store.save({ id: 'new', alias: 'new', displayName: 'new', settings: { agentForwarding: false, appTools: false } });
         const { settings, synced, preflight } = create();
         await settings.start();
         expect(synced[0].map(config => config.id)).toEqual(['old']);
@@ -189,6 +196,19 @@ describe('HostSettings', () => {
         await expect(settings.setAgentForwarding('nope', true)).rejects.toThrow('No host has the ID "nope". The hosts are: "devbox".');
     });
 
+    it('keeps the shipwarden command off for a host of an earlier version, and turns it on without a new connection', async () => {
+        // A host of an earlier version has no value in hosts.json.
+        const old = { id: 'devbox', alias: 'devbox', displayName: 'devbox', architecture: 'x64', settings: { agentForwarding: false } };
+        await fs.writeFile(path.join(folder, 'hosts.json'), JSON.stringify({ hosts: [old] }));
+        const { settings, control } = create();
+        expect((await settings.list())[0].config.settings.appTools).toBe(false);
+        const list = await settings.setAppTools('devbox', true);
+        expect(list[0].config.settings.appTools).toBe(true);
+        expect((await store.list())[0].settings.appTools).toBe(true);
+        expect(control).not.toHaveBeenCalled();
+        await expect(settings.setAppTools('nope', true)).rejects.toThrow('No host has the ID "nope".');
+    });
+
     it('removes a host: stops the connection and the master, and does not touch the host', async () => {
         const { settings, synced, control } = create();
         await settings.add({ alias: 'devbox' });
@@ -213,7 +233,13 @@ describe('HostSettings', () => {
             control: async (_target, operation) => (operation === 'check' ? ready : true),
             loginPollMs: 1000
         });
-        await store.save({ id: 'devbox', alias: 'devbox', displayName: 'devbox', architecture: 'x64', settings: { agentForwarding: false } });
+        await store.save({
+            id: 'devbox',
+            alias: 'devbox',
+            displayName: 'devbox',
+            architecture: 'x64',
+            settings: { agentForwarding: false, appTools: false }
+        });
         await settings.start();
         const session = await settings.connectInTerminal('devbox');
         expect(session.id).toBe('login-1');
@@ -235,7 +261,13 @@ describe('HostSettings', () => {
         vi.useFakeTimers();
         const { settings } = create({ control: async () => false, sessionRuns: async () => false, loginPollMs: 1000 });
         // A host with a CPU type gets no check at start, so no write runs in the background.
-        await store.save({ id: 'devbox', alias: 'devbox', displayName: 'devbox', architecture: 'x64', settings: { agentForwarding: false } });
+        await store.save({
+            id: 'devbox',
+            alias: 'devbox',
+            displayName: 'devbox',
+            architecture: 'x64',
+            settings: { agentForwarding: false, appTools: false }
+        });
         await settings.start();
         await settings.connectInTerminal('devbox');
         await vi.advanceTimersByTimeAsync(1000);

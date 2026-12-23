@@ -43,6 +43,21 @@ describe('the operation list', () => {
     });
 });
 
+describe('the path params', () => {
+    it('marks each param that takes a folder of a worktree or a repository', () => {
+        const folders = OPS.flatMap(spec =>
+            spec.params
+                .filter(param => /its folder|its path|a folder of a ShipWarden project/.test(param.description) && param.name !== 'host')
+                .map(param => `${spec.name} ${param.name}`)
+        );
+        const marked = OPS.flatMap(spec => spec.params.filter(param => param.path).map(param => `${spec.name} ${param.name}`));
+        expect(folders.filter(item => !marked.includes(item))).toEqual([]);
+        expect(marked).toEqual(expect.arrayContaining(['factory.update addRepo', 'factory.update removeRepo', 'project.repo.add folder']));
+        // The parent folder of a clone is a path on the host of "host", not a repository.
+        expect(marked).not.toContain('project.repo.clone folder');
+    });
+});
+
 describe('opOfTool and checkOpInput', () => {
     it('finds the operation of a tool, but not of an operation that is not a tool', () => {
         expect(opOfTool('plan_step_add')?.name).toBe('plan.step.add');

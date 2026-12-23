@@ -15,6 +15,7 @@ export function registerHostIpc({ hostSettings }: Pick<Services, 'hostSettings'>
     });
     ipcMain.handle(IpcChannels.hostsCheck, (_event, id: unknown) => hostSettings.check(String(id)));
     ipcMain.handle(IpcChannels.hostsSetAgentForwarding, (_event, id: unknown, on: unknown) => hostSettings.setAgentForwarding(String(id), on === true));
+    ipcMain.handle(IpcChannels.hostsSetAppTools, (_event, id: unknown, on: unknown) => hostSettings.setAppTools(String(id), on === true));
     ipcMain.handle(IpcChannels.hostsRemove, (_event, id: unknown) => hostSettings.remove(String(id)));
     ipcMain.handle(IpcChannels.hostsConnectInTerminal, (_event, id: unknown) => hostSettings.connectInTerminal(String(id)));
 }

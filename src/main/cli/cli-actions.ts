@@ -1,6 +1,6 @@
 import type { CliRequest, CliResult } from '@shared/cli';
 import type { OpContext } from '../ops/ops-runner';
-import type { CliHandler } from './cli-server';
+import type { CliHandler, CliRelayHost } from './cli-server';
 
 /** Runs an operation. `OpsRunner` does it in the app. The tests give a fake. */
 export interface OpsRun {
@@ -14,7 +14,7 @@ export interface OpsRun {
 export class CliActions implements CliHandler {
     constructor(private readonly ops: OpsRun) {}
 
-    handle(request: CliRequest, signal: AbortSignal): Promise<CliResult> {
-        return this.ops.run(request.command, request.args, { source: 'cli', cwd: request.cwd, signal });
+    handle(request: CliRequest, signal: AbortSignal, host?: CliRelayHost): Promise<CliResult> {
+        return this.ops.run(request.command, request.args, { source: 'cli', cwd: request.cwd, signal, ...(host ? { host } : {}) });
     }
 }

@@ -10,6 +10,8 @@ import type {
     RequestedReviewer,
     ReviewEvent
 } from '@shared/github';
+import { sameRepoRef } from '@shared/github';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { reReviewers, reviewedBy } from '@shared/re-review';
 import { stackEntryOf, stackText } from '@shared/pr-stack';
 import { aheadOf, mergeQueueText } from '@shared/merge-queue';
@@ -31,8 +33,80 @@ export interface PrPlace {
     worktree?: McpWorktree;
 }
 
+/** Returns "owner/name" of a repository on the code host. */
+export function repoRefText(ref: RepoRef): string {
+    return `${ref.owner}/${ref.name}`;
+}
+
+/**
+ * Returns the repository on the code host of a project repository. For a request from an SSH host, a repository on a
+ * host gives only the value that ShipWarden saved when the user added the repository: the host can change its "origin"
+ * remote. Undefined when ShipWarden does not know the repository.
+ */
+export async function projectRepoRef(call: OpCall, repo: string): Promise<RepoRef | undefined> {
+    if (isRemoteWorkspacePath(repo)) {
+        const saved = await call.service.hostRepoRef(repo);
+        if (saved || call.requestHost) return saved;
+    }
+    return (await call.service.pullRequests.repoOf(repo).catch(() => null)) ?? undefined;
+}
+
+/**
+ * Returns the repository on the code host of a project repository for a request from an SSH host.
+ * @throws A `CliError` when ShipWarden has no saved value for a repository on a host.
+ */
+async function trustedRepoRef(call: OpCall, repo: string): Promise<RepoRef> {
+    const ref = await projectRepoRef(call, repo);
+    if (ref) return ref;
+    throw new CliError(
+        'denied',
+        `ShipWarden does not know the repository on the code host of "${repo}". Ask the user to remove the repository from its project and add it again on the Mac. Then ShipWarden saves its "owner/name".`
+    );
+}
+
+/**
+ * Refuses a repository on the code host from an SSH host when no repository of a ShipWarden project is that repository.
+ * The app uses the code host token of the Mac, so a host must not reach each repository that the token can reach. A
+ * repository on a host gives only its saved value (`projectRepoRef`).
+ * @throws A `CliError` that tells the agent what to give.
+ */
+export async function checkHostRepo(call: OpCall, target: RepoRef): Promise<void> {
+    if (!call.requestHost) return;
+    for (const repo of await call.repos()) {
+        if (sameRepoRef(await projectRepoRef(call, repo), target)) return;
+    }
+    throw new CliError(
+        'denied',
+        `"${repoRefText(target)}" is not a repository of a ShipWarden project. A request from an SSH host can use only the pull requests of these repositories. Give a repository of a project.`
+    );
+}
+
+/**
+ * Returns the place of a pull request for a request from an SSH host. The target is the repository on the code host
+ * that ShipWarden knows, not a path: the host can change the "origin" remote of a path. The label is "owner/name", so
+ * the approval names the repository that changes.
+ */
+async function hostPlaceOf(call: OpCall, wanted: string | undefined): Promise<PrPlace> {
+    if (wanted) {
+        const repo = findRepo(await call.repos(), wanted);
+        if (repo) {
+            const ref = await trustedRepoRef(call, repo);
+            return { target: ref, label: repoRefText(ref) };
+        }
+        const match = /^([\w.-]+)\/([\w.-]+)$/.exec(wanted.trim());
+        if (!match) throw new CliError('notFound', `"${wanted}" is not a repository of a ShipWarden project, and it is not "owner/name".`);
+        const target = { owner: match[1], name: match[2] };
+        await checkHostRepo(call, target);
+        return { target, label: repoRefText(target) };
+    }
+    const worktree = await call.target();
+    const ref = await trustedRepoRef(call, worktree.repo);
+    return { target: ref, label: `${repoRefText(ref)} (${worktree.name})`, worktree };
+}
+
 export async function placeOf(call: OpCall): Promise<PrPlace> {
     const wanted = call.text('repo');
+    if (call.requestHost) return hostPlaceOf(call, wanted);
     if (wanted) {
         // A repository of a project. A repository on an SSH host reads its remote URL on the host.
         const repo = findRepo(await call.repos(), wanted);
@@ -52,7 +126,16 @@ async function numberOf(call: OpCall, place: PrPlace): Promise<number> {
         return given;
     }
     if (place.worktree) {
-        const number = (await call.service.pullRequests.branchStatus(place.worktree.path))?.pullRequest?.number;
+        const status = await call.service.pullRequests.branchStatus(place.worktree.path);
+        // For a request from an SSH host, the target is the saved repository. The branch status reads the "origin"
+        // remote on the host, so its number must be of the same repository.
+        if (status?.repo && typeof place.target !== 'string' && !sameRepoRef(status.repo, place.target)) {
+            throw new CliError(
+                'denied',
+                `The "origin" remote of "${place.worktree.name}" is ${repoRefText(status.repo)}, but its project repository is ${repoRefText(place.target)}. Give the number of the pull request.`
+            );
+        }
+        const number = status?.pullRequest?.number;
         if (number) return number;
         throw new CliError('notFound', `The branch of "${place.worktree.name}" has no pull request. Give the number of a pull request.`);
     }
@@ -256,7 +339,7 @@ export const PR_OPS: Record<string, OpHandler> = {
                 `No review comment of #${pr.number} has the ID ${commentId}. Use pr.get to get the IDs. Only comments on lines of code can get a reply.`
             );
         }
-        await call.approve(`Reply to ${thread.comments[0]?.author?.login ?? 'a comment'} on ${thread.path} in #${pr.number}: ${clip(body)}`);
+        await call.approve(`Reply to ${thread.comments[0]?.author?.login ?? 'a comment'} on ${thread.path} in #${pr.number} in ${place.label}: ${clip(body)}`);
         await call.service.pullRequests.reply(place.target, pr.number, commentId, body);
         call.service.pullRequests.changed({ kind: 'reply', pr, threadId: thread.id, commentId, body });
         return { message: `Replied on ${thread.path} in #${pr.number}.`, number: pr.number, path: thread.path };

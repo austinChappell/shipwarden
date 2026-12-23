@@ -158,8 +158,8 @@ export class ReviewProviders {
     /**
      * The git of the provider services. For a worktree on an SSH host, it reads the "origin" remote from the cache of
      * `remoteOf`, and runs the other commands with `git`. A process on the host can change the remote. So all services and
-     * the check of the repository (`HostRepos`) must use the same read, else a tool can use a repository that the user did
-     * not approve.
+     * the check of the repository (`HostRepoRefs.check`) must use the same read, else a tool can use a repository that is
+     * not the saved repository.
      */
     private readonly serviceGit: RunGit = (root, args) =>
         isRemoteWorkspacePath(root) && args.length === 3 && args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin'
@@ -691,6 +691,18 @@ export class ReviewProviders {
         const gitea = parseGiteaRemote(url, await this.giteaServers());
         if (gitea) return { kind: 'gitea', organization: gitea.owner, server: gitea.host };
         return { kind: 'github', organization: parseGitHubRemote(url)?.owner };
+    }
+
+    /**
+     * Removes the cached "origin" remote of the worktrees, in this class and in each provider service. The next call reads
+     * the remote again. Use it only when the user adds a repository, or when a check finds a different repository: the
+     * cache keeps the remote that the check of a host repository approved.
+     */
+    forgetRemotes(roots: readonly string[]): void {
+        for (const root of roots) {
+            this.remotes.delete(root);
+            for (const runtime of this.runtimes.values()) runtime.host.forgetRemote(root);
+        }
     }
 
     private remoteOf(root: string): Promise<string> {

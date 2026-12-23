@@ -57,7 +57,7 @@ import type { ReviewCheckout, ReviewCheckoutStatus } from './review-checkout';
 import type { AppSettings, CommandCheck } from './settings';
 import type { HelpAction } from './onboarding';
 import type { SetupCheckId, SetupCheckResult } from './setup-checks';
-import type { HostCloneTarget, ProjectsState, PullRepoResult, PullRepoTarget } from './projects';
+import type { HostCloneTarget, KnownRemote, ProjectsState, PullRepoResult, PullRepoTarget } from './projects';
 import type { ProviderUsage } from './usage';
 import type { UpdateState } from './updates';
 import type { BranchDiff, ChangeContents, ChangeSide, CommitResult, FetchResult, GitChanges, RebaseCheck, RebaseConflictInput, RebaseResult } from './git';
@@ -290,9 +290,10 @@ export interface ShipWardenApi {
         chooseRepo(id: string): Promise<ProjectsState>;
         /**
          * Adds the repository of a folder to the project without a dialog. The folder is a local path or a `sw-ssh://` URI
-         * of a folder on an SSH host. The host must be connected.
+         * of a folder on an SSH host. The host must be connected. `known` is the repository on the code host of a folder on
+         * a host that the user saw. Without it, the main process reads the "origin" remote.
          */
-        addRepo(id: string, folder: string): Promise<ProjectsState>;
+        addRepo(id: string, folder: string, known?: KnownRemote): Promise<ProjectsState>;
         /** Removes a repository from the project. The repository and its worktrees stay on disk. */
         removeRepo(id: string, repo: string): Promise<ProjectsState>;
         /** Moves a project to a new position in the project list. */
@@ -795,6 +796,8 @@ export interface ShipWardenApi {
         check(id: string): Promise<HostStatus[]>;
         /** Turns agent forwarding on or off for a host. */
         setAgentForwarding(id: string, on: boolean): Promise<HostStatus[]>;
+        /** Lets the `shipwarden` command on the host send requests to the app, or stops it. */
+        setAppTools(id: string, on: boolean): Promise<HostStatus[]>;
         /** Stops the connection and removes the host from the list. The files on the host stay. */
         remove(id: string): Promise<HostStatus[]>;
         /** Starts `ssh -N` in a local terminal session, so the user can log in. Returns the session. */
@@ -1283,6 +1286,7 @@ export const IpcChannels = {
     hostsAdd: 'hosts:add',
     hostsCheck: 'hosts:check',
     hostsSetAgentForwarding: 'hosts:setAgentForwarding',
+    hostsSetAppTools: 'hosts:setAppTools',
     hostsRemove: 'hosts:remove',
     hostsConnectInTerminal: 'hosts:connectInTerminal',
     hostsChanged: 'hosts:changed',

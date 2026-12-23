@@ -67,7 +67,7 @@ describe('remoteSessionEnv', () => {
     it('uses the environment of the daemon and the shell integration of the host', () => {
         const env = remoteSessionEnv({ PATH: '/usr/bin', SHELL: '/bin/bash', HOME: '/home/me' }, {}, integration, '/home/me', LINK);
         expect(env).toMatchObject({
-            PATH: '/usr/bin',
+            PATH: '/home/me/.shipwarden/host/bin:/usr/bin',
             SHELL: '/bin/bash',
             HOME: '/home/me',
             SHIPWARDEN_HOOK_SETTINGS: integration.hookSettingsPath,
@@ -94,6 +94,13 @@ describe('remoteSessionEnv', () => {
         expect(remoteSessionEnv({ PATH: '/usr/bin', SSH_AUTH_SOCK: '/tmp/ssh-old/agent.1' }, {}, integration, '/home/me', LINK)).not.toHaveProperty(
             'SSH_AUTH_SOCK'
         );
+    });
+
+    it('puts the folder of the shipwarden command at the start of the PATH one time', () => {
+        expect(remoteSessionEnv({ PATH: '/home/me/.shipwarden/host/bin:/usr/bin' }, {}, integration, '/home/me', LINK).PATH).toBe(
+            '/home/me/.shipwarden/host/bin:/usr/bin'
+        );
+        expect(remoteSessionEnv({}, {}, integration, '/home/me', LINK).PATH).toBe('/home/me/.shipwarden/host/bin');
     });
 
     it('keeps the variables of the app', () => {

@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import { IpcChannels } from '@shared/api';
 import { withoutRepos } from '@shared/factories';
-import { cleanProjectName, type HostCloneTarget, type ProjectsState, type PullRepoResult, type PullRepoTarget } from '@shared/projects';
+import { cleanProjectName, type HostCloneTarget, type KnownRemote, type ProjectsState, type PullRepoResult, type PullRepoTarget } from '@shared/projects';
 import { checkRepoRef } from '@shared/review-checkout';
 import { isWorkspacePathKey } from '@shared/workspace-path';
 import type { Services } from '../services';
@@ -84,12 +84,12 @@ export function registerProjectIpc({
         }
         return projects.addRepo(id, result.filePaths[0]);
     });
-    ipcMain.handle(IpcChannels.projectsAddRepo, (_event, id: string, folder: string) => {
+    ipcMain.handle(IpcChannels.projectsAddRepo, (_event, id: string, folder: string, knownValue?: unknown) => {
         const text = String(folder ?? '').trim();
         if (!isWorkspacePathKey(text)) {
             throw new Error(`The folder "${text}" is not an absolute path. Use a path that starts with "/", or a sw-ssh://<host id>/<path> URI.`);
         }
-        return projects.addRepo(String(id), text);
+        return projects.addRepo(String(id), text, checkKnownRemote(knownValue));
     });
     ipcMain.handle(IpcChannels.projectsFindRepo, async (_event, repo: unknown) => (await projectWorktrees.localClone(checkRepoRef(repo))) ?? null);
     ipcMain.handle(IpcChannels.projectsPullRepo, async (_event, value: unknown, targetValue: unknown, hostValue: unknown): Promise<PullRepoResult | null> => {
@@ -107,7 +107,15 @@ export function registerProjectIpc({
 
         // The new project comes only after the clone. A failed clone must not leave an empty project.
         const projectId = 'projectId' in target ? target.projectId : (await projects.create(target.newProjectName)).activeId;
-        await projects.addRepo(projectId, root);
+        await projects.addRepo(projectId, root, host ? { repo } : undefined);
         return { state: await projects.setActive(projectId), repo: (await mainWorktreeRoot(root)) ?? root };
     });
+}
+
+/** Checks the known repository of an add. A missing value gives undefined: the add then reads the remote. */
+function checkKnownRemote(value: unknown): KnownRemote | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'object' || Array.isArray(value)) throw new Error('The known repository must be an object.');
+    const raw = value as Record<string, unknown>;
+    return { repo: raw.repo === null ? null : checkRepoRef(raw.repo), ...(raw.replace === true ? { replace: true } : {}) };
 }

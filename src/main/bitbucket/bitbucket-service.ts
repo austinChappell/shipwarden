@@ -157,6 +157,11 @@ export class BitbucketService implements SourceHost {
     /** The numbers of the UI for the UUIDs of the pipelines and the steps. */
     private readonly ids = new NumericIds();
 
+    /** Removes the cached remote of a worktree, so the next call reads the "origin" remote again. */
+    forgetRemote(root: string): void {
+        this.remotes.delete(root);
+    }
+
     constructor(
         private readonly client: BitbucketClient,
         private readonly readRemote: (root: string) => Promise<string> = root => localGit(root, ['remote', 'get-url', 'origin']),

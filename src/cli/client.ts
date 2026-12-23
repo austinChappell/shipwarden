@@ -35,9 +35,10 @@ export async function readConfig(path: string): Promise<CliConfig> {
 
 /**
  * Sends one request to the app and returns its answer. The connection stays open until the answer arrives, so a long
- * command (for example "agent wait") can take minutes. A close of the CLI (Ctrl-C) stops the command in the app.
+ * command (for example "agent wait") can take minutes. A close of the CLI (Ctrl-C) stops the command in the app. `app`
+ * is the app ID of a session on an SSH host (`CLI_APP_ID_ENV`). The relay of the host uses it to select the app.
  */
-export function sendRequest(config: Pick<CliConfig, 'socket' | 'token'>, command: CliCommand, args: CliArgs, cwd: string): Promise<CliResponse> {
+export function sendRequest(config: Pick<CliConfig, 'socket' | 'token'>, command: CliCommand, args: CliArgs, cwd: string, app?: string): Promise<CliResponse> {
     return new Promise((resolve, reject) => {
         const socket = connect(config.socket);
         let buffer = '';
@@ -51,7 +52,7 @@ export function sendRequest(config: Pick<CliConfig, 'socket' | 'token'>, command
         };
         socket.setEncoding('utf8');
         socket.once('connect', () => {
-            socket.write(`${JSON.stringify({ protocol: CLI_PROTOCOL, token: config.token, command, args, cwd })}\n`);
+            socket.write(`${JSON.stringify({ protocol: CLI_PROTOCOL, token: config.token, command, args, cwd, ...(app ? { app } : {}) })}\n`);
         });
         socket.on('data', (chunk: string) => {
             buffer += chunk;

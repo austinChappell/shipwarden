@@ -593,15 +593,17 @@ The MCP tools use the same approval rule as the `shipwarden` command of the host
   repository (`owner/name`).
 
 Before a tool uses the code host token of the Mac for a worktree on a host, the app checks the repository of the
-`origin` remote (`HostRepos` in `src/main/hosts/host-repos.ts`). This applies to the read tools too: `get_pull_request`,
-`get_checks`, and `watch_pull_request`, and to the pull request write tools. The app keeps the expected `owner/name` of
-each repository on a host in `host-repos.json` in the data folder of the app (mode 0600). The key is the project
-repository of the worktree, so a new worktree and a restart of the app do not ask again. When no repository is
-expected, or when the remote is different, the tool shows a dialog that names the repository. **Allow** makes it the
-expected repository. **Deny** stops the tool before it reads from the code host. The check and the provider services
-use one read of the remote: for a worktree on a host, `ReviewProviders` gives each service the cached remote of
-`remoteOf`. So the host cannot change the remote between the check and the call. The `pr.*` operations of #371 use the
-same check.
+`origin` remote (`HostRepoRefs.check` in `src/main/hosts/host-repo-refs.ts`). This applies to the read tools too:
+`get_pull_request`, `get_checks`, and `watch_pull_request`, and to the pull request write tools. The app saves the
+`owner/name` of each repository on a host in `host-repo-refs.json` in the data folder of the app when the user adds the
+repository to a project (see "The `shipwarden` CLI" below). The key is the project repository of the worktree, so a
+new worktree and a restart of the app use the same value. When the app has no saved value, or when the remote gives a
+different repository, the tool fails before it reads from the code host. It shows no dialog, so the host cannot get a
+new repository with one approval. The check and the provider services use one read of the remote: for a worktree on a
+host, `ReviewProviders` gives each service the cached remote of `remoteOf`. So the host cannot change the remote
+between the check and the call, also for `create_pull_request`. After the check, `update_pull_request`,
+`reply_to_comment`, and `get_checks` send their calls to the checked repository, not to the path. The `pr.*`
+operations and the other commands of a host use the same saved value (`projectRepoRef`).
 
 `read_page` and `screenshot` need no approval for a page of an approved origin. A page can redirect or navigate to
 another origin, for example `localhost` of the Mac or a page of the internal network. So for an agent on a host, the
@@ -628,10 +630,80 @@ after the agent got the error, also when the user approves later.
 ### The `shipwarden` CLI
 
 - The runtime writes `~/.shipwarden/cli.json` on the host with the path of its relay socket and a new token. It uses
-  the same `CliConfig` shape, so the CLI code reads it without change.
-- The `shipwarden` command on the host is `swr cli`. `shipwarden skill install` works on the host too.
-- The runtime checks the token and sends the request as `relay/cli` to the app. `CliServer` in the app runs it with the
-  same handler and approvals as a local request. The `cwd` of the request becomes a remote worktree ID.
+  the same `CliConfig` shape, so the CLI code reads it without change. The file has mode 0600. The daemon writes it at
+  its start and each time an app connects with `cli: true` in its first `hello`, so the CLI uses the daemon of the newest
+  app. The app sends `cli: true` only to its current daemon. Its link to an outdated daemon (`OutdatedDaemon`) does not
+  send it, so an outdated daemon never takes the file from the current daemon. At its stop, the daemon removes the file
+  only when the file still has its token (`HostCliConfig` in `src/main/host-runtime/cli-config.ts`).
+- At each `hello` with `cli: true`, also a ping, the daemon checks the file (`HostCliConfig.ensure`). It writes the
+  file again when the file is missing, or when the file names the relay socket of a different daemon that has no
+  connected app. The daemon asks the other relay with the line `{ "relay": "apps" }` (`relayHasApp`). So the command
+  works again a short time after the daemon of a different build stops or loses its app.
+- One app can have two host entries with the same login, so two links of one app go to the same daemon. Each session
+  gets the app ID of the entry that started it in `SHIPWARDEN_APP_ID`. The CLI sends it as `app`, and the relay sends
+  the request to that entry (`appById`). When that entry is not connected, or when the shell has no `app` (for example
+  an SSH login of the user), the request goes to the newest app.
+- The `shipwarden` command on the host is `swr cli`. The daemon writes the script `~/.shipwarden/host/bin/shipwarden`,
+  which runs `swr cli` with the full path. This folder has no other command. Each new session gets it at the start of
+  its `PATH` (`remoteSessionEnv`). A login profile that sets the `PATH` again can remove it. The full path then still
+  works. `shipwarden skill install` works on the host too: it writes the skill into `~/.claude/skills` of the host.
+- Each host has the setting `appTools` ("App tools" in Settings › Hosts). It controls each operation of `OPS` that the
+  host requests: the relayed CLI requests and the MCP app tools of the agents on the host. `OpsRunner.run` checks it
+  for each request with `requestHost`, and the `cli` callback of `SshHosts` checks it before the CLI handler.
+  `list_worktrees` with "all" checks it too (`McpToolService.checkAppTools`). When it is off, the app answers `denied`
+  with the reason (`appToolsOffText`). The tools of the own worktree of an agent stay. The read operations ask nothing
+  and give the data of all projects,
+  so a host that the user added before this version gets the value false (`normalizeHostConfig`). A new host gets true
+  (`DEFAULT_HOST_SETTINGS`). The switch asks for a confirmation that names the data: the prompts and the messages of
+  the agents, the tasks, the chats, the pull requests, and the automations.
+- The runtime checks the token and sends the request without the token as `relay/cli` to the app. `CliHost.relay` in
+  the app runs it with the same handler as a local request. `SshWorkspaceHost` changes the `cwd` of the request to the
+  `sw-ssh://` path of the host (`relayedCliRequest`). A `cwd` that is not absolute becomes empty, so a host never gives
+  a path of the Mac. When the CLI goes away or the link drops, the command stops.
+- The request also gets the host that relayed it (`OpContext.host`). The host cannot change this value. An approval
+  of the Mac does not apply to the CLI of a host. A write uses a saved approval only when its handler gives a key on
+  the same host, for example the target worktree of `agent start`. Each other write asks the user at each call: a
+  write on a worktree of the Mac or of another host, and a write without a key (for example `automation save` or
+  `plan run`). The host selects the `cwd`, so the current worktree is not a safe key. The dialog names the host.
+- An absolute path in each param with `path: true` in its spec (`worktree`, `repo`, `folder`, `addRepo`, and
+  `removeRepo`, as a text or a list), and in the `repo` of each item in `steps`, becomes the `sw-ssh://` path of the
+  host (`hostPaths` in `src/main/ops/host-paths.ts`). A param does not change when the input has `host`. This applies
+  to the `shipwarden` command of a host and to the MCP tools of an agent on a host. `ask_agent` and the `repository`
+  of `start_worker` use the same conversion. So
+  `--worktree "$PWD"` on the host finds the remote worktree, and `project repo add /home/dev/api` adds the folder of
+  the host, not a folder of the Mac.
+- With `session`, `agent send` uses the worktree of the session for the checks and the approval. A `worktree` value
+  that is not the worktree of the session fails before the approval.
+- A "read" operation does not ask, also from a host. So a connected host can read the data of ShipWarden, for example
+  the agents of all machines and the automations (`docs/remote-hosts.md`). A request from a host gets `•••` for the
+  value of each secret of an automation. `automation save` keeps the saved value of a secret with `•••` only when the
+  actions did not change. A check of only the HTTP requests that use the secret is not sufficient: a template filter
+  (`{{secret.NAME|json}}`) and an address from the answer of an earlier request (`http.*`) can send the secret to a
+  different address. For a request from a host, the dialog of `automation save` and `automation create` shows the
+  trigger, the repositories, and all actions (`flattenActions`), with the start of each prompt and the address of each
+  HTTP request. `automation create` from a host asks before the drafter agent starts on the Mac, also for a draft.
+  `automation run` from a host asks at each call: its key is the target worktree, but the actions run on the Mac.
+- The app uses the code host token of the Mac for the pull request calls. So a request from a host can use only a
+  repository of a project. For a repository on a host, the app does not trust the "origin" remote: the host can change
+  it. `HostRepoRefs` (`src/main/hosts/host-repo-refs.ts`) saves the repository on the code host when the user adds the
+  repository to a project. `project.repo.add` reads the remote without the cache before the approval
+  (`OpsService.hostRepoOf`), shows "owner/name" in the dialog, and sends exactly that value to the page and the store
+  (`KnownRemote`). `project.repo.clone` and a clone of the Review view send the cloned repository. An add without a
+  known value (the "Add a folder on an SSH host" dialog) reads the remote without the cache. A different value does
+  not replace a saved value, except with `KnownRemote.replace`: `project.repo.add` sets it only after a dialog that
+  shows the old and the new value, and that dialog asks at each call. When no project has the repository, the saved
+  value goes, so the user can add it again with a new remote. Each add removes the cached remotes of the repository and
+  its worktrees (`ReviewProviders.forgetRemotes`, also in each provider service). When `HostRepoRefs.check` finds a
+  different repository, it reads the remote of that worktree again before it fails, so a remote that the user set back
+  passes without a restart of the app. `projectRepoRef` gives this value
+  for a request from a host. `placeOf` then sends the call to that `RepoRef`, not to the path, and its label is
+  "owner/name", so each dialog names the repository that changes. With a worktree and no number, a branch status of a
+  different repository fails. `checkHostRepo` applies the same rule to "owner/name" of `pr`, `group create`,
+  `group pr add`, `task pr link`, and the pull requests of a plan. A repository without a saved value fails, and the
+  user must remove it from all projects and add it again.
+- Automations and factories support only repositories on the Mac until phase 6. The store removes a `sw-ssh://`
+  repository without an error, and an automation without repositories acts on all repositories. So the operations
+  refuse a repository on a host before the approval (`checkLocalRepo`).
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 

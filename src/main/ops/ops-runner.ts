@@ -27,10 +27,11 @@ import type { HostCloneTarget, Project } from '@shared/projects';
 import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
-import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import { outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
+import { appToolsOffText, HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
+import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
-import { CliError } from '../cli/cli-server';
+import { CliError, type CliRelayHost } from '../cli/cli-server';
+import { hostPaths } from './host-paths';
 import type { ApprovalRequest } from '../mcp/approvals';
 import { findWorktree, type McpWorktree } from '../mcp/tools';
 
@@ -43,6 +44,11 @@ export interface OpContext {
     caller?: string;
     /** The terminal session of the agent that calls the MCP tool. */
     sessionId?: string;
+    /**
+     * The SSH host that relayed the request of its `shipwarden` command. It is undefined for the local CLI and for the MCP
+     * server.
+     */
+    host?: CliRelayHost;
     signal: AbortSignal;
 }
 
@@ -95,6 +101,8 @@ export interface OpsHost {
     state: HostConnectionState;
     /** The agents that the last preflight check found on the host. It is undefined when the app has no check result. */
     agents?: readonly string[];
+    /** True when the host can use the operations of the app (`HostSettings.appTools`). */
+    appTools: boolean;
 }
 
 /** The parts of the app that the operations use. The tests give fakes. */
@@ -112,6 +120,16 @@ export interface OpsService {
     /** All worktrees of the projects, with their tasks, pull requests, and agents. */
     worktrees(): Promise<McpWorktree[]>;
     projects(): Promise<Project[]>;
+    /**
+     * The repository on the code host of a project repository on an SSH host, as ShipWarden saved it when the user added
+     * the repository. It is undefined when ShipWarden has no saved value.
+     */
+    hostRepoRef(repo: string): Promise<RepoRef | undefined>;
+    /**
+     * Finds the repository of a folder on an SSH host: its main worktree, the repository on the code host of its "origin"
+     * remote (read without the cache, null when no code host knows it), and the saved repository (`hostRepoRef`).
+     */
+    hostRepoOf(folder: string): Promise<{ root: string; repo: RepoRef | null; saved?: RepoRef }>;
     /** The SSH hosts of Settings › Hosts, with the states of their connections. */
     hosts(): Promise<OpsHost[]>;
     /** The code folder of Settings › Worktrees. It is undefined when it is not set. */
@@ -169,6 +187,19 @@ export function findRepo(repos: readonly string[], wanted: string): string | und
 }
 
 /**
+ * Refuses a repository on an SSH host for an automation or a factory. They support only repositories on this Mac: the
+ * automation store and the factory store remove other repositories without an error.
+ * @throws A `CliError` that tells the agent what to give.
+ */
+export function checkLocalRepo(repo: string): string {
+    if (!isRemoteWorkspacePath(repo)) return repo;
+    throw new CliError(
+        'badRequest',
+        `The repository "${repo}" is on an SSH host. Automations and factories use only repositories on this Mac. Give a repository on this Mac.`
+    );
+}
+
+/**
  * One call of an operation: its spec, its checked input, and the helpers that the handlers share. The helpers select
  * the worktree, ask for the approval, and send requests to the page.
  */
@@ -184,6 +215,11 @@ export class OpCall {
 
     get signal(): AbortSignal {
         return this.context.signal;
+    }
+
+    /** The ID of the SSH host that sent the request (`requestHostOf`), or undefined for a request of the Mac. */
+    get requestHost(): string | undefined {
+        return requestHostOf(this.context);
     }
 
     /** The name of the operation in the text of an error: the CLI command or the MCP tool. */
@@ -283,15 +319,22 @@ export class OpCall {
      *
      * When the agent is in a worktree on an SSH host, and `key` is missing or not on the same host, the call asks at each
      * call.
+     *
+     * The `shipwarden` command of an SSH host must not use an approval of the Mac. So a relayed request asks at each
+     * call when the handler gives no `key`, or when `key` is not on the same host. The host selects the `cwd`, so the
+     * current worktree does not show what the operation changes. A handler that acts only on one worktree gives that
+     * worktree as `key`.
      */
     async approve(summary: string, key?: string, once = false): Promise<void> {
         if (this.spec.kind === 'read') return;
-        const { caller } = this.context;
+        const { caller, host } = this.context;
         const worktree = caller ?? key ?? (await this.here())?.path ?? this.service.home;
         // An agent on an SSH host must not use its approval for work outside the host, as the `shipwarden` command of
         // the host. So a call asks at each call when its key is outside the host of the agent, and when it has no key:
         // such an operation changes the data of the app on the Mac, for example an automation or a plan.
-        const offHost = caller !== undefined && remoteHostOf(caller) !== undefined && (key === undefined || outsideCallerHost(caller, key));
+        const offHost =
+            (caller !== undefined && remoteHostOf(caller) !== undefined && (key === undefined || outsideCallerHost(caller, key))) ||
+            (host !== undefined && (key === undefined || remoteHostOf(key) !== host.id));
         try {
             await this.service.approve(
                 {
@@ -299,6 +342,7 @@ export class OpCall {
                     tool: opApproval(this.spec),
                     summary,
                     source: this.context.source,
+                    ...(host ? { host: host.name } : {}),
                     ...(this.spec.kind === 'confirm' || once || offHost ? { once: true } : {})
                 },
                 this.signal
@@ -311,6 +355,14 @@ export class OpCall {
     page(request: CliPageRequest): Promise<CliPageResult> {
         return this.service.page(request, this.signal);
     }
+}
+
+/**
+ * Returns the ID of the SSH host that sent the request: the host of the `shipwarden` command, or the host of the worktree
+ * of the agent. Returns undefined for a request of the Mac.
+ */
+export function requestHostOf(context: OpContext): string | undefined {
+    return context.host?.id ?? (context.caller ? remoteHostOf(context.caller) : undefined);
 }
 
 /** The handler of an operation. It returns `message` for a person and the other values for a script or an agent. */
@@ -330,6 +382,27 @@ export class OpsRunner {
         if (!spec || !handler) throw new CliError('badRequest', `The app does not know the operation "${name}".`);
         const checked = checkOpInput(spec, raw);
         if ('error' in checked) throw new CliError('badRequest', checked.error);
-        return handler(new OpCall(spec, checked.input, context, this.service));
+        // A request of the `shipwarden` command of a host, or of an agent on a host, gives paths on that host.
+        const hostId = requestHostOf(context);
+        if (hostId) await this.checkAppTools(hostId, context);
+        const input = hostId
+            ? hostPaths(
+                  checked.input,
+                  hostId,
+                  spec.params.filter(param => param.path).map(param => param.name)
+              )
+            : checked.input;
+        return handler(new OpCall(spec, input, context, this.service));
+    }
+
+    /**
+     * Refuses a request of a host when Settings › Hosts does not permit the app tools for it (`HostSettings.appTools`).
+     * The reads ask nothing, so the setting is the only limit on the data that a host can read.
+     * @throws A `CliError` with the code "denied".
+     */
+    private async checkAppTools(hostId: string, context: OpContext): Promise<void> {
+        const host = (await this.service.hosts()).find(item => item.id === hostId);
+        if (host?.appTools) return;
+        throw new CliError('denied', appToolsOffText(host?.name ?? context.host?.name ?? hostId));
     }
 }

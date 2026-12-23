@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Info, LoaderCircle, Plus, RefreshCw, SquareTerminal, TriangleAlert } from 'lucide-react';
 import {
+    APP_TOOLS_LABEL,
     HOST_CONNECTION_STATE_LABELS,
     hostCheckLabel,
     isSshAlias,
@@ -152,6 +153,19 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
             return;
         await run(() => api.setAgentForwarding(config.id, on));
     };
+    const setCommand = async (on: boolean) => {
+        if (
+            on &&
+            !(await confirmDialog({
+                title: 'Turn on the app tools?',
+                message:
+                    'Then the agents on the host can use the app tools of ShipWarden (plan_*, task_*, agent_*, and the others), and each process on the host can use the shipwarden command. A read asks nothing, so the host can read the data of all projects: the agents with their prompts and messages, the worktrees, the projects, the plans and their chats, the PR groups, the tasks, the pull requests of your projects, and the automations. A change asks you first.\n\nOther processes of the same user and root on the host can read the MCP config and the command config, so they can do the same while ShipWarden is connected. Turn this on only for a host that you trust.',
+                confirmLabel: 'Turn on'
+            }))
+        )
+            return;
+        await run(() => api.setAppTools(config.id, on));
+    };
     const connectInTerminal = () =>
         run(async () => {
             onLogin(await api.connectInTerminal(config.id));
@@ -220,6 +234,11 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
                         onChange={on => void setForwarding(on)}
                     />
                 }
+            />
+            <SettingsRow
+                label={APP_TOOLS_LABEL}
+                description="The agents on the host can use the app tools of ShipWarden, and agents and shells can use the shipwarden command. A read asks nothing, so the host can read the data of all projects, for example the prompts of the agents, the tasks, and the chats. A change asks you first. Off: the agents keep only the tools of their own worktree. It is off for a host that you added before this version."
+                control={<Switch checked={config.settings.appTools} title={config.settings.appTools ? 'On' : 'Off'} onChange={on => void setCommand(on)} />}
             />
             {error && <div className="form-error">{error}</div>}
         </div>
@@ -299,7 +318,7 @@ export function HostsSettings({ terminal }: Props) {
             </SettingsGroup>
             <SettingsGroup
                 title="Hosts"
-                description="ShipWarden checks each host, and connects when the check is good. The agents continue to run on the host when this Mac sleeps."
+                description="ShipWarden checks each host, and connects when the check is good. The agents continue to run on the host when this Mac sleeps. While a host is connected and its app tools are on, the agents and the shipwarden command on the host can read the data of ShipWarden without a question: the agents with their prompts and messages, the worktrees, the projects, the plans and their chats, the PR groups, the tasks, the pull requests of your projects, and the automations. A change asks you first. Connect only a host that you trust."
                 card
             >
                 {listQuery.isSuccess && hosts.length === 0 && <div className="settings-row-description device-empty">No hosts yet. Add a host above.</div>}

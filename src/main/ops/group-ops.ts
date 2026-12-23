@@ -2,6 +2,7 @@ import { MAX_BATCH_PROMPT } from '@shared/batch-prompt';
 import type { CliResult } from '@shared/cli';
 import { formatAgo, pluralize } from '@shared/format';
 import { repoLabel } from '@shared/github';
+import { checkHostRepo } from './pr-ops';
 import { canReorderStarted, findPlan, stepRemoveProblem } from '@shared/plan-edits';
 import type { Plan } from '@shared/plans';
 import { stepPrKey } from '@shared/plan-group-order';
@@ -115,6 +116,8 @@ function memberOf(group: PrGroup, wanted: string): GroupPullRequest {
 
 /** Loads a pull request of the code host for a group. A pull request that does not exist fails before the approval. */
 async function loadPullRequest(call: OpCall, link: Pick<GroupPullRequest, 'repo' | 'number'>): Promise<GroupPullRequest> {
+    // The load uses the code host token of the Mac. A request from an SSH host can load only the repositories of projects.
+    await checkHostRepo(call, link.repo);
     const pr = await call.service.pullRequests.get(link.repo, link.number);
     return { repo: link.repo, number: link.number, title: pr.title };
 }

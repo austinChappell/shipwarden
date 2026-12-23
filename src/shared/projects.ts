@@ -1,3 +1,4 @@
+import type { RepoRef } from './github';
 import { isRemoteWorkspacePath, isWorkspacePathKey } from './workspace-path';
 
 /**
@@ -25,6 +26,17 @@ export interface HostCloneTarget {
     host: string;
     /** The parent folder on the host. A leading "~" is the home folder on the host. The clone goes to <folder>/<name>. */
     folder: string;
+}
+
+/**
+ * The repository on the code host of a folder on an SSH host, as ShipWarden showed it to the user before an add. The add
+ * saves exactly this value and does not read the "origin" remote again (`HostRepoRefs`).
+ */
+export interface KnownRemote {
+    /** The repository on the code host. Null when no code host knows the remote: the add then saves nothing. */
+    repo: RepoRef | null;
+    /** True when the user approved a dialog that showed the saved value and this value. Only then a saved value changes. */
+    replace?: boolean;
 }
 
 /** The result of a pull of a repository into a project. */

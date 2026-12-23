@@ -234,9 +234,13 @@ task. Link a task to the worktree in ShipWarden first."
   `reply_to_comment`) also ask at each call: the browser runs on the Mac, and the pull request tools use the code host
   token of the Mac. The dialog of a pull request tool names the repository (`owner/name`). An approval in a worktree on
   a host never applies to work on the Mac.
+- For an agent on an SSH host, the app tools and `list_worktrees` with "all" work only when **App tools** is on for the
+  host in Settings › Hosts. It is off for a host that you added before this version. When it is off, these tools fail
+  with a message that tells the agent to ask you. The tools of the own worktree of the agent stay.
 - Before `get_pull_request`, `get_checks`, `watch_pull_request`, or a pull request write tool uses the code host token
-  of the Mac for a worktree on an SSH host, ShipWarden checks the repository of the `origin` remote. The first time, and
-  each time the remote changes, a dialog asks you to allow that repository (`owner/name`) for the repository on the host.
+  of the Mac for a worktree on an SSH host, ShipWarden checks the repository of the `origin` remote. It must be the
+  repository (`owner/name`) that ShipWarden saved when you added the repository to a project. Else the tool fails. For
+  a repository that you added before this version, remove the repository from all projects and add it again.
 - For an agent on an SSH host, the browser tools give only a page of an origin that you approved: the origin of an
   `open_page` address, or an origin that you approved later. When the page redirects or navigates to another origin,
   for example `localhost` of the Mac, `read_page`, `screenshot`, and the other browser tools ask first. The dialog

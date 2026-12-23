@@ -25,6 +25,11 @@ export interface OpParam {
     /** The values that the param accepts. */
     enum?: readonly string[];
     /**
+     * True: the value is a folder of a worktree or a repository, for example a path, a name, or a list of them. For a
+     * request from an SSH host, the app reads an absolute path as a path on that host (`hostPaths`).
+     */
+    path?: boolean;
+    /**
      * True: the CLI also takes the value as a word after the command, in the order of the params. The last positional
      * param gets all the words that are left, so a prompt needs no quotes.
      */
@@ -57,6 +62,7 @@ export interface OpSpec {
 
 const WORKTREE: OpParam = {
     name: 'worktree',
+    path: true,
     type: 'string',
     description: 'The worktree: its path, its branch, or its name. Without it, the operation uses the current worktree.'
 };
@@ -95,6 +101,7 @@ const PR_NUMBER: OpParam = {
 };
 const PR_REPO: OpParam = {
     name: 'repo',
+    path: true,
     type: 'string',
     description: 'The repository of the pull request: a folder of a ShipWarden project, its name, or "owner/name". Without it, the repository of the worktree.'
 };
@@ -113,6 +120,7 @@ const PROJECT: OpParam = {
 
 const SCRIPT_REPO: OpParam = {
     name: 'repo',
+    path: true,
     type: 'string',
     description: 'The repository: its folder or its folder name. Without it, the current repository.'
 };
@@ -126,7 +134,12 @@ const SCRIPT_NOTIFY: OpParam = {
 const STEP_FIELDS: readonly OpParam[] = [
     { name: 'title', type: 'string', description: 'The title of the step.' },
     { name: 'description', type: 'string', description: 'The work of the step, in Markdown. The agent of the step gets it in its prompt.' },
-    { name: 'repo', type: 'string', description: 'The repository of the step: its folder or its folder name. It must be in the project of the plan.' },
+    {
+        name: 'repo',
+        type: 'string',
+        path: true,
+        description: 'The repository of the step: its folder or its folder name. It must be in the project of the plan.'
+    },
     { name: 'summary', type: 'string', description: 'A short text about the step for the user.' },
     { name: 'pullRequest', type: 'boolean', description: 'True opens a pull request when the step is done. The default is true.' },
     { name: 'skip', type: 'boolean', description: 'True: the plan does not run the step.' },
@@ -167,17 +180,23 @@ export const OPS: readonly OpSpec[] = [
         name: 'project.repo.add',
         title: 'Add a repository to a project',
         description:
-            'Adds the repository of a folder to a project. The folder is on this Mac, or on an SSH host of Settings › Hosts. A folder without git goes into the project as it is. The host must be connected.',
+            'Adds the repository of a folder to a project. The folder is on this Mac, or on an SSH host of Settings › Hosts. Without "host", the folder is on the machine that sends the request: this Mac, or the SSH host of the agent or of the shipwarden command. A folder without git goes into the project as it is. The host must be connected.',
         kind: 'write',
         params: [
             {
                 name: 'folder',
+                path: true,
                 type: 'string',
                 required: true,
                 positional: true,
                 description: 'The absolute path of the folder. With "host", the path on the host. A sw-ssh://<host id>/<path> URI is also permitted.'
             },
-            { name: 'host', type: 'string', description: 'The SSH host of the folder: its ID, its name, or its alias. Without it, the folder is on this Mac.' },
+            {
+                name: 'host',
+                type: 'string',
+                description:
+                    'The SSH host of the folder: its ID, its name, or its alias. Without it, the folder is on the machine that sends the request: this Mac, or the SSH host of the agent or of the shipwarden command.'
+            },
             { ...PROJECT, description: 'The project: its ID or its name. Without it, the project of the current repository, else the only project.' }
         ]
     },
@@ -223,7 +242,7 @@ export const OPS: readonly OpSpec[] = [
         approval: 'cli_worktree_create',
         params: [
             { name: 'branch', type: 'string', required: true, positional: true, description: 'The branch of the new worktree.' },
-            { name: 'repo', type: 'string', description: 'The repository: its folder or its folder name. Without it, the current repository.' },
+            { name: 'repo', type: 'string', path: true, description: 'The repository: its folder or its folder name. Without it, the current repository.' },
             { name: 'base', type: 'string', description: 'The branch or commit that the new branch starts from. Without it, the default branch.' },
             { name: 'agent', type: 'string', description: 'The ID of the agent to start. Without it, the agent of the repository.' },
             { name: 'prompt', type: 'string', description: 'The prompt for the new agent.' },
@@ -878,9 +897,10 @@ export const OPS: readonly OpSpec[] = [
             },
             {
                 name: 'repo',
+                path: true,
                 type: 'strings',
                 description:
-                    'A repository of the automation: its folder or its folder name. Without it, the agent selects the repositories from the description.'
+                    'A repository of the automation: its folder or its folder name. The repository must be on this Mac. Without it, the agent selects the repositories from the description.'
             },
             { name: 'status', type: 'string', enum: ['on', 'off', 'dry-run'], description: 'The status of the new automation. The default is "dry-run".' },
             { name: 'draft', type: 'boolean', description: 'True only shows the automation. ShipWarden does not save it.' }
@@ -957,10 +977,11 @@ export const OPS: readonly OpSpec[] = [
             { name: 'description', type: 'string', description: 'What the factory does.' },
             {
                 name: 'repo',
+                path: true,
                 type: 'strings',
                 required: true,
                 description:
-                    'A repository of the factory: its folder or its folder name. A factory needs one repository or more. The repository must not be in a different factory.'
+                    'A repository of the factory: its folder or its folder name. A factory needs one repository or more. The repository must be on this Mac, and it must not be in a different factory.'
             },
             { name: 'automation', type: 'strings', description: 'An automation that exists to put in the factory: its ID or its name.' }
         ]
@@ -975,9 +996,15 @@ export const OPS: readonly OpSpec[] = [
             FACTORY,
             { name: 'name', type: 'string', description: 'The new name.' },
             { name: 'description', type: 'string', description: 'The new description.' },
-            { name: 'addRepo', type: 'strings', description: 'A repository to add: its folder or its folder name. It must not be in a different factory.' },
+            {
+                name: 'addRepo',
+                type: 'strings',
+                path: true,
+                description: 'A repository to add: its folder or its folder name. It must be on this Mac, and it must not be in a different factory.'
+            },
             {
                 name: 'removeRepo',
+                path: true,
                 type: 'strings',
                 description: 'A repository to remove: its folder or its folder name. The factory must keep one repository or more.'
             },
@@ -1043,9 +1070,10 @@ export const OPS: readonly OpSpec[] = [
             },
             {
                 name: 'repo',
+                path: true,
                 type: 'strings',
                 description:
-                    'A repository: its folder or its folder name. With "factory", the repository goes into the factory. Without "factory", the pull request and agent automations act only on these repositories, also when a repository is in a factory. Without "repo", they act on all repositories. An event automation on all repositories skips the repositories that are in a factory until you set "binding.includeFactoryRepos" to true with automation.save.'
+                    'A repository: its folder or its folder name. The repository must be on this Mac. With "factory", the repository goes into the factory. Without "factory", the pull request and agent automations act only on these repositories, also when a repository is in a factory. Without "repo", they act on all repositories. An event automation on all repositories skips the repositories that are in a factory until you set "binding.includeFactoryRepos" to true with automation.save.'
             },
             { name: 'careful', type: 'boolean', description: 'True: each run of each new automation waits for the approval of the user.' },
             { name: 'only', type: 'strings', description: 'An automation of the blueprint to use: its ID or its name. Without it, all automations.' },

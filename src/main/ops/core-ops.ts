@@ -3,8 +3,8 @@ import { choicesText } from '@shared/agent-dialog';
 import { manualTarget } from '@shared/automations';
 import type { CliPageResult, CliResult } from '@shared/cli';
 import { HOST_CONNECTION_STATE_LABELS, missingAgentError } from '@shared/hosts';
-import { parseRepoId, repoLabel, type RepoRef } from '@shared/github';
-import type { HostCloneTarget } from '@shared/projects';
+import { parseRepoId, repoLabel, sameRepoRef, type RepoRef } from '@shared/github';
+import type { HostCloneTarget, KnownRemote } from '@shared/projects';
 import { checkRepoRef } from '@shared/review-checkout';
 import type { TerminalSession } from '@shared/terminal';
 import { parseRepoInput } from '@shared/welcome';
@@ -194,8 +194,24 @@ export const CORE_OPS: Record<string, OpHandler> = {
         const folder = await folderOf(call);
         const project = await projectOf(call);
         if (project.repos.includes(folder)) throw new CliError('badRequest', `The project "${project.name}" has the repository "${folder}" already.`);
-        await call.approve(`Add the repository "${folder}" to the project "${project.name}"`);
-        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder })), project: project.id };
+        if (!isRemoteWorkspacePath(folder)) {
+            await call.approve(`Add the repository "${folder}" to the project "${project.name}"`);
+            return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder })), project: project.id };
+        }
+        // ShipWarden trusts the repository on the code host that the user sees here, for each later request from the host
+        // (`HostRepoRefs`). So it reads the remote before the approval, shows it, and saves exactly that value.
+        const { root, repo, saved } = await call.service.hostRepoOf(folder);
+        if (project.repos.includes(root)) throw new CliError('badRequest', `The project "${project.name}" has the repository "${root}" already.`);
+        const replace = !!saved && !!repo && !sameRepoRef(saved, repo);
+        const code = repo ? `Its repository on the code host is ${repoLabel(repo)}.` : 'Its "origin" remote is not on a code host.';
+        const change =
+            replace && saved && repo
+                ? ` ShipWarden saved ${repoLabel(saved)} for this repository before. This approval replaces it with ${repoLabel(repo)}.`
+                : '';
+        // A change of the saved repository asks at each call, also with a saved approval.
+        await call.approve(`Add the repository "${root}" to the project "${project.name}". ${code}${change}`, undefined, replace);
+        const known: KnownRemote = { repo, ...(replace ? { replace: true } : {}) };
+        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder, known })), project: project.id };
     },
 
     async 'project.repo.clone'(call) {
@@ -237,7 +253,13 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (project.repos.includes(root)) {
             return { message: `The project "${project.name}" has the repository "${root}" already.`, project: project.id, folder: root };
         }
-        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder: root })), project: project.id, folder: root };
+        // The clone comes from the repository of the dialog. The add saves it, and does not read the remote on the host.
+        const known: KnownRemote | undefined = isRemoteWorkspacePath(root) ? { repo } : undefined;
+        return {
+            ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder: root, ...(known ? { known } : {}) })),
+            project: project.id,
+            folder: root
+        };
     },
 
     async 'worktree.list'(call) {
@@ -341,12 +363,23 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (!prompt) throw new CliError('badRequest', 'The prompt is empty.');
         const sessionId = call.text('session');
         let target: McpWorktree;
-        if (sessionId && !call.text('worktree')) {
+        if (sessionId) {
+            // The prompt goes to the session. So the approval and the checks use the worktree of the session, not the
+            // "worktree" value.
             const session = (await call.service.sessions()).find(item => item.id === sessionId && !item.exited);
             if (!session) throw new CliError('notFound', `No agent session has the ID "${sessionId}". Use agent.list to get the sessions.`);
             const list = await call.worktrees();
             const found = worktreeAt(list, session.worktreePath ?? session.cwd);
             if (!found) throw new CliError('notFound', 'The agent session is not in a worktree of ShipWarden.');
+            if (call.text('worktree')) {
+                const wanted = await call.target();
+                if (wanted.path !== found.path) {
+                    throw new CliError(
+                        'badRequest',
+                        `The session "${sessionId}" is in the worktree "${found.name}", not in "${wanted.name}". Give only "session", or give the session of that worktree.`
+                    );
+                }
+            }
             target = found;
         } else {
             target = await call.target();
@@ -404,7 +437,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
             const asked = dialog.question ? `"${dialog.question}" ` : '';
             throw new CliError('badRequest', `Give the number of a choice for ${asked}in ${session.title}. The choices are: ${choicesText(dialog)}.`);
         }
-        await call.approve(`Answer ${dialog.question ? `"${dialog.question}"` : 'the question'} of ${session.title}: ${choice.label}`);
+        await call.approve(`Answer ${dialog.question ? `"${dialog.question}"` : 'the question'} of ${session.title}: ${choice.label}`, session.worktreePath);
         const result = await call.page({ action: 'agent.answer', sessionId: session.id, choice: choice.number, label: choice.label });
         return { ...result, choice: choice.number, label: choice.label };
     },
@@ -460,7 +493,9 @@ export const CORE_OPS: Record<string, OpHandler> = {
                 break;
         }
         const key = worktree?.path ?? automation.binding.repos?.[0];
-        await call.approve(`Run the automation "${automation.name}"${worktree ? ` on "${worktree.name}"` : ''}`, key);
+        // The actions run in the app on the Mac, for example HTTP requests with saved secrets. So a request from an SSH
+        // host asks at each call: the key (a worktree on the host) does not show where the work occurs.
+        await call.approve(`Run the automation "${automation.name}"${worktree ? ` on "${worktree.name}"` : ''}`, key, call.requestHost !== undefined);
         const result = await call.page({ action: 'automation.run', automationId: automation.id, repoPath: worktree?.repo, worktreePath: worktree?.path });
         return { ...result, automation: automation.id };
     }

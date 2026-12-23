@@ -26,6 +26,7 @@ import {
     type PlanStep
 } from '@shared/plans';
 import { repoLabel, sameRepoRef } from '@shared/github';
+import { projectRepoRef } from './pr-ops';
 import { stepPrKey } from '@shared/plan-group-order';
 import { prKey } from '@shared/pr-groups';
 import { taskLinkOf, type Task, type TaskCollection } from '@shared/tasks';
@@ -252,7 +253,8 @@ async function planPullRequest(call: OpCall, plan: Plan, exceptStepId?: string) 
 
 /** Throws an error when no repository of the project is a clone of the repository of a pull request. */
 async function checkProjectClone(call: OpCall, repos: readonly string[], repo: ReturnType<typeof pullRequestLink>['repo']): Promise<void> {
-    const remotes = await Promise.all(repos.map(path => call.service.pullRequests.repoOf(path).catch(() => null)));
+    // For a request from an SSH host, a repository on a host gives its saved value. The host can change its remote.
+    const remotes = await Promise.all(repos.map(path => projectRepoRef(call, path)));
     if (!remotes.some(remote => sameRepoRef(remote, repo))) {
         throw new CliError('badRequest', `The project of the plan has no clone of ${repoLabel(repo)}. Add the repository to the project in ShipWarden first.`);
     }

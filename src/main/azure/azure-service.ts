@@ -172,6 +172,11 @@ export class AzureDevOpsService implements SourceHost {
      */
     private readonly viewed = new Map<string, Set<string>>();
 
+    /** Removes the cached remote of a worktree, so the next call reads the "origin" remote again. */
+    forgetRemote(root: string): void {
+        this.remotes.delete(root);
+    }
+
     constructor(
         private readonly client: AzureDevOpsClient,
         private readonly readRemote: (root: string) => Promise<string> = root => localGit(root, ['remote', 'get-url', 'origin']),

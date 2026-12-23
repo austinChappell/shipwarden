@@ -148,6 +148,11 @@ export class GiteaService implements SourceHost {
     private readonly ids = new NumericIds();
     private viewerPromise: Promise<GtUser> | undefined;
 
+    /** Removes the cached remote of a worktree, so the next call reads the "origin" remote again. */
+    forgetRemote(root: string): void {
+        this.remotes.delete(root);
+    }
+
     constructor(
         private readonly client: GiteaClient,
         private readonly readRemote: (root: string) => Promise<string> = root => localGit(root, ['remote', 'get-url', 'origin']),

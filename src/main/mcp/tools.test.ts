@@ -143,6 +143,7 @@ function fakeService(overrides: Partial<McpToolService> = {}) {
         taskChanged: vi.fn(),
         approve: vi.fn(async () => undefined),
         checkHostRepo: vi.fn(async () => undefined),
+        checkAppTools: vi.fn(async () => undefined),
         pullRequests: fakePullRequests(),
         browser: fakeBrowser(),
         watches: {
@@ -276,6 +277,17 @@ describe('McpTools', () => {
         const service = fakeService();
         await new McpTools(service).call('ask_agent', { worktree: 'feature/b', question: 'Which API?' }, context('sw-ssh://h1/home/me/app'));
         expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'ask_agent', expect.stringContaining('Which API?'), expect.anything(), true);
+    });
+
+    it('ask_agent reads an absolute path of an agent on an SSH host as a path on that host', async () => {
+        const service = fakeService();
+        const remote: McpWorktree = { path: 'sw-ssh://h1/home/me/api', branch: 'fix', name: 'fix', repo: 'sw-ssh://h1/home/me/api', isMain: false, agents: [] };
+        service.worktrees = vi.fn(async () => [...worktrees, remote]);
+        // "/repo-b" is a path of the Mac. On the host, it is not a worktree.
+        const local = await new McpTools(service).call('ask_agent', { worktree: '/repo-b', question: 'Hi?' }, context('sw-ssh://h1/home/me/app'));
+        expect(textOf(local)).toContain('list_worktrees');
+        await new McpTools(service).call('ask_agent', { worktree: '/home/me/api/', question: 'Hi?' }, context('sw-ssh://h1/home/me/app'));
+        expect(vi.mocked(service.ask).mock.calls[0][0]).toBe('sw-ssh://h1/home/me/api');
     });
 
     it('ask_agent refuses this worktree and an unknown worktree, without approval', async () => {
@@ -432,20 +444,34 @@ describe('pull request tools', () => {
         expect(checks.some(item => item.log)).toBe(false);
     });
 
+    it('checks the app tools setting of the host for list_worktrees with "all"', async () => {
+        const service = fakeService();
+        vi.mocked(service.checkAppTools).mockRejectedValue(new Error('The app tools and the shipwarden command are off for the host "h1".'));
+        const host = context('sw-ssh://h1/home/me/app');
+        const result = await new McpTools(service).call('list_worktrees', { all: true }, host);
+        expect(result?.isError).toBe(true);
+        expect(service.worktrees).not.toHaveBeenCalled();
+        // Without "all", the list has only the worktrees of the repository of the agent.
+        await new McpTools(service).call('list_worktrees', {}, host);
+        expect(service.worktrees).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', false);
+    });
+
     it('checks the repository of a worktree on an SSH host before the code host tools use the token of the Mac', async () => {
         const service = fakeService();
-        vi.mocked(service.checkHostRepo).mockImplementation(async (_worktree, ask) => ask('The "origin" remote is o/r.'));
         const host = context('sw-ssh://h1/home/me/app');
         await new McpTools(service).call('get_checks', {}, host);
-        expect(service.checkHostRepo).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', expect.any(Function));
-        expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'get_checks', 'The "origin" remote is o/r.', expect.anything(), true);
+        expect(service.checkHostRepo).toHaveBeenCalledWith('sw-ssh://h1/home/me/app');
+        // The checks go to the checked repository, not to the path. The host can change its remote later.
+        expect(service.pullRequests.checks).toHaveBeenCalledWith({ owner: 'o', name: 'r' }, expect.any(String));
+        expect(service.approve).not.toHaveBeenCalled();
 
-        // The user does not approve the repository. The tool then reads nothing from the code host.
-        const denied = fakeService();
-        vi.mocked(denied.checkHostRepo).mockRejectedValue(new Error('The user denied the request.'));
-        const result = await new McpTools(denied).call('get_pull_request', {}, host);
+        // A different remote, or no saved repository, stops the tool before it reads from the code host. No dialog shows.
+        const refused = fakeService();
+        vi.mocked(refused.checkHostRepo).mockRejectedValue(new Error('The "origin" remote of this worktree is org/private.'));
+        const result = await new McpTools(refused).call('get_pull_request', {}, host);
         expect(result?.isError).toBe(true);
-        expect(denied.pullRequests.status).not.toHaveBeenCalled();
+        expect(refused.pullRequests.status).not.toHaveBeenCalled();
+        expect(refused.approve).not.toHaveBeenCalled();
     });
 
     it('create_pull_request asks for approval, creates the pull request, and gives the page the new state', async () => {
@@ -735,6 +761,9 @@ describe('worker tools', () => {
         expect(() => workerInput({})).toThrow('"task"');
         expect(() => workerInput({ task: 'x', branch: 3 })).toThrow('"branch"');
         expect(workerInput({ task: 'x', repository: 'api', agent: 'codex' })).toEqual({ task: 'x', repository: 'api', agent: 'codex' });
+        // An agent on an SSH host gives a path on that host.
+        expect(workerInput({ task: 'x', repository: '/home/me/api/' }, 'h1')).toEqual({ task: 'x', repository: 'sw-ssh://h1/home/me/api' });
+        expect(workerInput({ task: 'x', repository: 'api' }, 'h1')).toEqual({ task: 'x', repository: 'api' });
         expect(workerWaitMs(undefined)).toBe(300_000);
         expect(workerWaitMs(5000)).toBe(900_000);
     });

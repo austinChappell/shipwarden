@@ -49,6 +49,8 @@ export interface ApprovalRequest {
     summary: string;
     /** Who asks: an agent through the MCP server, or the `shipwarden` CLI. Undefined: the tool name tells it. */
     source?: 'agent' | 'cli';
+    /** The name of the SSH host whose `shipwarden` command asks. Undefined for the local CLI and for the MCP server. */
+    host?: string;
     /** True: the approval applies to this call only, and ShipWarden asks again at the next call. For example a merge. */
     once?: boolean;
 }

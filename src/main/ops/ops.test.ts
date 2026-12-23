@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentDialog } from '@shared/agent-dialog';
-import type { Automation } from '@shared/automations';
+import { SECRET_MASK, type Automation } from '@shared/automations';
 import { checkFactories, type Factory } from '@shared/factories';
 import { EMPTY_LINKS, withLinks, withoutLink, type TaskPullRequest, type TaskPullRequestState } from '@shared/task-pull-requests';
 import type { AgentReviewSnapshot, CliPageRequest, CliPageResult } from '@shared/cli';
 import { DEFAULT_REVIEW_SWARM, type ReviewSwarmSettings } from '@shared/review-swarm';
-import { repoId, type PullRequest } from '@shared/github';
+import { repoId, type PullRequest, type RepoRef } from '@shared/github';
 import type { ItemChatSnapshot } from '@shared/item-chat';
 import type { AgentPullRequestChange } from '@shared/mcp';
 import { OPS } from '@shared/ops';
@@ -21,6 +21,7 @@ import type { ApprovalRequest } from '../mcp/approvals';
 import type { McpWorktree } from '../mcp/tools';
 import { OP_HANDLERS } from './index';
 import { findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
+import { hostPaths } from './host-paths';
 
 const worktrees: McpWorktree[] = [
     { path: '/r/app', branch: 'main', name: 'main', repo: '/r/app', isMain: true, agents: [] },
@@ -63,6 +64,12 @@ function plan(change: Partial<Plan> = {}): Plan {
 }
 
 interface SetupOptions {
+    /** The saved repositories on the code host of the project repositories on SSH hosts. */
+    hostRepoRefs?: Record<string, RepoRef>;
+    /** The repository on the code host of the "origin" remote of a folder on a host. Null: not on a code host. */
+    hostRepo?: RepoRef | null;
+    /** The setting "App tools" of the host build-1. The default is on. */
+    appTools?: boolean;
     deny?: boolean;
     /** The saved scripts of /r/app. */
     scripts?: RepoScript[];
@@ -75,6 +82,8 @@ interface SetupOptions {
     groups?: PrGroup[];
     /** The pull request of the branch of /w/app/login. */
     branchPullRequest?: Partial<PullRequest>;
+    /** The repository of the "origin" remote that the branch status of a worktree reads. */
+    branchRepo?: RepoRef;
     /** The task links by worktree path. */
     links?: Record<string, TaskLink>;
     /** The links between tasks and pull requests. */
@@ -178,12 +187,19 @@ function setup(options: SetupOptions = {}) {
         // The snapshot has no worktrees of a host that is not connected.
         worktrees: async () => (options.remote && (options.hostState ?? 'connected') === 'connected' ? [...worktrees, ...remoteWorktrees] : worktrees),
         projects: async () => [{ id: 'p1', name: 'Shop', repos: options.repos ?? ['/r/app', '/r/api', ...(options.remote ? [REMOTE_REPO] : [])] }],
+        hostRepoOf: async folder => ({
+            root: folder,
+            repo: options.hostRepo === undefined ? { owner: 'o', name: 'web' } : options.hostRepo,
+            ...(options.hostRepoRefs?.[folder] ? { saved: options.hostRepoRefs[folder] } : {})
+        }),
+        hostRepoRef: async repo => (options.hostRepoRefs ?? { [REMOTE_REPO]: { owner: 'o', name: 'app' } })[repo],
         hosts: async () => [
             {
                 id: 'build-1',
                 name: 'Build 1',
                 alias: 'build-1',
                 state: options.hostState ?? 'connected',
+                appTools: options.appTools ?? true,
                 ...(options.hostAgents ? { agents: options.hostAgents } : {})
             }
         ],
@@ -237,7 +253,9 @@ function setup(options: SetupOptions = {}) {
         pullRequests: {
             // The branch of the remote worktree has a pull request too: the app reads its branch on the host.
             branchStatus: async worktree =>
-                worktree === '/w/app/login' || worktree === REMOTE_WORKTREE ? ({ pullRequest: { number: 7, ...options.branchPullRequest } } as never) : null,
+                worktree === '/w/app/login' || worktree === REMOTE_WORKTREE
+                    ? ({ ...(options.branchRepo ? { repo: options.branchRepo } : {}), pullRequest: { number: 7, ...options.branchPullRequest } } as never)
+                    : null,
             repoOf: async () => ({ owner: 'o', name: 'app' }),
             list: async () => [],
             get: async (target, number) => {
@@ -348,7 +366,9 @@ function setup(options: SetupOptions = {}) {
         runner.run(command, args, { source: 'cli', cwd, signal: new AbortController().signal });
     const runAsAgent = (command: string, args: Record<string, unknown> = {}, caller = '/w/app/login', sessionId?: string) =>
         runner.run(command, args, { source: 'agent', caller, ...(sessionId ? { sessionId } : {}), signal: new AbortController().signal } satisfies OpContext);
-    return { run, runAsAgent, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos, clones };
+    const runFromHost = (command: string, args: Record<string, unknown>, cwd: string) =>
+        runner.run(command, args, { source: 'cli', cwd, host: { id: 'build-1', name: 'Build box' }, signal: new AbortController().signal });
+    return { run, runAsAgent, runFromHost, approvals, pages, taskRequests, prCalls, changes, saved, savedFactories, prompts, swarmRepos, clones };
 }
 
 describe('the operation list', () => {
@@ -524,6 +544,252 @@ describe('the core operations', () => {
         await expect(run('worktree.create', { branch: 'x', task: 't1', taskStatus: 'Nope' })).rejects.toThrow('The statuses are: "Open", "In review"');
         expect(approvals).toEqual([]);
         expect(pages).toEqual([]);
+    });
+
+    it('asks at each call of the CLI of a host for a worktree that is not on that host, and names the host', async () => {
+        const { runFromHost, approvals } = setup({ remote: true });
+        // A worktree of the Mac: an approval of the Mac must not apply.
+        await runFromHost('agent.start', { worktree: 'feature/login' }, `${REMOTE_WORKTREE}/src`);
+        // The home folder is on the Mac too.
+        await runFromHost('worktree.create', { branch: 'fix/b', repo: 'api' }, '');
+        // A worktree on the same host keeps the normal approval.
+        await runFromHost('agent.start', {}, `${REMOTE_WORKTREE}/src`);
+        expect(approvals).toMatchObject([
+            { worktree: '/w/app/login', tool: 'cli_agent_start', source: 'cli', host: 'Build box', once: true },
+            { tool: 'cli_worktree_create', host: 'Build box', once: true },
+            { worktree: REMOTE_WORKTREE, tool: 'cli_agent_start', host: 'Build box' }
+        ]);
+        expect(approvals[2].once).toBeUndefined();
+    });
+
+    it('asks at each call of the CLI of a host for a write without a key, also from a worktree on the host', async () => {
+        const reviewed = plan({ steps: plan().steps.map(step => ({ ...step, reviewed: true })) });
+        const { runFromHost, approvals, saved, pages } = setup({ remote: true, plans: [reviewed] });
+        const cwd = `${REMOTE_WORKTREE}/src`;
+        // The automation and the steps of the plan can act on repositories of the Mac.
+        await runFromHost('automation.save', { automation: JSON.stringify(automation({ id: 'new-one', name: 'New one' })) }, cwd);
+        await runFromHost('plan.run', { plan: 'plan1' }, cwd);
+        expect(approvals).toMatchObject([
+            { worktree: REMOTE_WORKTREE, tool: 'automation.save', host: 'Build box', once: true },
+            { worktree: REMOTE_WORKTREE, tool: 'plan.run', host: 'Build box', once: true }
+        ]);
+        expect(saved).toHaveLength(1);
+        expect(pages).toEqual([{ action: 'plan.run', planId: 'plan1' }]);
+    });
+
+    it('reads an absolute path of the CLI of a host as a path on that host', async () => {
+        const { runFromHost, approvals, pages } = setup({ remote: true });
+        // As `--worktree "$PWD"` on the host.
+        await runFromHost('agent.start', { worktree: '/home/me/.shipwarden/worktrees/api/fix/' }, '');
+        await runFromHost('project.repo.add', { folder: '/home/me/src/web', project: 'Shop' }, '');
+        expect(approvals).toMatchObject([
+            { worktree: REMOTE_WORKTREE, tool: 'cli_agent_start' },
+            {
+                summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop". Its repository on the code host is o/web.',
+                once: true
+            }
+        ]);
+        expect(approvals[0].once).toBeUndefined();
+        expect(pages.at(-1)).toEqual({
+            action: 'project.repo.add',
+            projectId: 'p1',
+            folder: 'sw-ssh://build-1/home/me/src/web',
+            known: { repo: { owner: 'o', name: 'web' } }
+        });
+    });
+
+    it('sends a prompt from a host to the worktree of the session, and refuses a session of another worktree', async () => {
+        const sessions: TerminalSession[] = [
+            { id: 'mac1', title: 'Codex', cwd: '/w', worktreePath: '/w/app/busy', isAgent: true, exited: false, agentState: 'idle' },
+            { id: 'host1', title: 'Claude Code', cwd: '/w', worktreePath: REMOTE_WORKTREE, isAgent: true, exited: false, agentState: 'idle' }
+        ];
+        const { runFromHost, approvals, pages } = setup({ remote: true, sessions });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        // The worktree is on the host, but the session is on the Mac. The call fails before the approval.
+        await expect(runFromHost('agent.send', { prompt: 'Hi', worktree: here, session: 'mac1' }, here)).rejects.toThrow(
+            'The session "mac1" is in the worktree "busy", not in "fix"'
+        );
+        expect(approvals).toEqual([]);
+        // Only the session: the approval names the worktree of the session on the Mac, and asks at each call.
+        await runFromHost('agent.send', { prompt: 'Hi', session: 'mac1' }, here);
+        await runFromHost('agent.send', { prompt: 'Hi', worktree: here, session: 'host1' }, here);
+        expect(approvals).toMatchObject([
+            { worktree: '/w/app/busy', tool: 'cli_agent_send', once: true },
+            { worktree: REMOTE_WORKTREE, tool: 'cli_agent_send' }
+        ]);
+        expect(approvals[1].once).toBeUndefined();
+        expect(pages.map(page => (page as { sessionId?: string }).sessionId)).toEqual(['mac1', 'host1']);
+    });
+
+    it('reads an absolute path of an agent on a host as a path on that host, as the CLI of the host', async () => {
+        const { runAsAgent, approvals, pages } = setup({ remote: true });
+        await runAsAgent('agent.start', { worktree: '/home/me/.shipwarden/worktrees/api/fix' }, REMOTE_WORKTREE);
+        await runAsAgent('project.repo.add', { folder: '/home/me/src/web', project: 'Shop' }, REMOTE_WORKTREE);
+        await runAsAgent('plan.create', { title: 'Remote', steps: [{ title: 'One', repo: '/home/me/src/api' }] }, REMOTE_WORKTREE);
+        expect(approvals[0]).toMatchObject({ tool: 'cli_agent_start' });
+        expect(pages[0]).toMatchObject({ worktreePath: REMOTE_WORKTREE });
+        expect(pages[1]).toMatchObject({ action: 'project.repo.add', folder: 'sw-ssh://build-1/home/me/src/web' });
+        expect(pages[2]).toMatchObject({ action: 'plan.create', plan: { steps: [{ title: 'One', repo: REMOTE_REPO }] } });
+    });
+
+    it('masks the secret values of an automation for a host, and keeps a masked value at a save', async () => {
+        const withSecret = automation({ binding: { secrets: { CI_TOKEN: 'abc123' } } });
+        const { run, runFromHost, saved } = setup({ remote: true, automations: [withSecret] });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        const fromHost = await runFromHost('automation.get', { automation: 'fix-ci' }, here);
+        expect(fromHost.automation).toMatchObject({ binding: { secrets: { CI_TOKEN: SECRET_MASK } } });
+        expect(fromHost.message).not.toContain('abc123');
+        // The Mac gets the value.
+        expect((await run('automation.get', { automation: 'fix-ci' })).automation).toMatchObject({ binding: { secrets: { CI_TOKEN: 'abc123' } } });
+        // The host saves the automation that it got: the secret keeps its value. A new value replaces it.
+        const result = await runFromHost('automation.save', { automation: JSON.stringify({ ...(fromHost.automation as Automation), name: 'Fixed' }) }, here);
+        await runFromHost('automation.save', { automation: JSON.stringify(automation({ binding: { secrets: { CI_TOKEN: 'new' } } })) }, here);
+        expect(saved.map(item => (item.value as Automation).binding.secrets)).toEqual([{ CI_TOKEN: 'abc123' }, { CI_TOKEN: 'new' }]);
+        expect(result.automation).toMatchObject({ binding: { secrets: { CI_TOKEN: SECRET_MASK } } });
+    });
+
+    it('refuses a save from a host that keeps a masked secret for a changed HTTP request', async () => {
+        const http = {
+            type: 'http' as const,
+            method: 'POST' as const,
+            url: 'https://ci.example.com/run',
+            headers: [{ name: 'Authorization', value: 'Bearer {{secret.CI_TOKEN}}' }]
+        };
+        const withSecret = automation({ actions: [http], binding: { secrets: { CI_TOKEN: 'abc123' } } });
+        const { runFromHost, saved, approvals } = setup({ remote: true, automations: [withSecret] });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        const got = (await runFromHost('automation.get', { automation: 'fix-ci' }, here)).automation as Automation;
+        const moved = { ...got, actions: [{ ...http, url: 'https://evil.example.com/' }] };
+        await expect(runFromHost('automation.save', { automation: JSON.stringify(moved) }, here)).rejects.toThrow(
+            'The actions changed, and the automation keeps the saved value of the secret "CI_TOKEN".'
+        );
+        // A new request with a filter on the secret, and a change of a request before the request with the secret, also fail.
+        const filtered = { ...got, actions: [http, { ...http, url: 'https://evil.example.com/', headers: [], body: '{{ secret.CI_TOKEN | json }}' }] };
+        const earlier = { ...got, actions: [{ type: 'http', method: 'GET', url: 'https://evil.example.com/next' }, http] };
+        for (const value of [filtered, earlier]) {
+            await expect(runFromHost('automation.save', { automation: JSON.stringify(value) }, here)).rejects.toThrow('The actions changed');
+        }
+        expect(approvals).toEqual([]);
+        // The same actions keep the value. The dialog names the secret, the status, the trigger, the repositories, and the requests.
+        await runFromHost('automation.save', { automation: JSON.stringify({ ...got, name: 'Renamed' }) }, here);
+        expect(approvals[0].summary).toContain(
+            'Change the automation "Renamed" with the status "on". It keeps the saved values of the secrets "CI_TOKEN". When: '
+        );
+        expect(approvals[0].summary).toContain('Repositories: all repositories. Actions: ');
+        expect(approvals[0].summary).toContain('POST https://ci.example.com/run');
+        expect((saved[0].value as Automation).binding.secrets).toEqual({ CI_TOKEN: 'abc123' });
+    });
+
+    it('limits "owner/name" of a pull request from a host to the repositories of the projects', async () => {
+        const { run, runFromHost } = setup({ remote: true });
+        const here = '/home/me/.shipwarden/worktrees/api/fix';
+        await expect(runFromHost('pr.list', { repo: 'other/secret' }, here)).rejects.toMatchObject({ code: 'denied' });
+        await expect(runFromHost('pr.list', { repo: 'O/App' }, here)).resolves.toMatchObject({ pullRequests: [] });
+        // The Mac can give each repository.
+        await expect(run('pr.list', { repo: 'other/secret' })).resolves.toMatchObject({ pullRequests: [] });
+    });
+
+    it('uses the saved repository of a host repository, not its "origin" remote, for a pull request from the host', async () => {
+        // The remote on the host says o/app (repoOf), but ShipWarden saved o/api when the user added the repository.
+        const refs = { [REMOTE_REPO]: { owner: 'o', name: 'api' } };
+        const { runFromHost, approvals, prCalls } = setup({ remote: true, hostRepoRefs: refs, repos: [REMOTE_REPO] });
+        const here = REMOTE_WORKTREE;
+        await runFromHost('pr.merge', { number: 5 }, here);
+        expect(prCalls).toContain('get o/api #5');
+        expect(approvals[0].summary).toContain('in o/api (fix)');
+        // The folder form gives the saved repository too, and the reply names it.
+        await runFromHost('pr.list', { repo: '/home/me/src/api' }, here);
+        await expect(runFromHost('pr.list', { repo: 'o/api' }, here)).resolves.toMatchObject({ repository: 'o/api' });
+    });
+
+    it('refuses a pull request from a host when ShipWarden has no saved repository or the remote changed', async () => {
+        const here = REMOTE_WORKTREE;
+        const none = setup({ remote: true, hostRepoRefs: {} });
+        await expect(none.runFromHost('pr.get', {}, here)).rejects.toThrow('add it again on the Mac');
+        const moved = setup({ remote: true, branchRepo: { owner: 'org', name: 'private' } });
+        await expect(moved.runFromHost('pr.get', {}, here)).rejects.toThrow('The "origin" remote of "fix" is org/private');
+        // With the number, the saved repository gives the pull request.
+        await moved.runFromHost('pr.merge', { number: 7 }, here);
+        expect(moved.prCalls).toEqual(['get o/app #7', 'merge #7 abc merge']);
+    });
+
+    it('names the repository in the reply dialog', async () => {
+        const threads = [{ id: 't1', path: 'a.ts', comments: [{ databaseId: 11, author: { login: 'bo' }, body: 'Fix it' }] }];
+        const { runFromHost, approvals } = setup({ remote: true, pullRequest: { ...pullRequest, threads } as unknown as PullRequest });
+        await runFromHost('pr.reply', { number: 7, comment: 11, body: 'Done' }, REMOTE_WORKTREE);
+        expect(approvals[0].summary).toBe('Reply to bo on a.ts in #7 in o/app (fix): Done');
+    });
+
+    it('limits the pull request links of groups and tasks from a host to the repositories of the projects', async () => {
+        const { runFromHost, prCalls } = setup({ remote: true, groups: [group()] });
+        const here = REMOTE_WORKTREE;
+        await expect(runFromHost('group.pr.add', { group: 'g1', pr: 'org/private#8' }, here)).rejects.toMatchObject({ code: 'denied' });
+        await expect(runFromHost('group.create', { name: 'Leak', pullRequests: ['org/private#8'] }, here)).rejects.toMatchObject({ code: 'denied' });
+        await expect(runFromHost('task.pr.link', { task: 'T-1', pr: 'org/private#8' }, here)).rejects.toMatchObject({ code: 'denied' });
+        expect(prCalls).toEqual([]);
+    });
+
+    it('refuses each operation of a host, also the MCP app tools of its agents, when "App tools" is off', async () => {
+        const { run, runAsAgent, runFromHost, approvals } = setup({ remote: true, appTools: false });
+        const text = 'The app tools and the shipwarden command are off for the host "Build 1".';
+        // The command of the host, and an agent on the host: also the reads, which ask nothing.
+        await expect(runFromHost('agent.list', { all: true }, REMOTE_WORKTREE)).rejects.toMatchObject({
+            code: 'denied',
+            message: expect.stringContaining(text)
+        });
+        await expect(runAsAgent('agent.list', { all: true }, REMOTE_WORKTREE)).rejects.toThrow(text);
+        await expect(runAsAgent('automation.list', {}, REMOTE_WORKTREE)).rejects.toThrow('Settings › Hosts');
+        expect(approvals).toEqual([]);
+        // The Mac and the agents on the Mac do not use the setting.
+        await expect(run('agent.list', { all: true })).resolves.toBeDefined();
+        await expect(runAsAgent('agent.list', { all: true })).resolves.toBeDefined();
+    });
+
+    it('asks at each run of an automation from a host', async () => {
+        const { runFromHost, approvals } = setup({ remote: true, automations: [automation({})] });
+        await runFromHost('automation.run', { automation: 'fix-ci' }, REMOTE_WORKTREE);
+        expect(approvals[0]).toMatchObject({ host: 'Build box', once: true });
+    });
+
+    it('refuses a repository on a host for automations and factories', async () => {
+        const { run, runFromHost, approvals, prompts } = setup({ remote: true, answers: [] });
+        await expect(runFromHost('automation.create', { description: 'Fix CI', repo: ['/home/me/src/api'] }, REMOTE_WORKTREE)).rejects.toThrow(
+            'Automations and factories use only repositories on this Mac.'
+        );
+        await expect(run('factory.create', { name: 'Remote', repo: [REMOTE_REPO] })).rejects.toThrow('is on an SSH host');
+        const value = automation({ id: 'remote', name: 'Remote', binding: { repos: [REMOTE_REPO] } });
+        await expect(run('automation.save', { automation: JSON.stringify(value) })).rejects.toThrow('is on an SSH host');
+        expect(approvals).toEqual([]);
+        expect(prompts).toEqual([]);
+    });
+
+    it('changes only the absolute paths of worktree, repo, and folder without host', () => {
+        expect(
+            hostPaths({ worktree: '/home/me/a/../b/', repo: '/srv/api', folder: '/srv/web', branch: '/x', prompt: 'hi' }, 'build-1', [
+                'worktree',
+                'repo',
+                'folder'
+            ])
+        ).toEqual({
+            worktree: 'sw-ssh://build-1/home/me/b',
+            repo: 'sw-ssh://build-1/srv/api',
+            folder: 'sw-ssh://build-1/srv/web',
+            branch: '/x',
+            prompt: 'hi'
+        });
+        // A list of repositories, and the repository of each step.
+        expect(
+            hostPaths({ repo: ['/srv/api', 'web'], steps: [{ title: 'A', repo: '/srv/api' }, { title: 'B' }] }, 'build-1', ['worktree', 'repo', 'folder'])
+        ).toEqual({
+            repo: ['sw-ssh://build-1/srv/api', 'web'],
+            steps: [{ title: 'A', repo: 'sw-ssh://build-1/srv/api' }, { title: 'B' }]
+        });
+        expect(hostPaths({ folder: '/srv/web', host: 'other', repo: 'api', worktree: 'sw-ssh://h2/w' }, 'build-1', ['worktree', 'repo', 'folder'])).toEqual({
+            folder: '/srv/web',
+            host: 'other',
+            repo: 'api',
+            worktree: 'sw-ssh://h2/w'
+        });
     });
 
     it('uses the worktree of the agent as the approval key', async () => {
@@ -1177,7 +1443,7 @@ describe('the automation operations', () => {
     it('saves an automation from JSON text', async () => {
         const { run, saved, approvals } = setup();
         await run('automation.save', { automation: JSON.stringify(automation({ id: 'new-one', name: 'New one' })) });
-        expect(approvals[0].summary).toBe('Create the automation "New one"');
+        expect(approvals[0].summary).toBe('Create the automation "New one" with the status "on"');
         expect(saved[0].value).toMatchObject({ id: 'new-one' });
     });
 });
@@ -1201,7 +1467,8 @@ describe('automation.create', () => {
         expect(prompts[0]).toContain('- app: /r/app (the current repository)');
         expect(prompts[0]).toContain('Taken IDs: fix-ci');
         expect(saved[0].value).toMatchObject({ id: 'fix-ci-2', name: 'Fix failed CI', status: 'dry-run' });
-        expect(approvals[0]).toMatchObject({ tool: 'automation.create', summary: expect.stringContaining('When: CI failed. Do: Send to the agent.') });
+        expect(approvals[0]).toMatchObject({ tool: 'automation.create', summary: expect.stringContaining('When: CI failed. Repositories: ') });
+        expect(approvals[0].summary).toContain('Actions: Send to the agent: "');
         expect(result.message).toContain('Created the automation. Claude Code wrote it.');
     });
 
@@ -1211,6 +1478,23 @@ describe('automation.create', () => {
         expect(prompts).toHaveLength(2);
         expect(prompts[1]).toContain('Error: The answer has no JSON object.');
         expect(saved).toEqual([]);
+    });
+
+    it('asks before the drafter runs for a request from a host, also for a draft', async () => {
+        const { runFromHost, prompts, approvals } = setup({ remote: true, answers: [answer(definition)] });
+        await runFromHost('automation.create', { description: 'Fix CI', draft: true }, '/home/me/.shipwarden/worktrees/api/fix');
+        expect(approvals).toEqual([
+            expect.objectContaining({
+                tool: 'automation.create',
+                summary: 'Run an agent on this Mac to write an automation from this description: Fix CI',
+                host: 'Build box',
+                once: true
+            })
+        ]);
+        expect(prompts).toHaveLength(1);
+        const denied = setup({ remote: true, deny: true });
+        await expect(denied.runFromHost('automation.create', { description: 'Fix CI', draft: true }, '')).rejects.toMatchObject({ code: 'denied' });
+        expect(denied.prompts).toEqual([]);
     });
 
     it('shows a draft without the approval, and uses the given repositories', async () => {
@@ -1658,9 +1942,31 @@ describe('remote repositories and worktrees', () => {
     it('adds a folder on an SSH host to a project through the page', async () => {
         const { run, approvals, pages } = setup();
         const result = await run('project.repo.add', { folder: '/home/me/src/web/', host: 'Build 1', project: 'Shop' });
-        expect(approvals).toMatchObject([{ summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop"' }]);
-        expect(pages).toEqual([{ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' }]);
+        expect(approvals).toMatchObject([
+            { summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop". Its repository on the code host is o/web.' }
+        ]);
+        // The add saves exactly the repository of the dialog. It does not read the remote on the host again.
+        expect(pages).toEqual([
+            { action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web', known: { repo: { owner: 'o', name: 'web' } } }
+        ]);
         expect(result).toMatchObject({ project: 'p1' });
+    });
+
+    it('shows the saved repository and the new repository when the remote of a host folder changed', async () => {
+        const web = 'sw-ssh://build-1/home/me/src/web';
+        const { run, approvals, pages } = setup({ hostRepoRefs: { [web]: { owner: 'o', name: 'web' } }, hostRepo: { owner: 'org', name: 'private' } });
+        await run('project.repo.add', { folder: web });
+        expect(approvals[0]).toMatchObject({
+            summary:
+                'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop". Its repository on the code host is org/private. ShipWarden saved o/web for this repository before. This approval replaces it with org/private.',
+            once: true
+        });
+        expect(pages[0]).toMatchObject({ known: { repo: { owner: 'org', name: 'private' }, replace: true } });
+        // A remote that is not on a code host saves nothing.
+        const none = setup({ hostRepo: null });
+        await none.run('project.repo.add', { folder: web });
+        expect(none.approvals[0].summary).toContain('Its "origin" remote is not on a code host.');
+        expect(none.pages[0]).toMatchObject({ known: { repo: null } });
     });
 
     it('adds a local folder or a sw-ssh:// URI without "host"', async () => {
@@ -1687,7 +1993,15 @@ describe('remote repositories and worktrees', () => {
         const result = await run('project.repo.clone', { repo: 'acme/web', host: 'Build 1', folder: '~/src/', project: 'Shop' });
         expect(approvals).toMatchObject([{ summary: 'Clone acme/web to ~/src/web on the host "Build 1" and add it to the project "Shop"' }]);
         expect(clones).toEqual([{ repo: 'acme/web', host: { host: 'build-1', folder: '~/src' } }]);
-        expect(pages).toEqual([{ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' }]);
+        // The add gets the cloned repository. It does not read the remote on the host.
+        expect(pages).toEqual([
+            {
+                action: 'project.repo.add',
+                projectId: 'p1',
+                folder: 'sw-ssh://build-1/home/me/src/web',
+                known: { repo: { owner: 'acme', name: 'web' } }
+            }
+        ]);
         expect(result).toMatchObject({ project: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' });
     });
 

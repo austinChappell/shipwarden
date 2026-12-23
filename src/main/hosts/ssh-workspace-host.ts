@@ -11,6 +11,7 @@ import type { HookAgent } from '@shared/agents';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { Checkpoint, CheckpointMeta } from '@shared/checkpoints';
 import type { CliResponse } from '@shared/cli';
+import type { CliRelayHost } from '../cli/cli-server';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
@@ -139,6 +140,40 @@ export interface SshWorkspaceHostOptions {
      * notification. The signal aborts when the agent goes away or when the link drops.
      */
     mcp?(token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
+    /**
+     * Runs one request of the `shipwarden` command on the host (`CliHost.relay`). The runtime checked the token, and the
+     * host changed `cwd` to the `sw-ssh://` path. `host` is this host, so the approvals know where the request comes
+     * from. The signal aborts when the CLI goes away or when the link drops.
+     */
+    cli?(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse>;
+}
+
+/**
+ * Returns the relayed CLI request with its `cwd` as the `sw-ssh://` path of the host. So the commands that act on the
+ * current worktree find the remote worktree. A `cwd` that is not an absolute path becomes empty. So the CLI of a host can
+ * never give a path of the Mac or of another host.
+ */
+export function relayedCliRequest(request: unknown, hostId: string): unknown {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return request;
+    const { cwd } = request as { cwd?: unknown };
+    const onHost = typeof cwd === 'string' && cwd.startsWith('/') ? workspacePath({ host: hostId, path: posix.normalize(cwd) }) : '';
+    return { ...request, cwd: onHost };
+}
+
+/**
+ * Runs the work of a relay request with a signal. The signal aborts when the runtime cancels the request (the agent went
+ * away), or when the link to the runtime closes.
+ */
+async function withRelaySignal<T>(cancel: CancellationToken, connection: MessageConnection, work: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const listeners = [cancel.onCancellationRequested(abort), connection.onClose(abort), connection.onDispose(abort)];
+    if (cancel.isCancellationRequested) abort();
+    try {
+        return await work(controller.signal);
+    } finally {
+        listeners.forEach(listener => listener.dispose());
+    }
 }
 
 /** Rejects when the promise does not settle in time. */
@@ -856,12 +891,13 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
-     * The params of each `hello`: the token, the app ID, and the agent key when agent forwarding is on. With the key, git
-     * on the host uses the forwarded SSH agent, for example for `git push`.
+     * The params of each `hello`: the token, the app ID, `cli`, and the agent key when agent forwarding is on. With the
+     * key, git on the host uses the forwarded SSH agent, for example for `git push`. With `cli`, the `shipwarden` command
+     * of the host uses this daemon. `OutdatedDaemon` does not send `cli`.
      */
     private helloParams(): PtyHostHelloParams {
         const { agentKey, appId } = this.options;
-        return { token: this.token, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
+        return { token: this.token, cli: true, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
     }
 
     /**
@@ -871,7 +907,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
      */
     private listenRelay(connection: MessageConnection): void {
         connection.onRequest(RelayMethods.mcp, (params: RelayMcpParams, cancel: CancellationToken) => this.relayMcp(params, cancel, connection));
-        connection.onRequest(RelayMethods.cli, (params: RelayCliParams): unknown => this.relayCli(params));
+        connection.onRequest(
+            RelayMethods.cli,
+            (params: RelayCliParams, cancel: CancellationToken): Promise<unknown> => this.relayCli(params, cancel, connection)
+        );
     }
 
     /**
@@ -882,18 +921,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
      */
     private async relayMcp(params: RelayMcpParams, cancel: CancellationToken, connection: MessageConnection): Promise<unknown> {
         const message = params?.message;
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        const listeners = [cancel.onCancellationRequested(abort), connection.onClose(abort), connection.onDispose(abort)];
-        if (cancel.isCancellationRequested) abort();
-        try {
-            const answer = this.options.mcp
-                ? await this.options.mcp(typeof params?.token === 'string' ? params.token : '', message, controller.signal)
-                : this.mcpUnavailable(message);
-            return answer ?? null;
-        } finally {
-            listeners.forEach(listener => listener.dispose());
-        }
+        const answer = await withRelaySignal(cancel, connection, signal =>
+            this.options.mcp ? this.options.mcp(typeof params?.token === 'string' ? params.token : '', message, signal) : this.mcpUnavailable(message)
+        );
+        return answer ?? null;
     }
 
     /** The answer to an MCP message when the app has no MCP server for the host. A notification gets no answer. */
@@ -920,9 +951,19 @@ export class SshWorkspaceHost implements WorkspaceHost {
         await this.request(McpConfigMethods.remove, [configFile]);
     }
 
-    /** Answers a `relay/cli` request with a fixed test result. The CLI server of the app gets the request in a later change. */
-    private relayCli(_params: RelayCliParams): CliResponse {
-        return { ok: false, error: { code: 'failed', message: `The shipwarden command is not available on the host "${this.options.name}" yet.` } };
+    /**
+     * Gives a `relay/cli` request to the CLI server of the app, with the `cwd` as the `sw-ssh://` path of this host. The
+     * request runs with the same handler and the same approvals as a local request. When the CLI goes away or the link
+     * drops, the command stops, as for an MCP tool call.
+     */
+    private async relayCli(params: RelayCliParams, cancel: CancellationToken, connection: MessageConnection): Promise<CliResponse> {
+        const { cli } = this.options;
+        if (!cli) {
+            return { ok: false, error: { code: 'failed', message: `The shipwarden command is not available on the host "${this.options.name}".` } };
+        }
+        const request = relayedCliRequest(params?.request, this.options.id);
+        const host: CliRelayHost = { id: this.options.id, name: this.options.name };
+        return withRelaySignal(cancel, connection, signal => cli(request, host, signal));
     }
 
     /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */

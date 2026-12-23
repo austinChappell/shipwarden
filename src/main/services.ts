@@ -31,6 +31,7 @@ import { KeybindingStore } from './keybindings/keybinding-store';
 import { DICTATION_HELPER_NAME, DictationService } from './dictation/dictation-service';
 import { DocumentConverter } from './documents/document-converter';
 import { KEYBINDINGS_FILE_NAME } from '@shared/keybindings';
+import { isRemoteWorkspacePath, remoteHostOf } from '@shared/workspace-path';
 import { PlanStore } from './plans/plan-store';
 import { Coordinators } from './coordinator/coordinators';
 import { PrGroupStore } from './pr-groups/pr-group-store';
@@ -55,7 +56,7 @@ import { GitChangesService } from './git/git-changes-service';
 import { CheckpointRecorder } from './git/checkpoint-recorder';
 import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
-import { HostRepos } from './hosts/host-repos';
+import { HostRepoRefs } from './hosts/host-repo-refs';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
 import { uriWorktrees } from './hosts/uri-worktrees';
@@ -72,7 +73,7 @@ import { HostSettings } from './hosts/host-settings';
 import { readInstallId } from './hosts/install-id';
 import { readSshConfigHosts } from './hosts/ssh-config';
 import { runSshControl } from './hosts/ssh-command';
-import type { HostArchitecture } from '@shared/hosts';
+import { appToolsOffText, type HostArchitecture } from '@shared/hosts';
 import type { TerminalEvents } from './terminal/terminal-manager';
 import { ProjectWorktrees } from './worktrees/project-worktrees';
 import { SettingsStore } from './settings-store';
@@ -100,7 +101,7 @@ import { SetupChecks } from './setup-checks';
 import { McpHost } from './mcp/mcp-host';
 import { worktreesFromSnapshot } from './mcp/worktree-list';
 import { isCliWriteAction, writeToolLabel } from '@shared/mcp';
-import { CLI_NAME, type CliPageRequest, type CliPageResult } from '@shared/cli';
+import { CLI_NAME, type CliPageRequest, type CliPageResult, type CliResponse } from '@shared/cli';
 import { CliActions } from './cli/cli-actions';
 import { OP_HANDLERS, OpsRunner } from './ops';
 import automationsReference from '../../docs/automations.md?raw';
@@ -143,10 +144,25 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const userData = app.getPath('userData');
     const localWorktrees = new GitWorktreeService();
     // The worktree methods of the hosts come later in this function. The store calls them only after the start.
-    const projects = new ProjectStore(join(userData, 'projects.json'), join(userData, 'state.json'), async uri => {
+    // The review providers come later in this function. The store reads a remote only after the start.
+    const hostRepoRefs = new HostRepoRefs({
+        file: join(userData, 'host-repo-refs.json'),
+        read: root => reviewProviders.repoFor(root),
+        forget: roots => reviewProviders.forgetRemotes(roots),
+        worktrees: async root => (await hostWorktrees.list(root)).map(item => item.path)
+    });
+    /** The main worktree of the repository of a folder on an SSH host, as a `sw-ssh://` URI. The host runs git. */
+    const hostRepoRoot = async (uri: string) => {
         const list = await hostWorktrees.list(uri);
         return list.find(item => item.isMain)?.path ?? list[0]?.path ?? uri;
-    });
+    };
+    const projects = new ProjectStore(
+        join(userData, 'projects.json'),
+        join(userData, 'state.json'),
+        hostRepoRoot,
+        (root, known) => hostRepoRefs.record(root, known),
+        root => hostRepoRefs.remove(root)
+    );
     const files = new FileService(file => shell.trashItem(file));
 
     const fileWatcher = new FileWatcher(event => window.send(IpcChannels.filesChanged, event));
@@ -396,7 +412,15 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             remote.agentsChanged();
         },
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
-        mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal)
+        mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal),
+        // The `shipwarden` command on the hosts runs with the same handler as the local command. A write on a worktree
+        // that is not on the host asks at each call. The command of a host works only when Settings › Hosts permits it
+        // (`HostSettings.appTools`): the read commands ask nothing. `OpsRunner.run` checks the same setting for the MCP
+        // app tools.
+        cli: async (request, host, signal): Promise<CliResponse> => {
+            if (!(await hostStore.get(host.id))?.settings.appTools) return { ok: false, error: { code: 'denied', message: appToolsOffText(host.name) } };
+            return cli.relay(request, host, signal);
+        }
     });
     hostSettings = new HostSettings({
         store: hostStore,
@@ -729,15 +753,6 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         isReviewCheckout: path => reviewCheckouts.has(path),
         repoFor: root => reviewProviders.repoFor(root)
     });
-    /**
-     * The expected code host repository of each repository on an SSH host. The MCP tools check it before they use the code
-     * host token of this Mac for a worktree on a host.
-     */
-    const hostRepos = new HostRepos({
-        file: join(userData, 'host-repos.json'),
-        repoOf: worktree => reviewProviders.repoFor(worktree),
-        projectRepoOf: worktree => projectWorktrees.repoOf(worktree)
-    });
 
     /** Screenshots of visual changes. The images go to `<app data>/screenshots`. */
     const screenshots = new ScreenshotService({
@@ -867,7 +882,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         userData,
         version: app.getVersion(),
         geminiHookSettingsPath: hookSettingsPaths(userData).gemini,
-        askUser: ({ worktree, tool, summary, source, once }, signal) => {
+        askUser: ({ worktree, tool, summary, source, once, host }, signal) => {
             const fromCli = source ? source === 'cli' : isCliWriteAction(tool);
             const scope = once
                 ? 'Allow applies to this call only.'
@@ -878,7 +893,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 {
                     title: `${writeToolLabel(tool)}?`,
                     message: fromCli
-                        ? `A ${CLI_NAME} command wants to act on "${basename(worktree)}".\n\n${summary}\n\n${scope} Without an answer in 2 minutes, the command fails.`
+                        ? `A ${CLI_NAME} command${host ? ` on the host "${host}"` : ''} wants to act on "${basename(worktree)}".\n\n${summary}\n\n${scope} Without an answer in 2 minutes, the command fails.`
                         : `The agent in "${basename(worktree)}" wants to use the ShipWarden tool ${tool}.\n\n${summary}\n\n${scope} Without an answer in 2 minutes, the tool call fails.`,
                     confirmLabel: 'Allow',
                     cancelLabel: 'Deny'
@@ -893,8 +908,15 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         service: {
             worktrees: async (caller, all) => worktreesFromSnapshot(await remoteSnapshot.build(), caller, all),
-            checkHostRepo: async (worktree, ask) => {
-                await hostRepos.check(worktree, ask);
+            checkAppTools: async worktree => {
+                const hostId = remoteHostOf(worktree);
+                if (!hostId) return;
+                const config = await hostStore.get(hostId);
+                if (!config?.settings.appTools) throw new Error(appToolsOffText(config?.displayName ?? hostId));
+            },
+            checkHostRepo: async worktree => {
+                if (!isRemoteWorkspacePath(worktree)) return;
+                await hostRepoRefs.check(worktree, await projectWorktrees.repoOf(worktree).catch(() => undefined));
             },
             overlap: async caller => {
                 const repo = await projectWorktrees.repoOf(caller);
@@ -1006,12 +1028,18 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             },
             worktrees: async () => worktreesFromSnapshot(await remoteSnapshot.build(), '', true),
             projects: async () => (await projects.get()).projects,
+            hostRepoRef: repo => hostRepoRefs.get(repo),
+            hostRepoOf: async folder => {
+                const root = await hostRepoRoot(folder);
+                return { root, repo: await hostRepoRefs.readFresh(root), saved: await hostRepoRefs.get(root) };
+            },
             hosts: async () =>
                 (await hostSettings.list()).map(status => ({
                     id: status.config.id,
                     name: status.config.displayName,
                     alias: status.config.alias,
                     state: status.connection,
+                    appTools: status.config.settings.appTools,
                     ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {})
                 })),
             codeFolder: async () => (await settings.get()).codeFolder || undefined,

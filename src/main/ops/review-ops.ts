@@ -6,7 +6,7 @@ import { normalizeReviewSwarm, SWARM_STEP_TEXT, swarmPlan, swarmPlanText } from 
 import { waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
-import { openPullRequest, placeOf, pullRequestOf, repoRefOf } from './pr-ops';
+import { openPullRequest, placeOf, projectRepoRef, pullRequestOf, repoRefOf } from './pr-ops';
 import type { OpCall, OpHandler } from './ops-runner';
 
 /** The time between two reads of a running review, when `review.run` waits. */
@@ -81,7 +81,7 @@ async function listRepo(call: OpCall): Promise<RepoRef | undefined> {
     if (call.text('repo')) return repoRefOf(call, await placeOf(call));
     const here = await call.here();
     if (!here) return undefined;
-    return (await call.service.pullRequests.repoOf(here.repo).catch(() => null)) ?? undefined;
+    return projectRepoRef(call, here.repo);
 }
 
 function reviewResult(number: number, review: AgentReviewSnapshot): CliResult {
