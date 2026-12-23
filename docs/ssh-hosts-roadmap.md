@@ -57,7 +57,8 @@ With phase 5, remote agents can watch their pull requests, report results, and a
 on a remote repository.
 
 Differences from the plan: the transcript readers use a small `agentFiles/` group of the runtime, not the `files/` group
-of phase 3. An MCP message goes to the app that issued its token, and a CLI request goes to the newest connected app.
+of phase 3. An MCP message goes to the app that issued its token, and a CLI request goes to the app that started its
+session, else to the newest connected app.
 The plan chat, the Review view, and `ask_agent` with only a repository still use the clones on the Mac. The browser
 tools cannot reach a server on the host. The details are in section 11 of the design.
 

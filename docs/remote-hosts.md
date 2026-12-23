@@ -302,7 +302,8 @@ or when the link drops, the agent continues to work on the host, but the tools d
 - The plan runner waits for the host. See [Plans and PR groups on a host](#plans-and-pr-groups-on-a-host).
 
 When two Macs connect to the same host, the MCP tools of an agent go to the Mac that started the agent. The
-`shipwarden` command goes to the Mac that connected last.
+`shipwarden` command in a tab that ShipWarden started goes to the Mac that started the tab. In another shell, or when
+that Mac is not connected, the command goes to the Mac that connected last.
 
 ## Remove a host
 

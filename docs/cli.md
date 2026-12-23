@@ -238,8 +238,9 @@ shipwarden skill install
 - The command is the script `~/.shipwarden/host/bin/shipwarden`, which runs `swr cli` of the runtime. Each new tab on
   the host gets this folder at the start of its `PATH`. When a shell profile sets the `PATH` again, use the full path.
 - The runtime writes `~/.shipwarden/cli.json` on the host (mode 0600) each time ShipWarden connects. The file has the
-  path of the relay socket of the runtime and a new token. When two Macs connect to the host, the command goes to the
-  Mac that connected last.
+  path of the relay socket of the runtime and a new token. When two Macs connect to the host, the command in a tab that
+  ShipWarden started goes to the Mac that started the tab (`SHIPWARDEN_APP_ID`). When that Mac is not connected, or in
+  another shell, the command goes to the Mac that connected last.
 - The runtime checks the token and sends the request to ShipWarden on the Mac. The working folder becomes the
   `sw-ssh://` path of the folder.
 - A write that names a worktree of the same host uses the normal approval of that worktree. Each other write asks for
