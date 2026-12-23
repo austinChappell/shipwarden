@@ -764,6 +764,15 @@ do:
 - The page saves the last known "origin" remote of each repository on a host (`known-remotes.ts`, in the local
   storage of the page). A folder on a host that is not connected uses this remote. So a folder that is not a clone
   of the repository does not stop the prompt. Only a folder whose remote ShipWarden never read stays unchecked.
+  `github:repoOf` rejects when a host does not answer, and gives null only when git says that the folder has no
+  "origin" remote. So only a read that worked changes the saved remote, and a failed read uses the saved remote.
+- `promptAgent` and `submitPrompt` throw an error when the host of the worktree is not connected, before the paste
+  and before each Enter. A host ignores input while it is not connected, so without the error a prompt is lost and
+  ShipWarden shows that the agent is working. With the error, the runner waits for the host, and a watch tries again.
+- Before the push of a step on a host, the runner calls `github:checkHostRepo`. The "origin" remote of the worktree
+  must give the saved repository of the project repository (`HostRepoRefs.checkTarget`). Else the step needs
+  attention, and the text gives both repositories. The main process also checks each pull request write from the
+  window for a `sw-ssh://` path (create, change, set the target, and merge), as the MCP tools and the CLI do.
 - An agent on a host cannot read a file on the Mac. So "Send to agent" for a failed check gives an agent in a worktree
   on a host the end of the job log in the prompt (`failedCheckLine` in `check-prompts.ts`), not the path of the saved
   log. `get_checks` does the same with `logTail`. The Review view first finds the clone where it opens the worktree of

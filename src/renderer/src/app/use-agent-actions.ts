@@ -12,6 +12,7 @@ import type { CreatedWorktree, Worktree } from '@shared/worktrees';
 import { agentStateStore } from '../terminal/agent-state-store';
 import { terminalPool } from '../terminal/terminal-pool';
 import { withAvailableModel } from './agent-models-query';
+import { promptHostProblem } from '../hosts/host-queries';
 import { bracketedPaste, checksPrompt, repoFolderName, showsAgentDialog } from '@shared/agent-text';
 import { failedCheckLine, failedJobPrompt } from '../github/check-prompts';
 import type { TabKey } from './tabs';
@@ -150,19 +151,32 @@ function waitForNewTurn(sessionId: string, after: number, timeout: number): Prom
 }
 
 /**
- * Writes a prompt into the agent as a bracketed paste, and submits it with Enter.
+ * Throws an error when the host of a path is not connected. An SSH host ignores input while it is not connected, so a
+ * prompt goes nowhere, and no error tells the caller. The error lets a caller wait for the host or try again.
+ */
+async function assertPromptHost(path: string): Promise<void> {
+    const problem = await promptHostProblem(path);
+    if (problem) throw new Error(problem);
+}
+
+/**
+ * Writes a prompt into the agent as a bracketed paste, and submits it with Enter. With `path`, the paste and each Enter
+ * need a connected host (see `assertPromptHost`).
  * A long paste can take more than a second to show in the agent. An Enter before that does not submit the prompt. So
  * ShipWarden waits until the output of the agent is quiet, and then sends Enter.
  * An agent with hooks reports each prompt that it gets. When the report does not come, ShipWarden sends Enter again.
  * An Enter in an empty prompt does nothing, so a late report does no harm.
  */
-export async function submitPrompt(sessionId: string, prompt: string): Promise<void> {
+export async function submitPrompt(sessionId: string, prompt: string, path?: string): Promise<void> {
     const before = agentStateStore.getSnapshot().get(sessionId);
     // Only an agent that reported a state has hooks. A busy agent queues the prompt and reports it later.
     const confirm = !!before && before.state !== 'working';
+    if (path) await assertPromptHost(path);
     api.terminals.write(sessionId, bracketedPaste(prompt));
     await waitForQuiet(sessionId, PASTE_QUIET_MS, PASTE_SHOWN_TIMEOUT_MS);
     for (let press = 0; press < MAX_SUBMIT_PRESSES; press++) {
+        // The link can drop during the paste. Then the host does not get the Enter.
+        if (path) await assertPromptHost(path);
         const at = Date.now();
         api.terminals.write(sessionId, '\r');
         if (!confirm || (await waitForNewTurn(sessionId, at, SUBMIT_CONFIRM_MS))) return;
@@ -344,7 +358,11 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
         }
         // Remove only the question notice. Another notice, for example about the model, stays.
         if (asked) setError(undefined);
-        await submitPrompt(session.id, prompt);
+        try {
+            await submitPrompt(session.id, prompt, worktree.path);
+        } catch (err) {
+            setError(errorText(err));
+        }
     };
 
     /** Puts a running agent in a permission mode. Only Claude Code can change its mode while it runs. */
@@ -412,6 +430,8 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
         }
         if (!prompt) return session;
         const id = session.id;
+        // Without a connected host, the screen does not change, and the wait for the dialog gives a wrong error.
+        await assertPromptHost(worktree.path);
         if (!(await waitForNoDialog(id, () => undefined))) {
             throw new Error(
                 fresh
@@ -422,7 +442,7 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
         if (target.mode && !fresh) {
             await switchMode(session, target.mode);
         }
-        await submitPrompt(id, prompt);
+        await submitPrompt(id, prompt, worktree.path);
         return session;
     };
 

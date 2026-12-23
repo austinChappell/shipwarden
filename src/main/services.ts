@@ -1196,6 +1196,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         slack,
         slackTokens,
         projectWorktrees,
+        hostRepoRefs,
         screenshots,
         askRunner,
         plans,

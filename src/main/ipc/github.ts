@@ -18,21 +18,35 @@ import type { Snooze } from '@shared/snooze';
 import { stackEntryFrom } from '@shared/pr-stack';
 import { pullRequestMergeQueue, pullRequestStack } from '../source-host';
 import type { Services } from '../services';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { approvalTargetOf, isWebUrl, newPullRequestOf, onlyStrings, optionalString, repoRefOf } from './args';
 
 /** Registers the IPC handlers of the pull requests, the pipelines and the review providers (GitHub and Azure DevOps). */
-export function registerGitHubIpc({ reviewProviders, seen, snoozes, stats }: Pick<Services, 'reviewProviders' | 'seen' | 'snoozes' | 'stats'>): void {
+export function registerGitHubIpc({
+    reviewProviders,
+    seen,
+    snoozes,
+    stats,
+    hostRepoRefs,
+    projectWorktrees
+}: Pick<Services, 'reviewProviders' | 'seen' | 'snoozes' | 'stats' | 'hostRepoRefs' | 'projectWorktrees'>): void {
     // Each call goes to the provider of its target: Azure DevOps for a worktree with an Azure Repos remote or for an
     // Azure reference, else GitHub.
     const host = (target: RepoTarget) => reviewProviders.for(target);
+    // A write with the code host token of this Mac for a path on an SSH host uses only the saved repository of the
+    // project repository. A process on the host can change the "origin" remote.
+    const checkHostRepo = (target: unknown) => hostRepoRefs.checkTarget(target, worktree => projectWorktrees.repoOf(worktree));
     ipcMain.handle(IpcChannels.githubStatus, (_event, root: string) => reviewProviders.branchStatus(root));
     ipcMain.handle(IpcChannels.githubBranchSummaries, (_event, repoPath: string) => reviewProviders.branchSummaries(repoPath));
     ipcMain.handle(IpcChannels.githubMergedBranches, (_event, repoPath: string) => reviewProviders.mergedBranches(String(repoPath)));
-    ipcMain.handle(IpcChannels.githubCreatePullRequest, async (_event, root: string, request: NewPullRequest) =>
-        (await host(root)).createPullRequest(root, newPullRequestOf(request))
-    );
+    ipcMain.handle(IpcChannels.githubCheckHostRepo, (_event, root: unknown) => checkHostRepo(root));
+    ipcMain.handle(IpcChannels.githubCreatePullRequest, async (_event, root: string, request: NewPullRequest) => {
+        await checkHostRepo(root);
+        return (await host(root)).createPullRequest(root, newPullRequestOf(request));
+    });
     ipcMain.handle(IpcChannels.githubSetPullRequestInto, async (_event, root: string, into: PullRequestInto) => {
         if (into !== 'parent' && into !== 'origin') throw new Error('The pull request target is not valid.');
+        await checkHostRepo(root);
         const target = await host(String(root));
         if (!target.setPullRequestInto) throw new Error('This host has no forks.');
         return target.setPullRequestInto(String(root), into);
@@ -66,6 +80,7 @@ export function registerGitHubIpc({ reviewProviders, seen, snoozes, stats }: Pic
         (await host(target)).setThreadResolved(threadId, resolved)
     );
     ipcMain.handle(IpcChannels.githubMerge, async (_event, target: RepoTarget, number: number, headSha: string, method: MergeMethod) => {
+        await checkHostRepo(target);
         const result = await (await host(target)).merge(target, number, headSha, method);
         stats.merged(target, number, method);
         return result;
@@ -115,9 +130,10 @@ export function registerGitHubIpc({ reviewProviders, seen, snoozes, stats }: Pic
     ipcMain.handle(IpcChannels.githubIssueReference, async (_event, target: RepoTarget, number: number) =>
         (await host(target)).issueReference(target, Number(number))
     );
-    ipcMain.handle(IpcChannels.githubChangePullRequest, async (_event, target: RepoTarget, number: number, change: PullRequestChange) =>
-        (await host(target)).changePullRequest(target, number, change)
-    );
+    ipcMain.handle(IpcChannels.githubChangePullRequest, async (_event, target: RepoTarget, number: number, change: PullRequestChange) => {
+        await checkHostRepo(target);
+        return (await host(target)).changePullRequest(target, number, change);
+    });
     ipcMain.handle(IpcChannels.reviewProvidersList, () => reviewProviders.list());
     ipcMain.handle(IpcChannels.reviewProvidersAdd, (_event, kind: ReviewProviderKind, name: string) => reviewProviders.add(kind, String(name ?? '')));
     ipcMain.handle(IpcChannels.reviewProvidersUpdate, (_event, id: string, change: ReviewProviderChange) => reviewProviders.update(String(id), change ?? {}));
@@ -130,7 +146,13 @@ export function registerGitHubIpc({ reviewProviders, seen, snoozes, stats }: Pic
     );
     ipcMain.handle(IpcChannels.reviewProvidersGitHubOwners, (_event, id: string) => reviewProviders.githubOwners(String(id)));
     ipcMain.handle(IpcChannels.githubRepositories, () => reviewProviders.repositories());
-    ipcMain.handle(IpcChannels.githubRepoOf, (_event, root: string) => reviewProviders.repoFor(String(root)).catch(() => null));
+    // A failed read on an SSH host is an error, not "no remote": the page must not take the folder for a folder that is
+    // not a clone. A folder without an "origin" remote gives null.
+    ipcMain.handle(IpcChannels.githubRepoOf, (_event, root: string) => {
+        const path = String(root);
+        const read = reviewProviders.repoFor(path);
+        return isRemoteWorkspacePath(path) ? read : read.catch(() => null);
+    });
     ipcMain.handle(IpcChannels.githubDashboardPullRequests, () => reviewProviders.dashboardPullRequests());
     ipcMain.handle(IpcChannels.githubDashboardComments, () => reviewProviders.dashboardComments());
     ipcMain.handle(IpcChannels.githubDashboardApprovals, () => reviewProviders.dashboardApprovals());

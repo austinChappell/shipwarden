@@ -194,6 +194,7 @@ const api: ShipWardenApi = {
         changePullRequest: (target, number, change) => ipcRenderer.invoke(IpcChannels.githubChangePullRequest, target, number, change),
         repositories: () => ipcRenderer.invoke(IpcChannels.githubRepositories),
         repoOf: root => ipcRenderer.invoke(IpcChannels.githubRepoOf, root),
+        checkHostRepo: root => ipcRenderer.invoke(IpcChannels.githubCheckHostRepo, root),
         pullRequests: (repo, filter, query) => ipcRenderer.invoke(IpcChannels.githubPullRequests, repo, filter, query),
         repoPullRequests: repo => ipcRenderer.invoke(IpcChannels.githubRepoPullRequests, repo),
         dashboardPullRequests: () => ipcRenderer.invoke(IpcChannels.githubDashboardPullRequests),

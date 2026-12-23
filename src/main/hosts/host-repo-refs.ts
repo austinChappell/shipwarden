@@ -123,6 +123,18 @@ export class HostRepoRefs {
         await this.store.update(current => Object.fromEntries(Object.entries(current).filter(([key]) => remoteHostOf(key) !== hostId)));
     }
 
+    /**
+     * Checks the target of a code host write from the window, for example a new pull request of a plan step. A worktree
+     * or a repository on an SSH host must have the saved repository as its "origin" remote, as for the MCP tools and the
+     * CLI. Other targets pass at once. `repoOf` gives the project repository of a worktree.
+     * @throws The error of `check`. It gives the remote and the saved repository.
+     */
+    async checkTarget(target: unknown, repoOf: (worktree: string) => Promise<string | undefined>): Promise<void> {
+        if (typeof target !== 'string' || !isRemoteWorkspacePath(target)) return;
+        const projectRepo = (await this.get(target)) ? target : await repoOf(target).catch(() => undefined);
+        await this.check(target, projectRepo);
+    }
+
     /** Returns the saved repository on the code host of a repository on an SSH host, or undefined. */
     async get(root: string): Promise<RepoRef | undefined> {
         const saved = await this.store.get();

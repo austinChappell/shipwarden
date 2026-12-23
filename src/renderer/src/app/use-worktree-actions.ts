@@ -446,8 +446,8 @@ export function useWorktreeActions(options: Options) {
 
     /**
      * True when the "origin" remote of the folder is the repository. The result stays in the cache. A folder on an SSH
-     * host that is not connected uses the last known remote of the folder. Undefined when ShipWarden could not check the
-     * folder: its host is not connected, and ShipWarden never read its remote.
+     * host that is not connected or does not answer uses the last known remote of the folder. Only a read that worked
+     * saves a remote. Undefined when ShipWarden could not check the folder and never read its remote.
      */
     const isCloneOf = async (repoPath: string, repo: RepoRef): Promise<boolean | undefined> => {
         const queryKey = [...keyRoots.repoOf, repoPath];
@@ -465,11 +465,15 @@ export function useWorktreeActions(options: Options) {
             return saved === undefined ? undefined : sameRepoRef(saved, repo);
         };
         if (host && (await hostDown())) return offline();
-        const remote = await queryClient.fetchQuery({ queryKey, queryFn: () => api.github.repoOf(repoPath) }).catch(() => null);
-        // The main process gives no remote when the host does not answer. Then the cache must not keep "no remote".
-        if (!remote && host && (await hostDown())) {
-            queryClient.removeQueries({ queryKey, exact: true });
-            return offline();
+        let remote: RepoRef | null;
+        try {
+            // For a folder on a host, a "no remote" in the cache can be old: read the remote again.
+            remote = await queryClient.fetchQuery({ queryKey, queryFn: () => api.github.repoOf(repoPath), ...(host ? { staleTime: 0 } : {}) });
+        } catch {
+            // The main process rejects only for a folder on a host that did not answer. The link can be down while the
+            // last known state is "connected". The saved remote does not change.
+            if (host) return offline();
+            remote = null;
         }
         if (host) saveKnownRemote(repoPath, remote);
         return sameRepoRef(remote, repo);

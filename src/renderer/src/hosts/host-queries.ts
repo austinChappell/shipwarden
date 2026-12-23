@@ -41,6 +41,22 @@ export function isRemoteHostConnected(path: string): boolean {
     return hosts?.some(status => status.config.id === id && status.connection === 'connected') ?? false;
 }
 
+/**
+ * Returns why ShipWarden cannot send a prompt to an agent in a path on an SSH host now, or undefined. The host ignores
+ * input while it is not connected, so a prompt then goes nowhere. A local path gives undefined.
+ */
+export async function promptHostProblem(path: string): Promise<string | undefined> {
+    const id = remoteHostOf(path);
+    if (!id) return undefined;
+    const hosts = await loadHostList().catch(() => undefined);
+    const status = hosts?.find(item => item.config.id === id);
+    if (!hosts) return `ShipWarden could not read the state of the host "${id}". ShipWarden did not send the prompt. Try again in a few seconds.`;
+    if (!status) return `The host "${id}" is not in Settings › Hosts. ShipWarden did not send the prompt.`;
+    if (status.connection === 'connected') return undefined;
+    const state = HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase();
+    return `The host "${status.config.displayName}" is not connected (${state}). ShipWarden did not send the prompt. Connect the host, then try again.`;
+}
+
 /** The host of a repository or worktree path on an SSH host: its name and its connection state. */
 export interface RemoteHostInfo {
     id: string;

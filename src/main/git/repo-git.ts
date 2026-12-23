@@ -96,16 +96,21 @@ export function hostGit(hosts: Pick<WorkspaceHosts, 'resolve'>): RunGit {
     };
 }
 
+/** True when git says that the repository has no "origin" remote. This is an answer of git, not a failed read. */
+export function isNoOriginError(error: unknown): boolean {
+    return /No such remote '?origin'?/i.test(error instanceof Error ? error.message : String(error));
+}
+
 /**
- * Reads the "origin" URL of a worktree for a cache. A local worktree without an "origin" remote gives an empty text.
- * @throws The error of the read for a worktree on an SSH host. The host can be offline or connecting, so a cache must
- * not keep an empty value. The next call tries again.
+ * Reads the "origin" URL of a worktree for a cache. A worktree without an "origin" remote gives an empty text.
+ * @throws The error of the read for a worktree on an SSH host, when git did not answer that the remote is missing. The
+ * host can be offline or connecting, so a cache must not keep an empty value. The next call tries again.
  */
 export async function originForCache(read: (root: string) => Promise<string>, root: string): Promise<string> {
     try {
         return await read(root);
     } catch (error) {
-        if (isRemoteWorkspacePath(root)) throw error;
+        if (isRemoteWorkspacePath(root) && !isNoOriginError(error)) throw error;
         return '';
     }
 }

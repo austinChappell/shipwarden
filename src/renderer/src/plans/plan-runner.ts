@@ -598,6 +598,23 @@ export class PlanRunner {
             await this.afterStepDone(planId, stepId);
             return;
         }
+        // On an SSH host, the agent can change the "origin" remote. The push and the pull request must go to the saved
+        // repository of the project repository, as for the MCP tools and the CLI. The main process checks each write too.
+        try {
+            await api.github.checkHostRepo(worktree.path);
+        } catch (error) {
+            const down = await remoteHostDown(worktree.path, repo, 'check');
+            if (down) await this.waitForHost(planId, step, down);
+            else {
+                await this.attention(
+                    plan,
+                    step,
+                    `ShipWarden did not push the branch: ${errorText(error)} Correct the "origin" remote in the worktree, then select Continue.`,
+                    worktree.path
+                );
+            }
+            return;
+        }
         try {
             await this.patchStep(planId, stepId, { detail: 'ShipWarden is pushing the branch and opening the pull request.' });
             await api.git.push(worktree.path);

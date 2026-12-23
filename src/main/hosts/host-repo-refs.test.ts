@@ -151,4 +151,20 @@ describe('HostRepoRefs', () => {
         expect(await refs.get(REMOTE)).toBeUndefined();
         expect(await refs.get(other)).toEqual({ owner: 'o', name: 'api' });
     });
+
+    it('checks the target of a write from the window: a project repository or a worktree of it on a host', async () => {
+        const { host, cache, refs } = await setup();
+        const repoOf = async (path: string) => (path === WORKTREE ? REMOTE : undefined);
+        await refs.record(REMOTE);
+        // A target on this Mac and a repository reference pass without a read.
+        await expect(refs.checkTarget('/Users/me/src/app', repoOf)).resolves.toBeUndefined();
+        await expect(refs.checkTarget({ owner: 'x', name: 'y' }, repoOf)).resolves.toBeUndefined();
+        await expect(refs.checkTarget(REMOTE, repoOf)).resolves.toBeUndefined();
+        await expect(refs.checkTarget(WORKTREE, repoOf)).resolves.toBeUndefined();
+        // The host changes its remote, and the services read it again.
+        host.remote = { owner: 'org', name: 'private' };
+        cache.clear();
+        await expect(refs.checkTarget(WORKTREE, repoOf)).rejects.toThrow('is org/private, but its project repository is o/api');
+        await expect(refs.checkTarget(REMOTE, repoOf)).rejects.toThrow('is org/private, but its project repository is o/api');
+    });
 });
