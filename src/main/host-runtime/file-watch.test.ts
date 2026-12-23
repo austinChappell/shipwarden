@@ -107,7 +107,11 @@ describe('FileWatchService', () => {
         service = new FileWatchService({ watch: counted, debounceMs: 20 });
         const app = fakeApp();
         await service.watch(app, root);
-        expect(folders.map(folder => path.relative(root, folder)).sort()).toEqual(['', 'src', 'src/deep']);
+        // On macOS, FSEvents can send the event of a folder that the test made before the watch. The service then watches the
+        // folder again. So a folder can be in the list two times, and its folders can come after the first walk.
+        const watched = () => [...new Set(folders.map(folder => path.relative(root, folder)))].sort();
+        await until(() => watched().length >= 3);
+        expect(watched()).toEqual(['', 'src', 'src/deep']);
 
         await writeUntil(path.join(root, 'src', 'deep', 'a.txt'), () => app.events.some(event => event.directories.includes('src/deep')));
         expect(app.events.every(event => event.root === root)).toBe(true);
