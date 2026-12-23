@@ -164,6 +164,10 @@ export type CliPageRequest =
     | { action: 'worktree.task.link'; worktreePath: string; task: { connectionId: string; pluginId: string; id: string } }
     /** Removes the task link of the worktree, as "Unlink Task" of the worktree menu. */
     | { action: 'worktree.task.unlink'; worktreePath: string }
+    /** An operation moved or renamed a file or a folder. The open tabs and the documents go to the new path. The paths are relative. */
+    | { action: 'file.moved'; worktreePath: string; from: string; to: string }
+    /** An operation deleted files or folders. Their tabs close. A file with unsaved changes asks the user first. */
+    | { action: 'file.deleted'; worktreePath: string; paths: string[] }
     | { action: 'agent.start'; repoPath: string; worktreePath: string; agentId?: string; prompt?: string }
     | { action: 'agent.send'; repoPath: string; worktreePath: string; prompt: string; sessionId?: string }
     | { action: 'automation.run'; automationId: string; repoPath?: string; worktreePath?: string }

@@ -202,6 +202,77 @@ describe('FileService', () => {
     });
 });
 
+describe('FileService with links out of the worktree', () => {
+    let root: string;
+    let outside: string;
+    const trashed: string[] = [];
+    const service = new FileService(async file => void trashed.push(file), { confined: true });
+
+    beforeEach(async () => {
+        // The path of the temporary folder of a Mac has a link itself. The root of a worktree can have one too.
+        root = await fs.mkdtemp(path.join(os.tmpdir(), 'shipwarden-confined-'));
+        outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'shipwarden-outside-')));
+        trashed.length = 0;
+        await fs.mkdir(path.join(root, '.git'));
+        await fs.mkdir(path.join(root, 'src'));
+        await fs.writeFile(path.join(root, '.git', 'config'), 'token');
+        await fs.writeFile(path.join(root, 'src', 'a.ts'), 'a');
+        await fs.writeFile(path.join(outside, 'secret'), 'secret');
+        await fs.symlink(outside, path.join(root, 'notes'));
+        await fs.symlink(path.join(outside, 'secret'), path.join(root, 'setup.txt'));
+        await fs.symlink(path.join(outside, 'new'), path.join(root, 'broken'));
+        await fs.symlink('.git', path.join(root, 'g'));
+        await fs.symlink('src', path.join(root, 'inside'));
+    });
+
+    afterEach(async () => {
+        await fs.rm(root, { recursive: true, force: true });
+        await fs.rm(outside, { recursive: true, force: true });
+    });
+
+    it('refuses each call through a link out of the worktree', async () => {
+        const error = 'outside the worktree';
+        await expect(service.readFile(root, 'notes/secret')).rejects.toThrow(error);
+        await expect(service.info(root, 'setup.txt')).rejects.toThrow(error);
+        await expect(service.listDirectory(root, 'notes')).rejects.toThrow(error);
+        await expect(service.writeFile(root, 'setup.txt', 'x')).rejects.toThrow(error);
+        await expect(service.saveFile(root, 'setup.txt', 'x', textHash('secret'))).rejects.toThrow(error);
+        await expect(service.createFile(root, 'notes/deep/new.txt')).rejects.toThrow(error);
+        await expect(service.createFolder(root, 'notes/new')).rejects.toThrow(error);
+        await expect(service.checkCreate(root, 'notes/new')).rejects.toThrow(error);
+        await expect(service.move(root, 'src/a.ts', 'notes/a.ts')).rejects.toThrow(error);
+        await expect(service.move(root, 'notes/secret', 'src/secret')).rejects.toThrow(error);
+        await expect(service.delete(root, ['notes/secret'])).rejects.toThrow(error);
+        // A write to a broken link makes the target of the link.
+        await expect(service.writeFile(root, 'broken', 'x')).rejects.toThrow('a path that does not exist');
+        await expect(service.saveFile(root, 'broken', 'x', null)).rejects.toThrow('a path that does not exist');
+        expect(await fs.readdir(outside)).toEqual(['secret']);
+        expect(await fs.readFile(path.join(outside, 'secret'), 'utf8')).toBe('secret');
+        expect(trashed).toEqual([]);
+    });
+
+    it('refuses the .git folder, also through a link', async () => {
+        await expect(service.readFile(root, 'g/config')).rejects.toThrow('.git folder');
+        await expect(service.readRange(root, 'g/config', 0, 4)).rejects.toThrow('.git folder');
+        await expect(service.writeFile(root, '.git/config', 'x')).rejects.toThrow('.git folder');
+        await expect(service.listDirectory(root, 'g')).rejects.toThrow('.git folder');
+    });
+
+    it('uses a link that stays in the worktree, and moves and deletes a link itself', async () => {
+        expect(await service.readFile(root, 'inside/a.ts')).toBe('a');
+        await service.createFile(root, 'inside/deep/b.ts');
+        expect(await service.readFile(root, 'src/deep/b.ts')).toBe('');
+        await service.move(root, 'setup.txt', 'src/link.txt');
+        expect(await fs.readlink(path.join(root, 'src', 'link.txt'))).toBe(path.join(outside, 'secret'));
+        await service.delete(root, ['notes']);
+        expect(trashed).toEqual([path.join(await fs.realpath(root), 'notes')]);
+    });
+
+    it('opens a link out of a local worktree without "confined", as before', async () => {
+        expect(await new FileService().readFile(root, 'notes/secret')).toBe('secret');
+    });
+});
+
 describe('FileService in a folder without git', () => {
     let root: string;
     const service = new FileService();

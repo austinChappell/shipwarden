@@ -164,7 +164,8 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
   approval with "Not available for remote worktrees yet". While the host is not connected, a tool that names a worktree
   of the host fails before the approval and gives the state of the host.
 - The `file_*` tools do what the file explorer and the editor do, for a worktree on this Mac or on an SSH host. A path is
-  relative to the worktree. The tools do not use the `.git` folder. `file_read` returns a `hash`. Give it to
+  relative to the worktree. The tools do not use the `.git` folder, and they do not follow a symbolic link out of the
+  worktree. A write in a worktree that is not the worktree of the agent asks the user at each call. `file_read` returns a `hash`. Give it to
   `file_write`, and the save fails when the file changed after the read. `file_delete` moves a file to the Trash, or to
   the trash folder on the host. An agent on an SSH host can use only the files of the worktrees on that host.
 - `project_repo_clone` clones a repository and adds it to a project. With `host` and `folder`, `git clone` runs on the

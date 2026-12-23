@@ -59,6 +59,8 @@ function fakeFileService() {
         readExternal: vi.fn(async () => 'text'),
         writeFile: vi.fn(async () => undefined),
         saveFile: vi.fn(async () => ({ status: 'saved' as const, hash: '' })),
+        checkCreate: vi.fn(async () => undefined),
+        checkMove: vi.fn(async () => undefined),
         createFile: vi.fn(async () => undefined),
         createFolder: vi.fn(async () => undefined),
         move: vi.fn(async () => undefined),
@@ -189,7 +191,8 @@ describe('LocalWorkspaceHost files', () => {
     });
 
     it('gives a path map for each method of the file service', () => {
-        const methods = Object.getOwnPropertyNames(FileService.prototype).filter(name => name !== 'constructor' && name !== 'ignoredPaths');
+        const internal = ['constructor', 'ignoredPaths', 'locate', 'newEntry', 'movePaths'];
+        const methods = Object.getOwnPropertyNames(FileService.prototype).filter(name => !internal.includes(name));
         expect(Object.keys(FILE_PATHS).sort()).toEqual([...methods, 'watch', 'unwatch'].sort());
     });
 });

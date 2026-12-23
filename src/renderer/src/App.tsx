@@ -635,6 +635,8 @@ export function App() {
         linkTask: worktreeActions.linkTask,
         unlinkTask: worktreeActions.unlinkTask,
         stopAgent: tabs.closeSession,
+        filesMoved: tabs.filesMoved,
+        filesDeleted: tabs.filesDeleted,
         saveScript: worktreeActions.saveScript,
         addRepoFolder: project.addRepoFolder
     });

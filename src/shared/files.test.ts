@@ -11,6 +11,9 @@ describe('fileNameError', () => {
         expect(fileNameError('a//b', true)).toBeDefined();
         expect(fileNameError('..')).toBeDefined();
         expect(fileNameError('.git')).toBeDefined();
+        // The default disk of a Mac ignores case.
+        expect(fileNameError('.GIT/config', true)).toBeDefined();
+        expect(fileNameError('.gitignore')).toBeUndefined();
     });
 });
 

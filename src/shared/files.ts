@@ -91,6 +91,11 @@ export function joinPath(directory: string, name: string): string {
     return directory ? `${directory}/${name}` : name;
 }
 
+/** True for the name of the git folder. The default disk of a Mac ignores case, so ".GIT" opens ".git" too. */
+export function isGitFolder(name: string): boolean {
+    return name.toLowerCase() === '.git';
+}
+
 /**
  * Checks a name of a new or renamed file or folder. Returns the error text, or undefined when the name is valid.
  * A name with "/" makes subfolders when `allowFolders` is true.
@@ -109,7 +114,7 @@ export function fileNameError(name: string, allowFolders = false): string | unde
         if (part === '' || part === '.' || part === '..') {
             return `The name "${name}" is not valid.`;
         }
-        if (part === '.git') {
+        if (isGitFolder(part)) {
             return 'ShipWarden does not change the .git folder.';
         }
     }

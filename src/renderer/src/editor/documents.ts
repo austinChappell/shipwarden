@@ -26,6 +26,9 @@ export interface SaveConflict {
     deleted: boolean;
 }
 
+/** A `savedVersion` that no model has: the versions of Monaco start at 1. */
+const NEVER_SAVED = 0;
+
 type DirtyListener = (root: string, path: string, dirty: boolean) => void;
 
 function key(root: string, path: string): string {
@@ -97,10 +100,12 @@ export class DocumentStore {
             return;
         }
         if (!isRemoteWorkspacePath(root)) {
-            const version = document.model.getAlternativeVersionId();
-            await this.api.write(root, path, document.model.getValue());
+            const { model } = document;
+            const version = model.getAlternativeVersionId();
+            await this.api.write(root, path, model.getValue());
             document.revision++;
-            document.savedVersion = version;
+            // A rename during the save gives the document a new model with its own versions.
+            if (document.model === model) document.savedVersion = version;
             this.emitDirty(document);
             return;
         }
@@ -116,16 +121,21 @@ export class DocumentStore {
         const problem = saveHostProblem(root, path);
         if (problem) throw new Error(problem);
         const version = model.getAlternativeVersionId();
-        const result = await this.api.save(root, path, model.getValue(), document.base);
+        const text = model.getValue();
+        const result = await this.api.save(root, path, text, document.base);
         document.revision++;
+        // A rename during the save gave the document a new path and a new model. A conflict is then for the old path.
+        const renamed = document.model !== model;
         if (result.status === 'conflict') {
+            if (renamed) return;
             this.setConflict(document, { deleted: result.hash === null });
             // "Overwrite" replaces exactly this file. A newer change on the host gives a new conflict.
             document.overwrite = { hash: result.hash };
             return;
         }
         document.base = { hash: result.hash };
-        document.savedVersion = version;
+        if (!renamed) document.savedVersion = version;
+        else if (document.model.getValue() === text) document.savedVersion = document.model.getAlternativeVersionId();
         this.setConflict(document, undefined);
         this.emitDirty(document);
     }
@@ -192,21 +202,39 @@ export class DocumentStore {
     }
 
     /**
-     * Moves the model of a renamed file to the new path. The unsaved changes stay. The undo history is lost, because
-     * the model of the new path is a new model.
+     * Moves the document of a renamed file to the new path. The undo history is lost, because the model of the new path
+     * is a new model. A document with unsaved changes moves without a read of the file, so a link that drops cannot lose
+     * the text. It keeps its `base` and its conflict, so the next save still finds the change of an agent.
      */
     async rename(root: string, from: string, to: string): Promise<void> {
         const document = this.documents.get(key(root, from));
         if (!document) {
             return;
         }
-        const dirty = this.isDirty(root, from);
-        const value = document.model.getValue();
-        this.close(root, from);
-        const model = await this.open(root, to);
-        if (dirty && model.getValue() !== value) {
-            model.pushEditOperations([], [{ range: model.getFullModelRange(), text: value }], () => null);
+        if (!this.isDirty(root, from)) {
+            this.close(root, from);
+            await this.open(root, to);
+            return;
         }
+        this.close(root, to);
+        const old = document.model;
+        const text = old.getValue();
+        const uri = modelUri(root, to);
+        const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(text, undefined, uri);
+        if (model.getValue() !== text) {
+            model.pushEditOperations([], [{ range: model.getFullModelRange(), text }], () => null);
+        }
+        this.documents.delete(key(root, from));
+        document.path = to;
+        document.model = model;
+        document.savedVersion = NEVER_SAVED;
+        // A read of the old path that ends later does not change the new model.
+        document.revision++;
+        this.documents.set(key(root, to), document);
+        this.track(document);
+        old.dispose();
+        this.emitDirty(document);
+        if (document.conflict) this.conflictListeners.forEach(listener => listener());
     }
 
     /** Removes the models of all files in a root. Unsaved changes are lost. */
@@ -245,20 +273,30 @@ export class DocumentStore {
 
     private async load(root: string, path: string): Promise<Document> {
         const content = await this.api.read(root, path);
+        // A rename during the read can give this path a document with unsaved changes.
+        const existing = this.documents.get(key(root, path));
+        if (existing) return existing;
         const uri = modelUri(root, path);
         const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(content, undefined, uri);
         const document: Document = { root, path, model, savedVersion: model.getAlternativeVersionId(), base: { text: content }, revision: 0 };
-        let wasDirty = false;
+        this.track(document);
+        this.documents.set(key(root, path), document);
+        this.retain(root);
+        return document;
+    }
+
+    /** Tells the listeners when an edit starts or ends the unsaved changes of the document. */
+    private track(document: Document): void {
+        const { model } = document;
+        const isDirty = () => model.getAlternativeVersionId() !== document.savedVersion;
+        let wasDirty = isDirty();
         model.onDidChangeContent(() => {
-            const dirty = model.getAlternativeVersionId() !== document.savedVersion;
+            const dirty = isDirty();
             if (dirty !== wasDirty) {
                 wasDirty = dirty;
                 this.emitDirty(document);
             }
         });
-        this.documents.set(key(root, path), document);
-        this.retain(root);
-        return document;
     }
 
     private emitDirty(document: Document): void {

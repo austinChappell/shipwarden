@@ -166,6 +166,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         root => hostRepoRefs.remove(root)
     );
     const files = new FileService(file => shell.trashItem(file));
+    /** The files of this Mac for the operations. An agent must not leave the worktree through a symbolic link. */
+    const confinedFiles = new FileService(file => shell.trashItem(file), { confined: true });
 
     const fileWatcher = new FileWatcher(event => window.send(IpcChannels.filesChanged, event));
     // Language servers need the PATH of the login shell. Load it in the background.
@@ -1085,7 +1087,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             },
             files: worktree => {
                 const { host, path } = hosts.resolve(worktree);
-                return filesOfRoot(host.files, path);
+                return filesOfRoot(host === localHost ? confinedFiles : host.files, path);
             },
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),

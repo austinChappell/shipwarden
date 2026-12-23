@@ -224,7 +224,7 @@ function setup(options: SetupOptions = {}) {
         files: worktree => {
             const root = options.fileRoots?.[worktree];
             if (!root) throw new Error(`The test has no folder for ${worktree}.`);
-            return filesOfRoot(new FileService(file => fs.rm(file, { recursive: true })), root);
+            return filesOfRoot(new FileService(file => fs.rm(file, { recursive: true }), { confined: true }), root);
         },
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
@@ -507,6 +507,60 @@ describe('the file operations', () => {
         await expect(run('file.delete', { ...remote, path: 'src/none.ts' })).rejects.toMatchObject({ code: 'notFound' });
         await expect(run('file.write', { ...remote, file: 'src/none.ts', content: 'x' })).rejects.toMatchObject({ code: 'notFound' });
         expect(approvals).toEqual([]);
+    });
+
+    it('refuses a link out of the worktree and the .git folder before the approval', async () => {
+        await fs.symlink(local, join(root, 'out'));
+        await fs.mkdir(join(root, '.git'));
+        await fs.writeFile(join(root, '.git', 'config'), 'token');
+        await fs.symlink('.git', join(root, 'g'));
+        const { run, approvals } = start();
+        const outside = 'outside the worktree';
+        await expect(run('file.read', { ...remote, file: 'out/src/a.ts' })).rejects.toThrow(outside);
+        await expect(run('file.write', { ...remote, file: 'out/src/a.ts', content: 'x' })).rejects.toThrow(outside);
+        await expect(run('file.create', { ...remote, path: 'out/new/b.ts' })).rejects.toThrow(outside);
+        await expect(run('file.move', { ...remote, from: 'src/a.ts', to: 'out/b.ts' })).rejects.toThrow(outside);
+        await expect(run('file.delete', { ...remote, path: 'out/src/a.ts' })).rejects.toThrow(outside);
+        await expect(run('file.read', { ...remote, file: '.GIT/config' })).rejects.toThrow('.git folder');
+        await expect(run('file.read', { ...remote, file: 'g/config' })).rejects.toThrow('.git folder');
+        expect(approvals).toEqual([]);
+    });
+
+    it('checks the target of a create and a move before the approval', async () => {
+        const { run, approvals, pages } = start();
+        await expect(run('file.create', { ...remote, path: 'src/a.ts' })).rejects.toThrow('already exists');
+        await expect(run('file.create', { ...remote, path: 'src', folder: true })).rejects.toThrow('already exists');
+        await expect(run('file.move', { ...remote, from: 'src/a.ts', to: 'logo.png' })).rejects.toThrow('already exists');
+        await expect(run('file.move', { ...remote, from: 'src/a.ts', to: 'none/a.ts' })).rejects.toMatchObject({ code: 'notFound' });
+        await expect(run('file.move', { ...remote, from: 'src/none.ts', to: 'b.ts' })).rejects.toMatchObject({ code: 'notFound' });
+        expect(approvals).toEqual([]);
+        expect(pages).toEqual([]);
+        await run('file.move', { ...remote, from: 'src/a.ts', to: 'src/A.ts' });
+        expect(await fs.readdir(join(root, 'src'))).toEqual(['A.ts']);
+    });
+
+    it('asks an agent at each change in a worktree that is not its own', async () => {
+        const { runAsAgent, approvals } = start();
+        await runAsAgent('file.write', { file: 'src/a.ts', content: 'x' });
+        await runAsAgent('file.write', { ...remote, file: 'src/a.ts', content: 'x' });
+        await runAsAgent('file.create', { ...remote, path: 'b.ts' });
+        await runAsAgent('file.move', { ...remote, from: 'b.ts', to: 'c.ts' });
+        expect(approvals.map(item => [item.worktree, item.tool, item.once])).toEqual([
+            ['/w/app/login', 'file.write', undefined],
+            ['/w/app/login', 'file.write', true],
+            ['/w/app/login', 'file.create', true],
+            ['/w/app/login', 'file.move', true]
+        ]);
+    });
+
+    it('tells the page about a move and a delete', async () => {
+        const { run, pages } = start();
+        await run('file.move', { ...remote, from: 'src/a.ts', to: 'src/b.ts' });
+        await run('file.delete', { ...remote, path: 'src/b.ts' });
+        expect(pages).toEqual([
+            { action: 'file.moved', worktreePath: REMOTE_WORKTREE, from: 'src/a.ts', to: 'src/b.ts' },
+            { action: 'file.deleted', worktreePath: REMOTE_WORKTREE, paths: ['src/b.ts'] }
+        ]);
     });
 
     it('gives the state of a host that is not connected', async () => {

@@ -240,6 +240,8 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     const scrolledTo = useRef<string | undefined>(undefined);
     const childrenRef = useRef(children);
     childrenRef.current = children;
+    const expandedRef = useRef(expanded);
+    expandedRef.current = expanded;
     const allFilesRef = useRef(allFiles);
     allFilesRef.current = allFiles;
     const [edit, setEdit] = useState<Edit>();
@@ -253,7 +255,8 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     const loadDirectory = useCallback(
         async (directory: string) => {
             // The explorer keeps the last folders of a host that is not connected.
-            if (lockedRef.current) return;
+            // The event of a reconnect can come before the render that ends the lock.
+            if (lockedRef.current && !isRemoteHostConnected(root)) return;
             try {
                 const entries = await api.listDirectory(root, directory);
                 setChildren(map => new Map(map).set(directory, entries));
@@ -306,10 +309,15 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
         [root]
     );
 
+    /**
+     * Loads the loaded folders of the list again. Without a list, it loads the root, each loaded folder, and each expanded
+     * folder. The root or an expanded folder has no content when it opened while the host was not connected.
+     */
     const reloadLoaded = useCallback(
         (directories?: string[]) => {
             const loaded = [...childrenRef.current.keys()];
-            return Promise.all((directories ? loaded.filter(dir => directories.includes(dir)) : loaded).map(loadDirectory));
+            const wanted = directories ? loaded.filter(dir => directories.includes(dir)) : [...new Set(['', ...loaded, ...expandedRef.current])];
+            return Promise.all(wanted.map(loadDirectory));
         },
         [loadDirectory]
     );

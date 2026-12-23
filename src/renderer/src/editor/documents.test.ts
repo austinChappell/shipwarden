@@ -166,6 +166,73 @@ describe('DocumentStore for a worktree on an SSH host', () => {
         expect(model.getValue()).toBe('typed');
     });
 
+    /** Moves the file on the host, then its document, as the Files tab does. */
+    const move = async (from: string, to: string) => {
+        disk.set(to, disk.get(from) as string);
+        disk.delete(from);
+        await store.rename(ROOT, from, to);
+        return store.get(ROOT, to) as unknown as FakeModel;
+    };
+
+    it('keeps the conflict of a renamed file, and overwrites only the file of the conflict', async () => {
+        model.type('mine');
+        disk.set('src/a.ts', 'agent');
+        await store.save(ROOT, 'src/a.ts');
+        const next = await move('src/a.ts', 'src/b.ts');
+        expect(next.getValue()).toBe('mine');
+        expect(model.isDisposed()).toBe(true);
+        expect(store.conflictOf(ROOT, 'src/b.ts')).toEqual({ deleted: false });
+        await store.save(ROOT, 'src/b.ts');
+        expect(disk.get('src/b.ts')).toBe('agent');
+        await store.overwrite(ROOT, 'src/b.ts');
+        expect([disk.get('src/b.ts'), store.isDirty(ROOT, 'src/b.ts')]).toEqual(['mine', false]);
+    });
+
+    it('finds the change of an agent that came before the rename', async () => {
+        model.type('mine');
+        disk.set('src/a.ts', 'agent');
+        await move('src/a.ts', 'src/b.ts');
+        await store.save(ROOT, 'src/b.ts');
+        expect(store.conflictOf(ROOT, 'src/b.ts')).toEqual({ deleted: false });
+        expect(disk.get('src/b.ts')).toBe('agent');
+    });
+
+    it('keeps the unsaved text when the link drops after the move', async () => {
+        const dirty = vi.fn();
+        store.onDirtyChange(dirty);
+        model.type('mine');
+        files.read.mockClear();
+        connect('offline');
+        const next = await move('src/a.ts', 'src/b.ts');
+        expect([next.getValue(), store.isDirty(ROOT, 'src/b.ts')]).toEqual(['mine', true]);
+        expect(files.read).not.toHaveBeenCalled();
+        expect(dirty).toHaveBeenLastCalledWith(ROOT, 'src/b.ts', true);
+        connect('connected');
+        await store.save(ROOT, 'src/b.ts');
+        expect([disk.get('src/b.ts'), store.isDirty(ROOT, 'src/b.ts')]).toEqual(['mine', false]);
+    });
+
+    it('keeps the text that the user types after a rename during a save', async () => {
+        model.type('mine');
+        let finish = () => {};
+        files.save.mockImplementationOnce(async (_root, path, text) => {
+            disk.set(path, text);
+            await new Promise<void>(resolve => {
+                finish = resolve;
+            });
+            return { status: 'saved', hash: text };
+        });
+        const saving = store.save(ROOT, 'src/a.ts');
+        await settle();
+        const next = await move('src/a.ts', 'src/b.ts');
+        next.type('mine 2');
+        finish();
+        await saving;
+        expect(store.isDirty(ROOT, 'src/b.ts')).toBe(true);
+        await store.save(ROOT, 'src/b.ts');
+        expect([disk.get('src/b.ts'), store.isDirty(ROOT, 'src/b.ts')]).toEqual(['mine 2', false]);
+    });
+
     it('writes a local file without the check, as before', async () => {
         const local = (await store.open('/r/app', 'src/a.ts')) as unknown as FakeModel;
         local.type('mine');

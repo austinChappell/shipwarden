@@ -115,6 +115,8 @@ const OPS_FILE_METHODS = [
     'readFile',
     'writeFile',
     'saveFile',
+    'checkCreate',
+    'checkMove',
     'createFile',
     'createFolder',
     'move',
@@ -128,7 +130,7 @@ export type OpsFiles = {
     [K in OpsFileMethod]: HostFiles[K] extends (root: string, ...args: infer A) => infer R ? (...args: A) => R : never;
 };
 
-/** Returns the files of a root of a host. The operations and the window then run the same file service. */
+/** Returns the files of a root of a host. The operations and the window then run the same code. */
 export function filesOfRoot(files: Pick<HostFiles, OpsFileMethod>, root: string): OpsFiles {
     return Object.fromEntries(
         OPS_FILE_METHODS.map(name => [name, (...args: unknown[]) => (files[name] as (...params: unknown[]) => unknown)(root, ...args)])
@@ -176,7 +178,10 @@ export interface OpsService {
      * It is undefined when no agent has the ID.
      */
     agentFor(repo: string, agentId?: string): Promise<AgentDefinition | undefined>;
-    /** The files of a worktree: a local path or a `sw-ssh://` path. The host of the worktree runs the file service. */
+    /**
+     * The files of a worktree: a local path or a `sw-ssh://` path. The host of the worktree runs the file service. The
+     * service must be `confined`, so a symbolic link in the worktree cannot give a file outside the worktree.
+     */
     files(worktree: string): OpsFiles;
     /** The saved scripts of a repository folder. */
     scripts(repo: string): Promise<RepoScript[]>;

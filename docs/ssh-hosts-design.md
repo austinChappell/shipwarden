@@ -935,7 +935,8 @@ Phase 3 is not done, so the transcript readers do not use the `files/` group. Th
 - **Integrity of the runtime**: the app checks the SHA-256 of the package after the download and the hashes of the
   files on the host after the upload. `swr connect` starts only the build that the app asks for.
 - **Remote method calls**: the runtime runs only the methods in its allow list. `exec/run` has a fixed list of
-  commands. `files/*` keeps the `resolveInside` checks of `FileService`, so a call cannot leave the worktree root.
+  commands. `files/*` checks the real path of each file (`confined` in `FileService`), so a call cannot leave the
+  worktree root or use its `.git` folder, also through a symbolic link.
 - **Trust direction**: the app trusts the runtime as much as it trusts the host. A host that the user does not trust
   can send false agent states or MCP calls, but MCP write tools still need the approval of the user.
 - **Agent forwarding**: off by default (section 5).

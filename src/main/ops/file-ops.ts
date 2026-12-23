@@ -1,4 +1,5 @@
 import { posix } from 'path';
+import type { CliPageRequest } from '@shared/cli';
 import { formatSize } from '@shared/file-types';
 import { fileNameError, type SaveResult } from '@shared/files';
 import { pathOnHost, remoteHostOf } from '@shared/workspace-path';
@@ -61,6 +62,24 @@ async function run<T>(action: Promise<T>): Promise<T> {
         const text = error instanceof Error ? error.message : String(error);
         throw new CliError(/ENOENT|does not exist/.test(text) ? 'notFound' : 'badRequest', text);
     }
+}
+
+/**
+ * Asks the user to approve a change of the files. The key of the approval of an agent is the worktree of the agent. So a
+ * change in a different worktree asks at each call: one approval for the worktree of the agent must not let the agent
+ * put code into the other worktrees.
+ */
+async function approveChange(call: OpCall, worktree: McpWorktree, summary: string): Promise<void> {
+    const elsewhere = call.context.caller !== undefined && (await call.here())?.path !== worktree.path;
+    await call.approve(summary, worktree.path, elsewhere);
+}
+
+/**
+ * Tells the page about a move or a delete, so its tabs and its documents change as for the file explorer. The operation
+ * does not wait: the files changed already, the window can be closed, and the page can ask about unsaved changes.
+ */
+function tellPage(call: OpCall, request: Extract<CliPageRequest, { action: `file.${string}` }>): void {
+    void call.page(request).catch(() => undefined);
 }
 
 /** Fails when the path does not exist, so a wrong call shows no dialog. The parent folder has the entry. */
@@ -142,7 +161,7 @@ export const FILE_OPS: Record<string, OpHandler> = {
         const conflict = `The file "${path}" changed after you read it. ShipWarden did not save it. Read the file again with file.read, then write it with the new hash.`;
         const expected = call.text('hash');
         if (expected && expected !== hash) throw new CliError('badRequest', conflict);
-        await call.approve(`Save the file ${path} in ${worktree.path} (${formatSize(Buffer.byteLength(content))})`, worktree.path);
+        await approveChange(call, worktree, `Save the file ${path} in ${worktree.path} (${formatSize(Buffer.byteLength(content))})`);
         const result: SaveResult = await run(files.saveFile(path, content, hash));
         if (result.status === 'conflict') throw new CliError('badRequest', conflict);
         return { message: `Saved ${path}.`, worktree: worktree.path, file: path, hash: result.hash };
@@ -154,20 +173,21 @@ export const FILE_OPS: Record<string, OpHandler> = {
         const folder = call.flag('folder') === true;
         const content = typeof call.input.content === 'string' ? call.input.content : '';
         if (folder && content) throw new CliError('badRequest', 'A folder has no text. Do not give "content" with "folder".');
-        await call.approve(`Create the ${folder ? 'folder' : 'file'} ${path} in ${worktree.path}`, worktree.path);
+        await run(files.checkCreate(path));
+        await approveChange(call, worktree, `Create the ${folder ? 'folder' : 'file'} ${path} in ${worktree.path}`);
         await run(folder ? files.createFolder(path) : files.createFile(path));
         if (content) await run(files.writeFile(path, content));
         return { message: `Created ${path}.`, worktree: worktree.path, path };
     },
 
     async 'file.move'(call) {
-        const target = await targetOf(call);
-        const { worktree, files } = target;
+        const { worktree, files } = await targetOf(call);
         const from = requiredPath(call, worktree, 'from');
         const to = requiredPath(call, worktree, 'to');
-        await checkExists(target, from);
-        await call.approve(`Move ${from} to ${to} in ${worktree.path}`, worktree.path);
+        await run(files.checkMove(from, to));
+        await approveChange(call, worktree, `Move ${from} to ${to} in ${worktree.path}`);
         await run(files.move(from, to));
+        tellPage(call, { action: 'file.moved', worktreePath: worktree.path, from, to });
         return { message: `Moved ${from} to ${to}.`, worktree: worktree.path, from, to };
     },
 
@@ -179,6 +199,7 @@ export const FILE_OPS: Record<string, OpHandler> = {
         const trash = remoteHostOf(worktree.path) ? 'the trash folder on the host (~/.shipwarden/host/trash)' : 'the Trash';
         await call.approve(`Move ${path} in ${worktree.path} to ${trash}`, worktree.path);
         await run(files.delete([path]));
+        tellPage(call, { action: 'file.deleted', worktreePath: worktree.path, paths: [path] });
         return { message: `Moved ${path} to ${trash}.`, worktree: worktree.path, path };
     }
 };

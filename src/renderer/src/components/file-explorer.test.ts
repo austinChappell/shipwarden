@@ -24,6 +24,8 @@ const files = {
     }
 };
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+// jsdom has no scrollIntoView. A click on a row scrolls to the row.
+Element.prototype.scrollIntoView = () => undefined;
 (window as unknown as { shipwarden: unknown }).shipwarden = { files, hosts: { list: async () => [] }, editors: { list: async () => ({ editors: [] }) } };
 
 const { act } = await import('react');
@@ -115,6 +117,36 @@ describe('FileExplorer for a worktree on an SSH host', () => {
         await send({ root: ROOT, directories: [''], full: true });
         expect(rows()).toEqual(['README.md']);
         expect(container.textContent).not.toContain('Offline');
+    });
+
+    it('loads the root and the expanded folders after a reconnect when the cache has no content', async () => {
+        connect('offline');
+        await render({ title: 'Box: Offline' });
+        expect(rows()).toEqual([]);
+        connect('connected');
+        // The event can come before the render without "offline".
+        await send({ root: ROOT, directories: [''], full: true });
+        await render();
+        expect(rows()).toEqual(['src', 'README.md']);
+
+        connect('offline');
+        await render({ title: 'Box: Offline' });
+        await act(async () => (container.querySelector('[data-path="src"]') as HTMLElement).click());
+        expect(rows()).toEqual(['src', 'README.md']);
+        connect('connected');
+        await render();
+        await send({ root: ROOT, directories: [''], full: true });
+        expect(rows()).toEqual(['src', 'src/a.ts', 'README.md']);
+    });
+
+    it('loads the root with the Refresh button when the tree has no content', async () => {
+        connect('offline');
+        await render({ title: 'Box: Offline' });
+        connect('connected');
+        await render();
+        expect(rows()).toEqual([]);
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label^="Refresh"]')?.click());
+        expect(rows()).toEqual(['src', 'README.md']);
     });
 
     it('shows the warning of the file watch until the watch has no problem', async () => {
