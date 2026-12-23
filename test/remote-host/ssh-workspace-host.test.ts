@@ -315,8 +315,11 @@ describe('SshWorkspaceHost on the plain test host', () => {
             ok: true,
             result: { jsonrpc: '2.0', id: 1, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${docker.alias}".` } }
         });
-        // `swr mcp` reads the JSON-RPC lines of an agent on stdin and writes the answers of the app on stdout.
-        const shim = await bulk.run(`printf '%s\\n' ${shellQuote(JSON.stringify(call))} | env SHIPWARDEN_MCP_TOKEN=t ${runtime}/bin/swr mcp`);
+        // `swr mcp` reads the JSON-RPC lines of an agent on stdin and writes the answers of the app on stdout. The end of
+        // stdin cancels the open calls, so stdin stays open until the answer is in the file.
+        const shim = await bulk.run(
+            `out=$(mktemp) && { printf '%s\\n' ${shellQuote(JSON.stringify(call))}; while [ ! -s "$out" ]; do sleep 0.1; done; } | env SHIPWARDEN_MCP_TOKEN=t ${runtime}/bin/swr mcp > "$out"; code=$?; cat "$out"; rm -f "$out"; exit $code`
+        );
         expect(shim.code).toBe(0);
         expect(JSON.parse(shim.stdout)).toEqual({
             jsonrpc: '2.0',
