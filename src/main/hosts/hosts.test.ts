@@ -3,12 +3,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalSession } from '@shared/terminal';
+import { FileService } from '../files/file-service';
 import { HostStore } from './host-store';
-import { LocalWorkspaceHost, localOnly } from './local-workspace-host';
+import { FILE_PATHS, LocalWorkspaceHost, localFiles, localOnly } from './local-workspace-host';
 import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { CHANGES_PATHS, CHECKPOINT_PATHS } from './local-workspace-host';
 import { unavailableGroup } from './ssh-workspace-host';
-import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import type { HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
 
 function fakeTerminals(): HostTerminals {
@@ -47,8 +48,29 @@ function fakeCheckpoints(): HostCheckpoints {
     } as unknown as HostCheckpoints;
 }
 
-/** The git groups of a fake host. The tests of the terminals and the worktrees do not use them. */
-const noGit = () => ({ changes: fakeChanges(), checkpoints: fakeCheckpoints() });
+function fakeFileService() {
+    return {
+        listDirectory: vi.fn(async () => []),
+        listFiles: vi.fn(async () => []),
+        searchContents: vi.fn(async () => ({ matches: [], truncated: false })),
+        info: vi.fn(async () => ({ kind: 'text', size: 0 })),
+        readFile: vi.fn(async () => 'text'),
+        readExternal: vi.fn(async () => 'text'),
+        writeFile: vi.fn(async () => undefined),
+        createFile: vi.fn(async () => undefined),
+        createFolder: vi.fn(async () => undefined),
+        move: vi.fn(async () => undefined),
+        delete: vi.fn(async () => undefined),
+        copyIn: vi.fn(async () => [])
+    };
+}
+
+function fakeWatcher() {
+    return { start: vi.fn(), stop: vi.fn() };
+}
+
+/** The git groups and the files of a fake host. The tests of the terminals and the worktrees do not use them. */
+const noGit = () => ({ changes: fakeChanges(), checkpoints: fakeCheckpoints(), files: localFiles(fakeFileService() as never, fakeWatcher()) });
 
 describe('LocalWorkspaceHost', () => {
     it('calls the local services with local paths', async () => {
@@ -103,7 +125,7 @@ describe('LocalWorkspaceHost git groups', () => {
     it('calls the git changes and the checkpoints with local paths', async () => {
         const changes = fakeChanges();
         const checkpoints = fakeCheckpoints();
-        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), changes, checkpoints });
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), ...noGit(), changes, checkpoints });
         await host.changes.status('/Users/me/app');
         expect(changes.status).toHaveBeenCalledWith('/Users/me/app');
         await host.checkpoints.list('/Users/me/app');
@@ -113,7 +135,7 @@ describe('LocalWorkspaceHost git groups', () => {
     it('rejects a sw-ssh path and does not call the git changes or the checkpoints', async () => {
         const changes = fakeChanges();
         const checkpoints = fakeCheckpoints();
-        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), changes, checkpoints });
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), ...noGit(), changes, checkpoints });
         await expect(host.changes.status('sw-ssh://h1/home/me/app')).rejects.toThrow(/local git changes cannot use the path/);
         await expect(host.changes.worktreeFiles('/Users/me/app', [{ path: 'sw-ssh://h1/home/me/wt' } as never])).rejects.toThrow(/SSH host/);
         await expect(host.checkpoints.list('sw-ssh://h1/home/me/app')).rejects.toThrow(/local checkpoints cannot use the path/);
@@ -125,6 +147,51 @@ describe('LocalWorkspaceHost git groups', () => {
     });
 });
 
+describe('LocalWorkspaceHost files', () => {
+    function setup() {
+        const service = fakeFileService();
+        const watcher = fakeWatcher();
+        const host = new LocalWorkspaceHost({
+            terminals: fakeTerminals(),
+            worktrees: fakeWorktrees(),
+            ...noGit(),
+            files: localFiles(service as never, watcher)
+        });
+        return { service, watcher, host };
+    }
+
+    it('calls the file service and the file watcher with local paths', async () => {
+        const { service, watcher, host } = setup();
+        await expect(host.files.readFile('/Users/me/app', 'src/a.ts')).resolves.toBe('text');
+        expect(service.readFile).toHaveBeenCalledWith('/Users/me/app', 'src/a.ts');
+        await host.files.searchContents('/Users/me/app', 'needle', true);
+        expect(service.searchContents).toHaveBeenCalledWith('/Users/me/app', 'needle', true);
+        await host.files.copyIn('/Users/me/app', ['/Users/me/Desktop/a.png'], 'img');
+        expect(service.copyIn).toHaveBeenCalledWith('/Users/me/app', ['/Users/me/Desktop/a.png'], 'img');
+        await host.files.watch('/Users/me/app');
+        expect(watcher.start).toHaveBeenCalledWith('/Users/me/app');
+        await host.files.unwatch('/Users/me/app');
+        expect(watcher.stop).toHaveBeenCalledWith('/Users/me/app');
+    });
+
+    it('rejects a sw-ssh path and does not call the file service or the file watcher', async () => {
+        const { service, watcher, host } = setup();
+        await expect(host.files.readFile('sw-ssh://h1/home/me/app', 'a.ts')).rejects.toThrow(/local files cannot use the path/);
+        await expect(host.files.readExternal('sw-ssh://h1/home/me/app/a.ts')).rejects.toThrow(/SSH host/);
+        await expect(host.files.copyIn('/Users/me/app', ['sw-ssh://h1/home/me/a.png'], '')).rejects.toThrow(/SSH host/);
+        await expect(host.files.watch('sw-ssh://h1/home/me/app')).rejects.toThrow(/SSH host/);
+        expect(service.readFile).not.toHaveBeenCalled();
+        expect(service.readExternal).not.toHaveBeenCalled();
+        expect(service.copyIn).not.toHaveBeenCalled();
+        expect(watcher.start).not.toHaveBeenCalled();
+    });
+
+    it('gives a path map for each method of the file service', () => {
+        const methods = Object.getOwnPropertyNames(FileService.prototype).filter(name => name !== 'constructor' && name !== 'ignoredPaths');
+        expect(Object.keys(FILE_PATHS).sort()).toEqual([...methods, 'watch', 'unwatch'].sort());
+    });
+});
+
 describe('unavailableGroup', () => {
     it('gives each git method of an SSH host, and each method rejects with the "not available" text', async () => {
         const changes = unavailableGroup<HostChanges>(Object.keys(CHANGES_PATHS));
@@ -132,6 +199,13 @@ describe('unavailableGroup', () => {
         expect(Object.keys(changes).sort()).toEqual(Object.keys(CHANGES_PATHS).sort());
         await expect(changes.status('/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
         await expect(checkpoints.list('/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+    });
+
+    it('gives each file method of an SSH host, and each method rejects with the "not available" text', async () => {
+        const files = unavailableGroup<HostFiles>(Object.keys(FILE_PATHS));
+        expect(Object.keys(files).sort()).toEqual(Object.keys(FILE_PATHS).sort());
+        await expect(files.readFile('/home/me/app', 'a.ts')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+        await expect(files.watch('/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
     });
 });
 

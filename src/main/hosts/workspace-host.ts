@@ -2,6 +2,7 @@ import type { HostConnectionState } from '@shared/hosts';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { LOCAL_HOST } from '@shared/workspace-path';
 import type { HostAgentFiles } from '../agents/agent-files';
+import type { FileService } from '../files/file-service';
 import type { CheckpointApi } from '../git/checkpoints';
 import type { GitChangesService } from '../git/git-changes-service';
 import type { GitWorktreeService } from '../worktrees/git-worktree-service';
@@ -61,8 +62,22 @@ export interface HostAsk {
 export type HostCheckpoints = Remote<CheckpointApi>;
 
 /**
+ * The watches of the worktree folders of one host. The file explorer uses them to update itself when an agent changes
+ * files. Each `watch` needs one `unwatch`. The app sends the changes on `files:changed`.
+ */
+export interface HostFileWatch {
+    /** Starts a watch of the folder. A second call for the same folder adds one user to the watch. */
+    watch(root: string): Promise<void>;
+    /** Removes one user of the watch of the folder. The watch stops when it has no users. */
+    unwatch(root: string): Promise<void>;
+}
+
+/** The files of the worktrees of one host: the file explorer, the editor, the search, and the watches. */
+export type HostFiles = Remote<FileService> & HostFileWatch;
+
+/**
  * The services of one machine that has worktrees (`docs/ssh-hosts-design.md`, section 8).
- * This version has the terminals, the worktrees, the git changes, and the checkpoints. Later versions add the files and LSP.
+ * This version has the terminals, the worktrees, the git changes, the checkpoints, and the files. A later version adds LSP.
  */
 export interface WorkspaceHost {
     /** `local` for this Mac. Else the ID of an entry in `hosts.json`. */
@@ -74,6 +89,8 @@ export interface WorkspaceHost {
     readonly worktrees: HostWorktrees;
     readonly changes: HostChanges;
     readonly checkpoints: HostCheckpoints;
+    /** The files of the worktrees. Do not use it for the data folders of the agents. `agentFiles` has them. */
+    readonly files: HostFiles;
     /**
      * The files in the data folders of the agents of an SSH host: the transcripts of the chat, the token counter, the
      * search index, and the pinned and the recent sessions. The local host has none: the readers read the files of
