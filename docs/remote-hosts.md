@@ -4,11 +4,12 @@ A repository can live on a Linux machine that you reach with SSH, for example a 
 the worktrees on that machine and runs the agents and the shells there. The tabs, the agent states, and the
 notifications work as for a local worktree. The agents continue to run when your Mac sleeps or when ShipWarden quits.
 
-Phases 1, 2, and 5 of remote worktrees are done. A remote worktree has terminals, agents, and git: the Changes tab,
-the diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. You can also clone a repository on
-the host. The agents on the host get the ShipWarden MCP tools, the `shipwarden` command, and the chat view, and a plan
-can run steps on the host. See [Limits](#limits). The design is in [ssh-hosts-design.md](ssh-hosts-design.md), and
-the order of the phases is in [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
+Phases 1, 2, 3, and 5 of remote worktrees are done. A remote worktree has terminals, agents, git, and files. Git gives
+the Changes tab, the diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. The files show in
+the Files tab and in the editor. You can also clone a repository on the host. The agents on the host get the ShipWarden
+MCP tools, the `shipwarden` command, and the chat view, and a plan can run steps on the host. See [Limits](#limits). The
+design is in [ssh-hosts-design.md](ssh-hosts-design.md), and the order of the phases is in
+[ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
 
 ## What the host needs
 
@@ -195,8 +196,9 @@ connection and shows the result. The Mac has no copy of the files.
 - **The pull request, the checks, and the reviews** of the branch show in the sidebar and in the PR and Checks tabs.
   ShipWarden reads the branch and the remote URL on the host. The GitHub API calls go from the Mac, with the token of
   the Mac.
-- **The status** of a remote worktree loads each 8 seconds. The host sends no file events, so a change on the host
-  can show a few seconds later than in a local worktree.
+- **The status** of a remote worktree loads each 8 seconds. While the Files tab or a file of the worktree is open, the
+  host also sends the file changes, and the status loads at once. Without them, a change can show a few seconds later
+  than in a local worktree.
 - **A large diff** does not stop the terminal output. A result that is larger than 256 KiB comes through a second
   `ssh` command. The limit for one result is 64 MiB.
 
@@ -216,6 +218,77 @@ host cannot ask for a password. Do one of these steps one time on each host:
   connection of the host.
 
 When git on the host cannot log in to the remote, the Changes tab shows the error of git and these fixes.
+
+## Files on the host
+
+The Files tab and the editor work for a remote worktree. The files stay on the host. ShipWarden reads and writes them
+through the SSH connection, and the Mac has no copy of the worktree.
+
+### The Files tab
+
+- The tree shows the folders of the worktree on the host. Files that git ignores are dim, as in a local worktree.
+- **Names** filters the file names, and **Contents** searches the text of the files. The search runs on the host with
+  `git grep`, so it does not copy the files to the Mac. It shows at most 500 matches.
+- You can create, rename, move, and delete files and folders. A deleted file goes to `~/.shipwarden/host/trash` on the
+  host, not to the Trash of the Mac. The host removes it after 7 days.
+- **Copy path** copies the path on the host, for example `/home/me/src/api/README.md`.
+- When an agent changes files, the host tells ShipWarden, and the tree changes at once. ShipWarden reads only the
+  folders that changed.
+
+These actions need the files on the Mac, so they are not available for a remote worktree: **Reveal in Finder**,
+**Open in** an external editor, the default app, and a drop of files from the Finder.
+
+### The editor
+
+Select a file in the Files tab or in the Changes tab to open it. Cmd+S saves it on the host. The editor opens text files
+up to 5 MB. It has syntax colors, but no language server on the host until phase 4.
+
+An open file without unsaved changes loads again when an agent changes it. A file with unsaved changes keeps your text.
+
+Before each save, the host checks that the file still has the text that you opened. When an agent changed the file after
+that, ShipWarden does not save, and the editor shows **Not saved**. Select one of these buttons:
+
+- **Load host version** replaces your text with the file on the host. Undo gives your text again.
+- **Overwrite** replaces the file on the host with your text. When the file changed again after the message,
+  ShipWarden does not save and shows the message again.
+
+When the file does not exist on the host now, **Save again** makes it with your text.
+
+### Images and other media files
+
+Images, PDF, audio, and video files show as for a local worktree. ShipWarden reads a file in parts, and only the parts
+that the viewer needs. So a long video starts before the full file comes through the SSH connection. On a slow link, a
+large image can take a few seconds. A symbolic link to a file outside the worktree does not show.
+
+### When the host is not connected
+
+- The Files tab shows the folders of the last connection. You cannot change files, and a new search does not run.
+- An open file stays in its tab, and you can continue to type. ShipWarden does not save it until the host connects.
+  Save the file again after the reconnect.
+- After the reconnect, ShipWarden reads the open folders and the open files again.
+
+### The inotify limit
+
+Linux limits the number of folders that a user can watch (`fs.inotify.max_user_watches`). ShipWarden uses one watch
+for each folder of an open worktree, but not for `.git` and `node_modules`. Other programs of your user on the host use
+the same limit. A large repository can reach it.
+
+The Files tab then shows "The host has no more inotify watches." The files continue to work, with these differences:
+
+- ShipWarden checks the folders that you opened in the tree each 2 seconds. It checks at most 200 folders for each
+  worktree.
+- A change in another folder without a watch does not show at once. A save still checks the file on the host first, so
+  you do not lose the change of an agent.
+
+To correct this, raise the limit on the host. The command needs `sudo`:
+
+```sh
+cat /proc/sys/fs/inotify/max_user_watches   # shows the limit
+echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/60-shipwarden.conf && sudo sysctl --system
+```
+
+ShipWarden uses the new limit when the watch of the worktree starts again. Close the files of the worktree, select a
+different tab in the right panel, and then select **Files** again. A reconnect of the host also starts the watch again.
 
 ## ShipWarden tools for agents on the host
 
@@ -293,7 +366,7 @@ the worktree, starts the agent, and commits and pushes on the host. It opens the
 - When the Mac and a host both have a clone of the repository, give the `sw-ssh://` key of the step in the CLI and the
   MCP tools. A folder name alone gives an error with the full paths.
 - A PR group sends a prompt to the worktree of the branch of each pull request, on the Mac or on a host.
-- The plan chat reads only the repositories of the Mac. It cannot read the files on a host until phase 3.
+- The plan chat reads only the repositories of the Mac. It cannot read the files on a host.
 
 ### When the Mac is not connected
 
@@ -340,6 +413,9 @@ shipwarden agent send "Fix the login test" --worktree fix-login --wait
 - The pull request and review commands (`pr *`, `review *`, and `task pr link`) work for a remote worktree. ShipWarden
   reads the branch and the remote URL on the host. The code host API calls go from the Mac, with the token of the Mac.
 - `project repo clone` with `--host` and `--folder` runs `git clone` on the host.
+- The `file` commands (`file list`, `file read`, `file search`, `file write`, `file create`, `file move`, and
+  `file delete`) read and change the files of a worktree, on the Mac or on a host. `file read --json` gives a hash. With
+  `file write --hash <hash>`, the save fails when the file changed after the read.
 - The CLI has no commit, push, or rebase command, for local and remote worktrees. Use the Changes tab, or run `git` in
   a shell tab of the worktree.
 - The chat commands refuse a project with only remote repositories with "Not available for remote worktrees yet".
@@ -352,7 +428,7 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
 While ShipWarden is connected to a host, the agents on the host can use the MCP tools of their own worktree, for
 example `get_pull_request`, `ask_agent`, and `start_worker`. The app tools (`plan_*`, `task_*`, `agent_*`,
-`automation_*`, and the others) and the `shipwarden` command work only when **App tools** is on for the host in
+`file_*`, `automation_*`, and the others) and the `shipwarden` command work only when **App tools** is on for the host in
 Settings › Hosts. `list_worktrees` with "all" needs it too. This switch is on for a new host, and off for a host that
 you added before this version. When you turn it on, ShipWarden asks you to confirm.
 
@@ -376,6 +452,8 @@ data of ShipWarden without a dialog. This data includes:
   repository that you added before this version, the command fails. Remove the repository from all projects and add it
   again. When the remote of a worktree is different, the command fails. Set the remote back, and the next command reads
   it again.
+- The files of the worktrees on the same host (`file list`, `file read`, and `file search`). A host cannot use the files
+  of the Mac or of another host with these commands.
 - The chats of the plans (`chat get`) and the agent reviews of the pull requests (`review get`).
 - The full JSON of each automation (`automation get`). This includes a token that you typed directly into a web
   address or a header of an automation. The host gets `•••` for the value of each secret.
@@ -402,11 +480,15 @@ Automations and factories use only repositories on the Mac. `automation create`,
 
 ## Limits
 
-- **No files.** The Files tab shows "Not available for remote worktrees yet". A file
-  in the Changes tab does not open in the editor. Files come in phase 3, and language servers in phase 4.
+- **No language servers.** The editor of a remote file has no errors, no completion, and no go to definition from a
+  language server. They come in phase 4.
+- **No Finder and no external editor** for a file on a host. You also cannot drop files from the Finder into the Files
+  tab. Use `scp`, or put the file in the repository.
+- **A large repository** can reach the inotify limit of the host. See [The inotify limit](#the-inotify-limit).
 - **No commit graph and no branches buttons** for a remote repository.
 - **No new checkpoints.** The Checkpoints tab works, but an agent turn on a host does not save a checkpoint yet.
-- **An offline host** keeps the last changes in the Changes tab. The git buttons are off until the host connects.
+- **An offline host** keeps the last changes in the Changes tab and the last folders in the Files tab. The git buttons
+  and the file changes are off until the host connects.
 - **The ShipWarden tools need the Mac.** An agent on the host continues to work while the Mac is not connected, but
   its MCP tools and the `shipwarden` command fail until the Mac connects again. See
   [When the Mac is not connected](#when-the-mac-is-not-connected).

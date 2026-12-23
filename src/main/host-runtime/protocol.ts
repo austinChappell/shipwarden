@@ -446,9 +446,9 @@ export const MCP_CONFIG_FILE_PATTERN = /^[0-9a-f]{32}\.json$/;
 /**
  * The methods of the agent files group (`docs/ssh-hosts-design.md`, section 8). The transcript readers of the app read
  * the files of the agents on the host with them: the chat, the token counter, the search index, and the pinned and the
- * recent sessions. The runtime reads only the files in the data folders of the agents (`AgentFileRoots`). Phase 3 adds
- * the full `files/` group. The methods are new in protocol 2 and change no other method, so the protocol number stays
- * the same.
+ * recent sessions. The runtime reads only the files in the data folders of the agents (`AgentFileRoots`). The
+ * `files/` group reads the files of the worktrees. The methods are new in protocol 2 and change no other method, so
+ * the protocol number stays the same.
  */
 export const AgentFileMethods = {
     /** The param is a file or a folder. The result is an `AgentFileStat`, or null when the path does not exist. */

@@ -104,8 +104,10 @@ run on the host.
 - Git runs on the host. A push or a clone on the host uses the git login of the host, not the login of the Mac. If git
   cannot log in, tell the user to run `gh auth login` and `gh auth setup-git` on the host, or to turn on agent
   forwarding for the host in Settings › Hosts.
-- The file features and `chat` do not work for a remote worktree yet. They fail with "Not available for remote
-  worktrees yet". Tell the user. Do not try a workaround.
+- The `file` commands work for a remote worktree. Give the `hash` of `file read --json` to `file write`. When the save
+  fails because the file changed, read the file again before you write.
+- `chat` does not work for a plan with only remote repositories yet. It fails with "Not available for remote worktrees
+  yet". Tell the user. Do not try a workaround.
 - A plan step can use a remote repository. Give the `sw-ssh://` key as `--repo` when two repositories of the project
   have the same folder name.
 

@@ -642,7 +642,7 @@ export interface PromptRepo {
 
 /**
  * Keeps the repositories on this Mac. The chat agent runs on this Mac and reads the files of its folders. It cannot read
- * the files of a repository on an SSH host until phase 3 (files) of remote worktrees, so the chat gets no repository
+ * the files of a repository on an SSH host, because the chat has only local folders. So the chat gets no repository
  * and no worktree on a host (`docs/ssh-hosts-design.md`, section 11). The steps of a plan can still use such a repository.
  */
 export function localPromptRepos<T extends { path: string }>(repos: readonly T[]): T[] {

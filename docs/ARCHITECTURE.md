@@ -44,6 +44,8 @@ This document is a draft. We change it when we make decisions.
 | 2026-12-20 | The daemon answers "ShipWarden is not connected to this host. Try again later." with the code `noWindow` when no app is connected. It gives the same answer when the link drops during a relay request. The app stops a relayed call when its agent goes away or the link drops, also during an approval. | The agent gets a fast and clear error, and the CLI exits with code 4 as for a closed app. A write that the agent saw as failed must not occur later, after a late approval. |
 | 2026-12-20 | The transcript readers read the agent files on a host through a small `agentFiles/` group of the runtime, not through the `files/` group of phase 3. The group has stat, read, list, copy, and watch, with an allow list of the agent data folders. A remote transcript is a `sw-ssh://` path. | Phase 5 comes before phase 3. The chat view needs only the transcripts. The allow list keeps the group out of the other files of the host. |
 | 2026-12-20 | `ask_agent` to a remote worktree runs the print command on a second `ssh` process on the ControlMaster. The command runs in an interactive login shell of the host, with `timeout` on the host. The plan runner waits while the host of a step is not connected. | The files and the agent login are on the host. A long answer does not block the terminal channel. A step must not fail because the Mac slept. |
+| 2026-12-23 | The file watch on an SSH host uses one `fs.watch` for each folder, not the recursive `fs.watch`. It skips `.git` and `node_modules`. At the inotify limit, it polls the open folders without a watch each 2 seconds and sends a warning. | On Linux, the recursive watch of Node 24 throws an uncaught `ENOSPC` error when a new folder comes after the limit. The daemon has the agents of the user and must not stop. |
+| 2026-12-23 | A save of a file on an SSH host writes only when the file still has the text that the editor read (`files/saveFile`). Else the editor shows a conflict. A save of a local file has no check. | An agent on the host can change the file while the link is slow or down, so the editor can have old text. Local users see no change in behavior. |
 
 ## The old name (Yardmaster)
 
@@ -1290,15 +1292,16 @@ The user guide is in [cli.md](cli.md).
 ### Remote hosts (SSH)
 
 A repository can live on a Linux host that the user reaches with SSH. Phase 1 added the terminals and the worktrees,
-phase 2 added git and the checkpoints, and phase 5 added the ShipWarden tools and the chat view for the agents on the
-host. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is [ssh-hosts-design.md](ssh-hosts-design.md).
+phase 2 added git and the checkpoints, phase 5 added the ShipWarden tools and the chat view for the agents on the host,
+and phase 3 added the files. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is
+[ssh-hosts-design.md](ssh-hosts-design.md).
 
 ```
 ┌──────────── Main process (Mac) ─────────────┐          ┌──────────────── Linux host ────────────────┐
 │ WorkspaceHostRegistry  resolve(path or URI) │          │ swr connect   bridge: stdio ↔ daemon socket │
 │  ├ LocalWorkspaceHost  PtyHostClient + git  │   ssh    │ swr daemon    (systemd user unit or setsid) │
 │  └ SshWorkspaceHost    PtyHostClient over ──┼─ stdio ──┼─▶ PtyHostServer + worktrees/*, git/*,      │
-│ TerminalRouter         the host of each tab │          │   checkpoints/* methods                     │
+│ TerminalRouter         the host of each tab │          │   checkpoints/*, files/* methods            │
 │ SshHosts, HostSettings  Settings › Hosts    │          │   TerminalManager, HookServer, git          │
 │                                             │          │ ~/.shipwarden/host/  runtime, run/, bulk/   │
 └─────────────────────────────────────────────┘          └─────────────────────────────────────────────┘
@@ -1308,10 +1311,10 @@ host. The user guide is [remote-hosts.md](remote-hosts.md), and the full design 
 host.
 
 - `swr daemon` is the PTY host server (`PtyHostServer`, `TerminalManager`, `HookServer`) with the `worktrees/` methods
-  of `GitWorktreeService`, the `git/` methods of `GitChangesService`, and the `checkpoints/` functions of
-  `checkpointApi`. The allow lists of the methods are in `host-runtime/protocol.ts`. A test compares each list with
-  the class. It writes the agent hook files into `~/.shipwarden/host/agents/`. It gives each session the
-  environment of the host (`remoteSessionEnv`), not the environment of the Mac.
+  of `GitWorktreeService`, the `git/` methods of `GitChangesService`, the `checkpoints/` functions of `checkpointApi`,
+  and the `files/` methods of `FileService`. The allow lists of the methods are in `host-runtime/protocol.ts`. A test
+  compares each list with the class. It writes the agent hook files into `~/.shipwarden/host/agents/`. It gives each
+  session the environment of the host (`remoteSessionEnv`), not the environment of the Mac.
 - `swr connect` copies bytes between its stdin and stdout and the daemon socket. When no daemon listens, it starts one
   (`launch.ts`): a transient systemd user unit when linger is on, else `setsid nohup`.
 - The daemon checks a token of `~/.shipwarden/host/token` (mode 0600) in `hello`. The sockets are in a 0700 folder.
@@ -1341,7 +1344,7 @@ host.
 - `SshHosts` keeps one `SshWorkspaceHost` for each host of `hosts.json`. `HostSettings` is the backend of Settings ›
   Hosts. Hosts are a setup screen, so they have no operation.
 
-**`WorkspaceHost`** (`workspace-host.ts`) has four groups:
+**`WorkspaceHost`** (`workspace-host.ts`) has these groups:
 
 | Group | Type | Local | SSH host |
 |---|---|---|---|
@@ -1349,9 +1352,10 @@ host.
 | `worktrees` | `Remote<GitWorktreeService>` | `GitWorktreeService`, with `clone` | `worktrees/<method>` |
 | `changes` | `Remote<GitChangesService>` | `GitChangesService` | `git/<method>` (`changesProxy`) |
 | `checkpoints` | `Remote<CheckpointApi>` | `checkpointApi` (`git/checkpoints.ts`) | `checkpoints/<method>` (`checkpointProxy`) |
+| `files` | `Remote<FileService>` with `watch` and `unwatch` | `FileService` and `FileWatcher` | `files/<method>` |
 
-The files and LSP groups come in phases 3 and 4. `LocalWorkspaceHost` refuses a `sw-ssh://` path before it gets to
-git. The methods of `git/` and `checkpoints/` answer `{ value }`, or `{ bulk: { id, bytes } }` for a result larger
+The LSP group comes in phase 4. `LocalWorkspaceHost` refuses a `sw-ssh://` path before it gets to git or to the disk.
+The methods of `git/`, `checkpoints/`, and `files/` answer `{ value }`, or `{ bulk: { id, bytes } }` for a result larger
 than 256 KiB. The app reads a bulk file of `~/.shipwarden/host/bulk` with a second `ssh` command (`remoteValue`), so a
 large diff does not block terminal output. The limit is 64 MiB. `REMOTE_PROTOCOL` is 2, and the app also finds the
 daemons of protocol 1 (`MIN_TERMINAL_PROTOCOL`).
@@ -1373,6 +1377,21 @@ for each repository and worktree.
   error of push, pull, fetch, or rebase on a host. With agent forwarding on, the app sends its agent key in `hello`,
   and the daemon runs the requests of that connection with `SSH_AUTH_SOCK` set to the agent link (`gitAgentSocket`).
 - `discard` on a host moves the files to `~/.shipwarden/host/trash`. The daemon removes them after 7 days.
+- The `files` group (phase 3) runs the same `FileService` on the host. The allow list is `FILE_METHODS`. Each call has an
+  absolute root, and `resolveInside` keeps the path in the root. The host does not run `readExternal` and `copyIn`. A
+  deleted file goes to the trash of `discard`. The group is not the `agentFiles/` group, which reads only the data
+  folders of the agents.
+  - **Watch.** `files/watch` starts a `FileWatchService` watch (`host-runtime/file-watch.ts`), and the app gets
+    `files/changed` notifications. `SshWorkspaceHost` sends them to the page on `files:changed` with the `sw-ssh://` root.
+    After a reconnect, it watches the roots again and sends an event with `full`. At the inotify limit, the event has a
+    `warning`, and the Files tab shows it.
+  - **Cache.** `renderer/src/files/file-queries.ts` keeps the folders and the file information of a remote worktree in
+    the TanStack Query cache. An event reads only the folders that changed and patches the cache.
+  - **Save.** `DocumentStore` saves a remote file with `files/saveFile` and the hash of the text that it read. A conflict
+    shows in `SaveConflictBanner`. While the host is not connected, ShipWarden does not save.
+  - **Media.** The `shipwarden-file:` handler reads a remote file in parts with `files/readRange`.
+  - **Operations.** `file.*` (`src/main/ops/file-ops.ts`) uses the same group, for local and remote worktrees. A request
+    from an SSH host can use only the worktrees of that host.
 - `project.repo.clone` with a host calls `cloneRepoOnHost` (`src/main/repo-clone.ts`). It runs
   `worktrees.clone` on the host and returns a `sw-ssh://` URI. The clone runs in the main process, not through the page
   bridge, because a clone can take longer than the 5-minute limit of the bridge.
@@ -1554,6 +1573,7 @@ Done:
 - "Names" filters all files that git does not ignore (`git ls-files`) with a fuzzy match.
   "Contents" searches with `git grep` and opens the file at the matching line.
 - The tree updates itself when files change on disk. One recursive watch covers each worktree.
+  A worktree on an SSH host has one watch for each folder. See "Remote hosts (SSH)".
 - Files open in Monaco tabs next to the terminal tabs. Cmd+S saves.
   An open file without unsaved changes reloads when an agent changes it.
 - The open files and the active tab of each worktree stay after a reload or a restart (`layout-store.ts`, in local
