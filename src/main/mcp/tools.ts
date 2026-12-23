@@ -1,4 +1,4 @@
-import type { BranchStatus, CheckRun, NewPullRequest, PullRequest, PullRequestChange, ReviewThread } from '@shared/github';
+import type { BranchStatus, CheckRun, NewPullRequest, PullRequest, PullRequestChange, RepoTarget, ReviewThread } from '@shared/github';
 import { WATCH_EVENTS, type AgentPullRequestChange, type McpToolName, type McpWatch } from '@shared/mcp';
 import type { Task, TaskComment, TaskLink, TaskSource, TaskStatus } from '@shared/tasks';
 import type { WorktreeOverlap } from '@shared/worktree-overlap';
@@ -42,14 +42,18 @@ export interface McpPullRequests {
     create(worktree: string, request: NewPullRequest): Promise<number>;
     /** The pull request template of the repository of the worktree, or undefined when the repository has none. */
     template(worktree: string): Promise<{ path: string; text: string } | undefined>;
-    change(worktree: string, number: number, change: PullRequestChange): Promise<void>;
+    /**
+     * The calls below take the worktree, or for a worktree on an SSH host the checked repository on the code host
+     * (`pullRequestTarget`). The host can change the "origin" remote of its worktree.
+     */
+    change(target: RepoTarget, number: number, change: PullRequestChange): Promise<void>;
     /** Adds a reply to the review thread of the comment. `commentId` is the REST ID of a comment in the thread. */
-    reply(worktree: string, number: number, commentId: number, body: string): Promise<void>;
-    checks(worktree: string, sha: string): Promise<CheckRun[]>;
+    reply(target: RepoTarget, number: number, commentId: number, body: string): Promise<void>;
+    checks(target: RepoTarget, sha: string): Promise<CheckRun[]>;
     /** Saves the log of a GitHub Actions job in a file. Returns the path of the file. */
-    saveJobLog(worktree: string, jobId: number): Promise<string>;
+    saveJobLog(target: RepoTarget, jobId: number): Promise<string>;
     /** Returns the log of a CI job. */
-    jobLog(worktree: string, jobId: number): Promise<string>;
+    jobLog(target: RepoTarget, jobId: number): Promise<string>;
     /** Tells the page about a change, so it can patch its cached copies. */
     changed(change: AgentPullRequestChange): void;
 }
@@ -145,9 +149,11 @@ export interface McpToolService {
     approve(caller: string, tool: McpToolName, summary: string, signal: AbortSignal, once?: boolean): Promise<void>;
     /**
      * Checks the code host repository of a worktree on an SSH host before a tool uses the code host token of the Mac
-     * (`HostRepos.check`). `ask` asks the user when the repository is new or different.
+     * (`HostRepoRefs.check`). The "origin" remote must give the repository that ShipWarden saved when the user added the
+     * project repository. A local worktree passes at once.
+     * @throws An error when ShipWarden has no saved repository, or when the remote gives a different repository.
      */
-    checkHostRepo(worktree: string, ask: (summary: string) => Promise<void>): Promise<void>;
+    checkHostRepo(worktree: string): Promise<void>;
     pullRequests: McpPullRequests;
     browser: McpBrowser;
     watches: McpWatchStore;
@@ -981,25 +987,33 @@ export class McpTools implements ToolHost {
 
     /**
      * Returns the state of the worktree branch. Fails when the worktree has no remote of a review provider. For a worktree
-     * on an SSH host, the user approves the repository of its "origin" remote first (`checkHostRepo`), because the host
-     * can change the remote. `tool` names the tool in the dialog.
+     * on an SSH host, the repository of its "origin" remote must be the saved repository (`checkHostRepo`), because the
+     * host can change the remote.
      */
-    private async branchStatus(tool: McpToolName, context: ToolContext): Promise<BranchStatus> {
+    private async branchStatus(context: ToolContext): Promise<BranchStatus> {
         const { worktree } = context;
-        await this.service.checkHostRepo(worktree, summary => this.approve(tool, summary, context, true));
+        await this.service.checkHostRepo(worktree);
         const status = await this.service.pullRequests.status(worktree);
         if (!status)
             throw new ToolError('The "origin" remote of this worktree is not on a code host of ShipWarden. Add the code host in Settings › Code review.');
         return status;
     }
 
+    /**
+     * Returns the target of the code host calls after `branchStatus`: the worktree, or for a worktree on an SSH host the
+     * repository of the checked branch status. So a later change of the remote on the host does not change the target.
+     */
+    private pullRequestTarget(context: ToolContext, status: BranchStatus): RepoTarget {
+        return onHost(context) ? status.repo : context.worktree;
+    }
+
     /** Returns the open pull request of the worktree branch. */
-    private async openPullRequest(tool: McpToolName, context: ToolContext): Promise<PullRequest> {
-        return openPullRequestOf(await this.branchStatus(tool, context));
+    private async openPullRequest(context: ToolContext): Promise<PullRequest> {
+        return openPullRequestOf(await this.branchStatus(context));
     }
 
     private async getPullRequest(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
-        const status = await this.branchStatus('get_pull_request', context);
+        const status = await this.branchStatus(context);
         if (!status.pullRequest) {
             return jsonResult({ branch: status.branch, pullRequest: null, ...(status.pushed === false ? { pushed: false } : {}) });
         }
@@ -1008,8 +1022,9 @@ export class McpTools implements ToolHost {
 
     private async getChecks(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
         const { worktree } = context;
-        const status = await this.branchStatus('get_checks', context);
-        const checks = await this.service.pullRequests.checks(worktree, status.sha);
+        const status = await this.branchStatus(context);
+        const target = this.pullRequestTarget(context, status);
+        const checks = await this.service.pullRequests.checks(target, status.sha);
         const failed = (check: CheckRun) => check.status === 'completed' && FAILED_CONCLUSIONS.has(check.conclusion ?? '');
         const logs = new Map<number, Record<string, unknown>>();
         if (args.include_logs === true) {
@@ -1018,10 +1033,10 @@ export class McpTools implements ToolHost {
             for (const check of checks.filter(item => failed(item) && item.isActions).slice(0, MAX_CHECK_LOGS)) {
                 try {
                     if (remote) {
-                        const { tail, truncated } = logTail(await this.service.pullRequests.jobLog(worktree, check.id));
+                        const { tail, truncated } = logTail(await this.service.pullRequests.jobLog(target, check.id));
                         logs.set(check.id, { logTail: tail, ...(truncated ? { logTruncated: true } : {}) });
                     } else {
-                        logs.set(check.id, { log: await this.service.pullRequests.saveJobLog(worktree, check.id) });
+                        logs.set(check.id, { log: await this.service.pullRequests.saveJobLog(target, check.id) });
                     }
                 } catch (error) {
                     logs.set(check.id, { [remote ? 'logTail' : 'log']: `The log did not load: ${errorText(error)}` });
@@ -1054,7 +1069,7 @@ export class McpTools implements ToolHost {
         const given = typeof args.body === 'string' ? args.body : '';
         const base = optionalText(args, 'base');
         const draft = args.draft === true;
-        const status = await this.branchStatus('create_pull_request', context);
+        const status = await this.branchStatus(context);
         if (status.pullRequest?.state === 'OPEN') {
             throw new ToolError(
                 `The branch "${status.branch}" has the open pull request #${status.pullRequest.number} already. Call update_pull_request to change it.`
@@ -1085,7 +1100,7 @@ export class McpTools implements ToolHost {
     }
 
     private async updatePullRequest(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
-        const status = await this.branchStatus('update_pull_request', context);
+        const status = await this.branchStatus(context);
         const pr = status.pullRequest;
         // A closed pull request can open again, so this tool does not need an open pull request.
         if (!pr || pr.state === 'MERGED') throw new ToolError(`The branch "${status.branch}" has no open pull request. Call create_pull_request to make one.`);
@@ -1099,7 +1114,7 @@ export class McpTools implements ToolHost {
         );
         let current = pr;
         for (const change of changes) {
-            await this.service.pullRequests.change(context.worktree, pr.number, change);
+            await this.service.pullRequests.change(this.pullRequestTarget(context, status), pr.number, change);
             this.service.pullRequests.changed({ kind: 'changed', pr: current, change });
             current = appliedChange(current, change);
         }
@@ -1111,7 +1126,7 @@ export class McpTools implements ToolHost {
         if (typeof commentId !== 'number' || !Number.isInteger(commentId))
             throw new ToolError('The argument "comment_id" must be the number "id" of a comment.');
         const body = requiredText(args, 'body');
-        const status = await this.branchStatus('reply_to_comment', context);
+        const status = await this.branchStatus(context);
         const pr = openPullRequestOf(status);
         const thread = threadOf(pr, commentId);
         if (!thread) {
@@ -1126,7 +1141,7 @@ export class McpTools implements ToolHost {
             context,
             onHost(context)
         );
-        await this.service.pullRequests.reply(context.worktree, pr.number, commentId, body);
+        await this.service.pullRequests.reply(this.pullRequestTarget(context, status), pr.number, commentId, body);
         this.service.pullRequests.changed({ kind: 'reply', pr, threadId: thread.id, commentId, body });
         return jsonResult({ number: pr.number, path: thread.path, replied: true });
     }
@@ -1142,7 +1157,7 @@ export class McpTools implements ToolHost {
         }
         if (args.events !== undefined && !Array.isArray(args.events)) throw new ToolError('The argument "events" must be a list.');
         const events = watchEventsOf(args.events);
-        const pr = await this.openPullRequest('watch_pull_request', context);
+        const pr = await this.openPullRequest(context);
         await this.service.watches.add({ worktree, sessionId, number: pr.number, events });
         return jsonResult({
             watching: true,

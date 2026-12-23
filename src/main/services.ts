@@ -31,6 +31,7 @@ import { KeybindingStore } from './keybindings/keybinding-store';
 import { DICTATION_HELPER_NAME, DictationService } from './dictation/dictation-service';
 import { DocumentConverter } from './documents/document-converter';
 import { KEYBINDINGS_FILE_NAME } from '@shared/keybindings';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { PlanStore } from './plans/plan-store';
 import { Coordinators } from './coordinator/coordinators';
 import { PrGroupStore } from './pr-groups/pr-group-store';
@@ -56,7 +57,6 @@ import { CheckpointRecorder } from './git/checkpoint-recorder';
 import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
 import { HostRepoRefs } from './hosts/host-repo-refs';
-import { HostRepos } from './hosts/host-repos';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
 import { uriWorktrees } from './hosts/uri-worktrees';
@@ -740,15 +740,6 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         isReviewCheckout: path => reviewCheckouts.has(path),
         repoFor: root => reviewProviders.repoFor(root)
     });
-    /**
-     * The expected code host repository of each repository on an SSH host. The MCP tools check it before they use the code
-     * host token of this Mac for a worktree on a host.
-     */
-    const hostRepos = new HostRepos({
-        file: join(userData, 'host-repos.json'),
-        repoOf: worktree => reviewProviders.repoFor(worktree),
-        projectRepoOf: worktree => projectWorktrees.repoOf(worktree)
-    });
 
     /** Screenshots of visual changes. The images go to `<app data>/screenshots`. */
     const screenshots = new ScreenshotService({
@@ -904,8 +895,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         service: {
             worktrees: async (caller, all) => worktreesFromSnapshot(await remoteSnapshot.build(), caller, all),
-            checkHostRepo: async (worktree, ask) => {
-                await hostRepos.check(worktree, ask);
+            checkHostRepo: async worktree => {
+                if (!isRemoteWorkspacePath(worktree)) return;
+                await hostRepoRefs.check(worktree, await projectWorktrees.repoOf(worktree).catch(() => undefined));
             },
             overlap: async caller => {
                 const repo = await projectWorktrees.repoOf(caller);

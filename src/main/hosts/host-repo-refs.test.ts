@@ -51,4 +51,23 @@ describe('HostRepoRefs', () => {
         await refs.record(REMOTE, { owner: 'o', name: 'api', host: 'gitlab' });
         expect(await refs.get(REMOTE)).toEqual({ owner: 'o', name: 'api', host: 'gitlab' });
     });
+
+    it('checks a worktree on a host against the saved repository of its project repository', async () => {
+        const dir = await tempFolder();
+        let remote: RepoRef | null = { owner: 'o', name: 'api' };
+        const refs = new HostRepoRefs(join(dir, 'refs.json'), async () => remote);
+        const worktree = 'sw-ssh://build-1/home/me/.shipwarden/worktrees/api/fix';
+        // A worktree on this Mac passes, and a repository without a saved value fails.
+        await expect(refs.check('/Users/me/src/app', undefined)).resolves.toBeNull();
+        await expect(refs.check(worktree, REMOTE)).rejects.toThrow('add it again on the Mac');
+        await refs.record(REMOTE);
+        await expect(refs.check(worktree, REMOTE)).resolves.toEqual({ owner: 'o', name: 'api' });
+        await expect(refs.check(worktree, undefined)).rejects.toThrow('does not know the repository');
+        // The host changes its remote. The check fails, and the saved value does not change.
+        remote = { owner: 'org', name: 'private' };
+        await expect(refs.check(worktree, REMOTE)).rejects.toThrow('is org/private, but its project repository is o/api');
+        remote = null;
+        await expect(refs.check(worktree, REMOTE)).rejects.toThrow('is not on a code host');
+        expect(await refs.get(REMOTE)).toEqual({ owner: 'o', name: 'api' });
+    });
 });

@@ -445,18 +445,20 @@ describe('pull request tools', () => {
 
     it('checks the repository of a worktree on an SSH host before the code host tools use the token of the Mac', async () => {
         const service = fakeService();
-        vi.mocked(service.checkHostRepo).mockImplementation(async (_worktree, ask) => ask('The "origin" remote is o/r.'));
         const host = context('sw-ssh://h1/home/me/app');
         await new McpTools(service).call('get_checks', {}, host);
-        expect(service.checkHostRepo).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', expect.any(Function));
-        expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'get_checks', 'The "origin" remote is o/r.', expect.anything(), true);
+        expect(service.checkHostRepo).toHaveBeenCalledWith('sw-ssh://h1/home/me/app');
+        // The checks go to the checked repository, not to the path. The host can change its remote later.
+        expect(service.pullRequests.checks).toHaveBeenCalledWith({ owner: 'o', name: 'r' }, expect.any(String));
+        expect(service.approve).not.toHaveBeenCalled();
 
-        // The user does not approve the repository. The tool then reads nothing from the code host.
-        const denied = fakeService();
-        vi.mocked(denied.checkHostRepo).mockRejectedValue(new Error('The user denied the request.'));
-        const result = await new McpTools(denied).call('get_pull_request', {}, host);
+        // A different remote, or no saved repository, stops the tool before it reads from the code host. No dialog shows.
+        const refused = fakeService();
+        vi.mocked(refused.checkHostRepo).mockRejectedValue(new Error('The "origin" remote of this worktree is org/private.'));
+        const result = await new McpTools(refused).call('get_pull_request', {}, host);
         expect(result?.isError).toBe(true);
-        expect(denied.pullRequests.status).not.toHaveBeenCalled();
+        expect(refused.pullRequests.status).not.toHaveBeenCalled();
+        expect(refused.approve).not.toHaveBeenCalled();
     });
 
     it('create_pull_request asks for approval, creates the pull request, and gives the page the new state', async () => {

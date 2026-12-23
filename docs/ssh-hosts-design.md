@@ -593,15 +593,17 @@ The MCP tools use the same approval rule as the `shipwarden` command of the host
   repository (`owner/name`).
 
 Before a tool uses the code host token of the Mac for a worktree on a host, the app checks the repository of the
-`origin` remote (`HostRepos` in `src/main/hosts/host-repos.ts`). This applies to the read tools too: `get_pull_request`,
-`get_checks`, and `watch_pull_request`, and to the pull request write tools. The app keeps the expected `owner/name` of
-each repository on a host in `host-repos.json` in the data folder of the app (mode 0600). The key is the project
-repository of the worktree, so a new worktree and a restart of the app do not ask again. When no repository is
-expected, or when the remote is different, the tool shows a dialog that names the repository. **Allow** makes it the
-expected repository. **Deny** stops the tool before it reads from the code host. The check and the provider services
-use one read of the remote: for a worktree on a host, `ReviewProviders` gives each service the cached remote of
-`remoteOf`. So the host cannot change the remote between the check and the call. The `pr.*` operations of #371 use the
-same check.
+`origin` remote (`HostRepoRefs.check` in `src/main/hosts/host-repo-refs.ts`). This applies to the read tools too:
+`get_pull_request`, `get_checks`, and `watch_pull_request`, and to the pull request write tools. The app saves the
+`owner/name` of each repository on a host in `host-repo-refs.json` in the data folder of the app when the user adds the
+repository to a project (see "The `shipwarden` CLI" below). The key is the project repository of the worktree, so a
+new worktree and a restart of the app use the same value. When the app has no saved value, or when the remote gives a
+different repository, the tool fails before it reads from the code host. It shows no dialog, so the host cannot get a
+new repository with one approval. The check and the provider services use one read of the remote: for a worktree on a
+host, `ReviewProviders` gives each service the cached remote of `remoteOf`. So the host cannot change the remote
+between the check and the call, also for `create_pull_request`. After the check, `update_pull_request`,
+`reply_to_comment`, and `get_checks` send their calls to the checked repository, not to the path. The `pr.*`
+operations and the other commands of a host use the same saved value (`projectRepoRef`).
 
 `read_page` and `screenshot` need no approval for a page of an approved origin. A page can redirect or navigate to
 another origin, for example `localhost` of the Mac or a page of the internal network. So for an agent on a host, the

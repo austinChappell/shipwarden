@@ -1,4 +1,4 @@
-import type { RepoRef } from '@shared/github';
+import { sameRepoRef, type RepoRef } from '@shared/github';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { JsonStore } from '../tasks/json-store';
 
@@ -40,6 +40,29 @@ export class HostRepoRefs {
         if (!ref) return;
         const value: RepoRef = { owner: ref.owner, name: ref.name, ...(ref.host ? { host: ref.host } : {}) };
         await this.store.update(saved => ({ ...saved, [root]: value }));
+    }
+
+    /**
+     * Checks a worktree on an SSH host before a tool uses the code host token of this Mac. The "origin" remote of the
+     * worktree must give the saved repository of its project repository. A worktree on this Mac passes at once.
+     * @returns The saved repository, or null for a worktree on this Mac.
+     * @throws An error that tells what to do when ShipWarden has no saved repository, or when the remote is different.
+     */
+    async check(worktree: string, projectRepo: string | undefined): Promise<RepoRef | null> {
+        if (!isRemoteWorkspacePath(worktree)) return null;
+        const saved = projectRepo ? await this.get(projectRepo) : undefined;
+        if (!saved) {
+            throw new Error(
+                `ShipWarden does not know the repository on the code host of "${projectRepo ?? worktree}". Ask the user to remove the repository from its project and add it again on the Mac. Then ShipWarden saves its "owner/name".`
+            );
+        }
+        const current = await this.read(worktree);
+        if (!sameRepoRef(current, saved)) {
+            throw new Error(
+                `The "origin" remote of this worktree is ${current ? `${current.owner}/${current.name}` : 'not on a code host'}, but its project repository is ${saved.owner}/${saved.name}. ShipWarden uses only the saved repository for a worktree on an SSH host. Set the remote back, or ask the user to add the repository again on the Mac.`
+            );
+        }
+        return saved;
     }
 
     /** Returns the saved repository on the code host of a repository on an SSH host, or undefined. */
