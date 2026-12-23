@@ -576,7 +576,8 @@ app. Two Macs can connect to the same daemon. So the relay must send each messag
 The app gives each relayed message to `McpHttpServer.handleRelayed` with the host ID of the link and the token. The
 worktree of the token must be on that host. So the token of a local session or of another host is not valid through
 the relay. The tools then act on the `sw-ssh://` worktree of the token. When the agent goes away, the runtime cancels
-the request, and the tool stops.
+the request, and the tool stops. This also applies when the agent crashes and only its stdin closes: at the end of
+stdin, `swr mcp` closes its open relay connections, so a tool that is waiting for an approval makes no change.
 
 The MCP tools use the same approval rule as the `shipwarden` command of the host. The key of an approval is the
 `sw-ssh://` worktree of the agent. The dialog shows at each call in these cases:
@@ -591,10 +592,23 @@ The MCP tools use the same approval rule as the `shipwarden` command of the host
   finds the repository from the `origin` remote on the host, and the host can change it. So the dialog names the
   repository (`owner/name`).
 
+Before a tool uses the code host token of the Mac for a worktree on a host, the app checks the repository of the
+`origin` remote (`HostRepos` in `src/main/hosts/host-repos.ts`). This applies to the read tools too: `get_pull_request`,
+`get_checks`, and `watch_pull_request`, and to the pull request write tools. The app keeps the expected `owner/name` of
+each repository on a host in `host-repos.json` in the data folder of the app (mode 0600). The key is the project
+repository of the worktree, so a new worktree and a restart of the app do not ask again. When no repository is
+expected, or when the remote is different, the tool shows a dialog that names the repository. **Allow** makes it the
+expected repository. **Deny** stops the tool before it reads from the code host. The `pr.*` operations of #371 use the
+same check.
+
 `read_page` and `screenshot` need no approval. They read only the browser tab of the worktree. That tab shows only a
 page that the user approved with `open_page` at that call, or a page that the user opened in the tab.
 
 So an approval in a worktree on a host never applies to work on the Mac.
+
+**Merge rule:** do not release a build that has this change without #371. Until #371, an agent on a host can use the read
+app tools without approval, and `automation_get` gives the values of the automation secrets. #371 adds the mask of the
+secrets and the limit of the `pr.*` operations to the repositories of the projects for a request from a host.
 
 `get_checks` with `include_logs` cannot give the path of a log file on the Mac to an agent on a host. For a `sw-ssh://`
 worktree, `logTail` in the result gives the last 16,000 characters of each log, and `logTruncated` is true when the

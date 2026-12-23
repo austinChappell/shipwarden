@@ -118,31 +118,36 @@ describe('swr mcp', () => {
         return { path, lines };
     }
 
-    async function run(socketPath: string, token: string | undefined, messages: string[]): Promise<unknown[]> {
+    /** Sends the messages, waits for the given number of answers, and then closes stdin. */
+    async function run(socketPath: string, token: string | undefined, messages: string[], answerCount: number): Promise<unknown[]> {
         const input = new PassThrough();
         const output = new PassThrough();
         let text = '';
         output.setEncoding('utf8');
         output.on('data', (chunk: string) => (text += chunk));
+        const answers = () =>
+            text
+                .split('\n')
+                .filter(Boolean)
+                .map(line => JSON.parse(line));
         const done = runMcpShim({ input, output, socketPath, token });
         messages.forEach(message => input.write(`${message}\n`));
+        while (answers().length < answerCount) await new Promise(resolve => setTimeout(resolve, 5));
         input.end();
         await done;
-        return text
-            .split('\n')
-            .filter(Boolean)
-            .map(line => JSON.parse(line));
+        return answers();
     }
 
     it('sends each message with the token to the relay, and writes the answers of the app', async () => {
         const relay = await fakeRelay(line =>
             line.message.id === undefined ? { ok: true, result: null } : { ok: true, result: { jsonrpc: '2.0', id: line.message.id, result: {} } }
         );
-        const answers = await run(relay.path, TOKEN, [
-            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
-            JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-            'not json'
-        ]);
+        const answers = await run(
+            relay.path,
+            TOKEN,
+            [JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }), JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }), 'not json'],
+            2
+        );
         expect(relay.lines).toEqual([
             { relay: 'mcp', token: TOKEN, message: { jsonrpc: '2.0', id: 1, method: 'ping' } },
             { relay: 'mcp', token: TOKEN, message: { jsonrpc: '2.0', method: 'notifications/initialized' } }
@@ -155,12 +160,39 @@ describe('swr mcp', () => {
     it('answers with an error when no app is connected, when no runtime listens, and when the session has no token', async () => {
         const relay = await fakeRelay(() => ({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } }));
         const ping = JSON.stringify({ jsonrpc: '2.0', id: 'a', method: 'ping' });
-        expect(await run(relay.path, TOKEN, [ping])).toEqual([{ jsonrpc: '2.0', id: 'a', error: { code: -32000, message: RELAY_NOT_CONNECTED } }]);
-        expect(await run(join(tempFolder(), 'none.sock'), TOKEN, [ping])).toEqual([
+        expect(await run(relay.path, TOKEN, [ping], 1)).toEqual([{ jsonrpc: '2.0', id: 'a', error: { code: -32000, message: RELAY_NOT_CONNECTED } }]);
+        expect(await run(join(tempFolder(), 'none.sock'), TOKEN, [ping], 1)).toEqual([
             { jsonrpc: '2.0', id: 'a', error: { code: -32000, message: RELAY_NOT_CONNECTED } }
         ]);
-        expect(await run(relay.path, undefined, [ping, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })])).toEqual([
+        expect(await run(relay.path, undefined, [ping, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })], 1)).toEqual([
             { jsonrpc: '2.0', id: 'a', error: { code: -32000, message: MCP_TOKEN_MISSING } }
         ]);
+    });
+
+    it('closes the open relay connections when stdin closes', async () => {
+        const path = join(tempFolder(), 'relay.sock');
+        let received!: () => void;
+        const lineReceived = new Promise<void>(resolve => (received = resolve));
+        let closed!: () => void;
+        const connectionClosed = new Promise<void>(resolve => (closed = resolve));
+        // The relay never answers, as for a tool that is waiting for an approval.
+        const server = createServer(socket => {
+            socket.on('data', () => received());
+            socket.on('close', () => closed());
+        });
+        servers.push(server);
+        await new Promise<void>(resolve => server.listen(path, resolve));
+        const input = new PassThrough();
+        const output = new PassThrough();
+        let text = '';
+        output.setEncoding('utf8');
+        output.on('data', (chunk: string) => (text += chunk));
+        const done = runMcpShim({ input, output, socketPath: path, token: TOKEN });
+        input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_task_status' } })}\n`);
+        await lineReceived;
+        input.end();
+        await done;
+        await connectionClosed;
+        expect(text).toBe('');
     });
 });

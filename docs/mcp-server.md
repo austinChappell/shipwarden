@@ -234,6 +234,9 @@ task. Link a task to the worktree in ShipWarden first."
   `reply_to_comment`) also ask at each call: the browser runs on the Mac, and the pull request tools use the code host
   token of the Mac. The dialog of a pull request tool names the repository (`owner/name`). An approval in a worktree on
   a host never applies to work on the Mac.
+- Before `get_pull_request`, `get_checks`, `watch_pull_request`, or a pull request write tool uses the code host token
+  of the Mac for a worktree on an SSH host, ShipWarden checks the repository of the `origin` remote. The first time, and
+  each time the remote changes, a dialog asks you to allow that repository (`owner/name`) for the repository on the host.
 - `read_page` and `screenshot` need no approval, also from a host. They read only the browser tab of the worktree, and
   that tab shows only a page that the user approved with `open_page` or opened in the tab.
 - The app tools that are difficult to undo show a dialog at each call: `worktree_remove`, `agent_answer`, `agent_stop`, `plan_remove`,

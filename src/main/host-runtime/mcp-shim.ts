@@ -34,12 +34,16 @@ function requestId(message: unknown): string | number | null | undefined {
  * run at the same time, so a long tool call does not stop a ping.
  *
  * When no app is connected, or when the link drops during a call, a request gets the error "ShipWarden is not connected
- * to this host. Try again later." When stdin closes, the shim waits for the open calls and then returns.
+ * to this host. Try again later." When stdin closes, the agent stopped or crashed. The shim then closes the open relay
+ * connections and returns. The runtime then cancels the open requests, and the app stops each open tool call.
  */
 export async function runMcpShim(options: McpShimOptions): Promise<void> {
     const { output, socketPath, token } = options;
-    const open = new Set<Promise<void>>();
+    const open = new Set<Socket>();
+    let closed = false;
     const write = (value: unknown) => {
+        // The agent cannot read an answer after it closed stdin.
+        if (closed) return;
         output.write(`${JSON.stringify(value)}\n`);
     };
     const fail = (id: string | number | null | undefined, code: number, message: string) => {
@@ -61,18 +65,21 @@ export async function runMcpShim(options: McpShimOptions): Promise<void> {
             fail(id, SERVER_ERROR, MCP_TOKEN_MISSING);
             continue;
         }
-        const call = relayLine(socketPath, { relay: 'mcp', token, message }).then(answer => {
+        void relayLine(socketPath, { relay: 'mcp', token, message }, open).then(answer => {
             if (!answer.ok) fail(id, SERVER_ERROR, answer.error.message);
             else if (answer.result !== null && answer.result !== undefined) write(answer.result);
         });
-        open.add(call);
-        void call.finally(() => open.delete(call));
     }
-    await Promise.all(open);
+    closed = true;
+    // Close the open calls. The relay cancels a request when its connection closes.
+    for (const socket of open) socket.destroy();
 }
 
-/** Sends one line to the relay socket and returns the answer line. A failure of the socket gives the "not connected" error. */
-function relayLine(socketPath: string, line: RelayMcpLine): Promise<RelayMcpAnswer> {
+/**
+ * Sends one line to the relay socket and returns the answer line. A failure of the socket gives the "not connected" error.
+ * The socket is in `open` until the answer comes or the socket closes.
+ */
+function relayLine(socketPath: string, line: RelayMcpLine, open: Set<Socket>): Promise<RelayMcpAnswer> {
     return new Promise(resolve => {
         let socket: Socket;
         let answer = '';
@@ -80,11 +87,13 @@ function relayLine(socketPath: string, line: RelayMcpLine): Promise<RelayMcpAnsw
         const done = (value: RelayMcpAnswer) => {
             if (settled) return;
             settled = true;
+            open.delete(socket);
             socket.destroy();
             resolve(value);
         };
         const notConnected = () => done({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
         socket = connect(socketPath);
+        open.add(socket);
         socket.setEncoding('utf8');
         socket.on('data', (chunk: string) => {
             answer += chunk;
