@@ -108,8 +108,12 @@ export function mergeAgentRoots(...all: AgentFileRoots[]): AgentFileRoots {
     return { claude: [...new Set(all.flatMap(roots => roots.claude))], codex: [...new Set(all.flatMap(roots => roots.codex))] };
 }
 
-/** Returns true when the absolute path is in one of the folders. A folder itself is not in it. */
+/**
+ * Returns true when the absolute path is in one of the folders. A folder itself is not in it. A path that is not absolute
+ * gives false, because it can resolve against the working folder of the process.
+ */
 export function isInsideRoots(file: string, roots: readonly string[]): boolean {
+    if (!path.isAbsolute(file)) return false;
     const resolved = path.resolve(file);
     return roots.some(root => resolved.startsWith(`${root}${path.sep}`));
 }

@@ -1122,6 +1122,19 @@ describe('SshWorkspaceHost', () => {
         expect(recorded.states.find(([id]) => id === session.id)?.[1].transcript).toBe(uri);
         expect(host.knownSession(session.id)?.agentTranscript).toBe(uri);
         expect((await host.terminals.list()).find(item => item.id === session.id)?.agentTranscript).toBe(uri);
+
+        // A transcript that is not an absolute path on the host does not go to the app: not a relative path, which the Mac
+        // can resolve to a file of its own, and not the sw-ssh path of a different host.
+        for (const bad of [transcript.slice(1), 'sw-ssh://other/home/x/.claude/projects/p/s.jsonl']) {
+            const badHook =
+                'curl -s --unix-socket "$SHIPWARDEN_HOOK_SOCKET" -H "x-shipwarden-token: $SHIPWARDEN_HOOK_TOKEN" ' +
+                `-d '{"prompt":"hi","transcript_path":"${bad}"}' "http://host/hook/$SHIPWARDEN_SESSION_ID/UserPromptSubmit"; exec sleep 30`;
+            const badSession = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: badHook }, SHELL_ENV);
+            await until(() => recorded.states.some(([id]) => id === badSession.id));
+            expect(recorded.states.find(([id]) => id === badSession.id)?.[1].transcript).toBeUndefined();
+            expect(host.knownSession(badSession.id)?.agentTranscript).toBeUndefined();
+            expect((await host.terminals.list()).find(item => item.id === badSession.id)?.agentTranscript).toBeUndefined();
+        }
     });
 
     it('gives sw-ssh:// paths to the app and the paths on the host to the runtime', async () => {

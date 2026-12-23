@@ -3,7 +3,15 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TokenCounter } from '../automations/token-counter';
-import { agentDataRoots, agentFileHostsOf, localAgentFiles, remoteAgentFileHosts, type AgentFileHosts, type HostAgentFiles } from './agent-files';
+import {
+    agentDataRoots,
+    agentFileHostsOf,
+    isInsideRoots,
+    localAgentFiles,
+    remoteAgentFileHosts,
+    type AgentFileHosts,
+    type HostAgentFiles
+} from './agent-files';
 import { PinnedSessions } from './pinned-sessions';
 import { RecentSessions } from './recent-sessions';
 import { TranscriptIndex } from './transcript-index';
@@ -201,5 +209,17 @@ describe('the transcript readers for an agent on an SSH host', () => {
         } finally {
             index.close();
         }
+    });
+});
+
+describe('isInsideRoots', () => {
+    it('accepts an absolute path in a folder and refuses a path that is not absolute', () => {
+        const root = path.resolve('/Users/me/.claude');
+        expect(isInsideRoots(path.join(root, 'projects', 'p', 's.jsonl'), [root])).toBe(true);
+        expect(isInsideRoots(path.join(root, '..', 'other.jsonl'), [root])).toBe(false);
+        // A relative path resolves against the working folder of the process. So it is never inside, also when it matches.
+        const relative = path.relative(process.cwd(), path.join(root, 'projects', 'p', 's.jsonl'));
+        expect(path.resolve(relative).startsWith(root)).toBe(true);
+        expect(isInsideRoots(relative, [root])).toBe(false);
     });
 });

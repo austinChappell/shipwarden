@@ -421,8 +421,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 events.exit(id, exitCode);
             },
             agentState: (id, hostUpdate) => {
-                // The transcript is a file on the host. The app keeps its sw-ssh:// path, so the readers find the host.
-                const update = hostUpdate.transcript ? { ...hostUpdate, transcript: this.toAppPath(hostUpdate.transcript) } : hostUpdate;
+                // The transcript is a file on the host. The app keeps its sw-ssh:// path, so the readers find the host. Each
+                // process on the host with the hook token can send this value, so the app drops a path that is not absolute.
+                const { transcript: hostTranscript, ...rest } = hostUpdate;
+                const transcript = this.toAppTranscript(hostTranscript);
+                const update: typeof hostUpdate = transcript ? { ...rest, transcript } : rest;
                 const session = this.sessions.get(id);
                 if (session) {
                     this.sessions.set(id, {
@@ -650,14 +653,26 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return path.startsWith('/') ? workspacePath({ host: this.id, path }) : path;
     }
 
+    /**
+     * Returns the `sw-ssh://` path of a transcript on this host. The value comes from the host. So the function returns
+     * undefined for a value that is not an absolute path, for example a relative path or a `sw-ssh://` path of a
+     * different host. The app then does not read a file of the Mac or of a different host for this host.
+     */
+    private toAppTranscript(file: string | undefined): string | undefined {
+        if (!file?.startsWith('/')) return undefined;
+        return workspacePath({ host: this.id, path: file });
+    }
+
     /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. The transcript is a path too. */
     private toApp(session: TerminalSession): TerminalSession {
         const uri = (path: string) => this.toAppPath(path);
+        const { agentTranscript, ...rest } = session;
+        const transcript = this.toAppTranscript(agentTranscript);
         return {
-            ...session,
+            ...rest,
             cwd: uri(session.cwd),
             ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
-            ...(session.agentTranscript ? { agentTranscript: uri(session.agentTranscript) } : {})
+            ...(transcript ? { agentTranscript: transcript } : {})
         };
     }
 

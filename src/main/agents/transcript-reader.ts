@@ -20,7 +20,7 @@ export function chatTranscriptRoots(): string[] {
  */
 export function transcriptPath(file: string, roots: readonly string[] = claudeDataRoots()): string {
     const resolved = path.resolve(file);
-    if (!resolved.endsWith('.jsonl') || !isInsideRoots(resolved, roots)) {
+    if (!resolved.endsWith('.jsonl') || !isInsideRoots(file, roots)) {
         throw new Error('The transcript is not in an agent data folder.');
     }
     return resolved;

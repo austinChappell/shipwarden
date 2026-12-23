@@ -118,8 +118,9 @@ export class TokenCounter {
         const remote = this.hosts(file);
         const io = remote?.files ?? localAgentFiles;
         const roots = remote ? [...remote.roots.claude, ...remote.roots.codex] : this.allowedRoots;
-        const resolved = path.resolve(remote?.path ?? file);
-        if (!resolved.endsWith('.jsonl') || !isInsideRoots(resolved, roots)) {
+        const target = remote?.path ?? file;
+        const resolved = path.resolve(target);
+        if (!resolved.endsWith('.jsonl') || !isInsideRoots(target, roots)) {
             throw new Error('The transcript is not in the Claude Code or Codex data folder.');
         }
         // Codex has no subagent folder next to a session file.
