@@ -398,7 +398,7 @@ function Row({
                 />
             );
         case 'review': {
-            const { review } = item;
+            const { review, dismissed } = item;
             const sendable = review.body.trim() !== '' || reviewThreads(pr, review).length > 0;
             return (
                 <CardRow
@@ -409,10 +409,17 @@ function Row({
                     reactionActions={reactions}
                     agentPrompt={sendable ? () => reviewPrompt(pr, review) : undefined}
                     onSendToAgent={onSendToAgent}
-                    tone={review.state === 'APPROVED' ? 'ok' : review.state === 'CHANGES_REQUESTED' ? 'merge' : undefined}
+                    tone={dismissed ? undefined : review.state === 'APPROVED' ? 'ok' : review.state === 'CHANGES_REQUESTED' ? 'merge' : undefined}
                     header={
                         <>
                             <Chip tone={reviewStateTone(review.state)}>{REVIEW_STATE_TEXT[review.state] ?? review.state.toLowerCase()}</Chip>{' '}
+                            {dismissed && (
+                                <>
+                                    <Chip tone="neutral" title="A user dismissed this review later">
+                                        dismissed
+                                    </Chip>{' '}
+                                </>
+                            )}
                             <When iso={item.createdAt} />{' '}
                             <Edited target={target} subjectId={review.id} lastEditedAt={review.lastEditedAt} editor={review.editor} />
                         </>

@@ -563,7 +563,15 @@ export type TimelineEvent = { id: string; createdAt: string; actor: string | nul
     | { kind: 'forcePushed'; before: string | null; after: string | null }
     | { kind: 'headRefDeleted'; branch: string }
     | { kind: 'baseChanged'; from: string; to: string }
-    | { kind: 'reviewDismissed'; reviewer: string | null; message: string | null }
+    | {
+          kind: 'reviewDismissed';
+          reviewer: string | null;
+          message: string | null;
+          /** The ID of the dismissed review. Undefined when the host does not tell. */
+          reviewId?: string;
+          /** The state of the review before the dismissal, for example APPROVED. Undefined when the host does not tell. */
+          previousState?: string;
+      }
     | { kind: 'referenced'; repo: string; number: number; title: string; url: string }
 );
 

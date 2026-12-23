@@ -50,7 +50,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewRequests(first: 30) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug name } ... on Bot { login } ... on Mannequin { login } } }
       }
-      reviews(last: 30) { nodes { id author { __typename login avatarUrl } state body bodyHTML submittedAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
+      reviews(last: 100) { nodes { id author { __typename login avatarUrl } state body bodyHTML submittedAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
       comments(last: 50) { nodes { id author { login avatarUrl } body bodyHTML createdAt url ${REACTION_FIELDS} ${EDIT_FIELDS} } }
       reviewThreads(first: 100) {
         nodes {

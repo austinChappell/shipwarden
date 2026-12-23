@@ -34,6 +34,33 @@ describe('buildTimeline', () => {
         expect(items.map(item => item.id)).toEqual(['text']);
     });
 
+    it('shows a dismissed approval with its first decision', () => {
+        const items = buildTimeline(
+            pr({
+                reviews: [
+                    { id: 'approval', author: null, state: 'DISMISSED', body: '', submittedAt: at(1), url: '' },
+                    { id: 'unknown', author: null, state: 'DISMISSED', body: '', submittedAt: at(2), url: '' }
+                ],
+                timeline: [
+                    {
+                        id: 'e1',
+                        createdAt: at(3),
+                        actor: 'bob',
+                        kind: 'reviewDismissed',
+                        reviewer: 'ann',
+                        message: null,
+                        reviewId: 'approval',
+                        previousState: 'APPROVED'
+                    }
+                ]
+            })
+        );
+        expect(items.map(item => item.id)).toEqual(['approval', 'e1']);
+        const approval = items[0];
+        expect(approval.type === 'review' && approval.review.state).toBe('APPROVED');
+        expect(approval.type === 'review' && approval.dismissed).toBe(true);
+    });
+
     it('works without a timeline', () => {
         expect(buildTimeline(pr({ timeline: undefined }))).toEqual([]);
     });
