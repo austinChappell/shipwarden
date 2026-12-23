@@ -2,7 +2,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { newPlan } from '@shared/plans';
+import { newPlan, newStep } from '@shared/plans';
 import { PlanStore } from './plan-store';
 
 describe('PlanStore', () => {
@@ -51,5 +51,21 @@ describe('PlanStore', () => {
         const created = await store.change('missing', current => current ?? { ...newPlan('p1', 2), id: 'missing' });
         expect(created?.id).toBe('missing');
         expect((await store.list()).map(item => item.title).sort()).toEqual(['New', 'New plan']);
+    });
+
+    it('keeps the repositories and the worktrees on an SSH host after a read', async () => {
+        const file = path.join(dir, 'plans.json');
+        const remote = 'sw-ssh://build-1/home/me/src/api';
+        const worktree = 'sw-ssh://build-1/home/me/.shipwarden/worktrees/api/feature';
+        const plan = {
+            ...newPlan('p1', 1),
+            steps: [{ ...newStep(remote), worktreePath: worktree }, newStep('/Users/me/src/web'), newStep('api')],
+            coordinator: { worktree, depth: 0 }
+        };
+        await new PlanStore(file).save(plan);
+        const [read] = await new PlanStore(file).list();
+        expect(read.steps.map(step => step.repo)).toEqual([remote, '/Users/me/src/web', undefined]);
+        expect(read.steps[0].worktreePath).toBe(worktree);
+        expect(read.coordinator?.worktree).toBe(worktree);
     });
 });

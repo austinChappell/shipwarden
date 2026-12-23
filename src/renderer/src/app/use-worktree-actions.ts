@@ -3,6 +3,8 @@ import type { AgentMode } from '@shared/agent-modes';
 import type { NoteTarget } from '@shared/code-note';
 import type { PullRequest, RepoRef } from '@shared/github';
 import type { ProjectsState } from '@shared/projects';
+import type { RepoClones } from '@shared/repo-clones';
+import { remoteHostOf } from '@shared/workspace-path';
 import { agentForRepo, type AppSettings, type AgentDefinition, type RepoScript, withScript } from '@shared/settings';
 import { applyStartStatus, taskPrompt, type StartStatusResult, type Task, type TaskLink, type TaskStatus } from '@shared/tasks';
 import { isOpenShell, openShellCount, type TerminalSession } from '@shared/terminal';
@@ -13,6 +15,7 @@ import type { GraphWorktreeStart } from '../components/GitGraphView';
 import type { NewWorktreeRequest } from '../components/NewWorktreeDialog';
 import type { TaskStatusOptions } from '../components/task-status-choice';
 import { documents } from '../editor/documents';
+import { loadHostList } from '../hosts/host-queries';
 import { agentStateStore, withAgentStore } from '../terminal/agent-state-store';
 import { terminalPool } from '../terminal/terminal-pool';
 import { withoutKey, type ExtraTab } from './tabs';
@@ -53,6 +56,7 @@ import {
 import { saveCompareGroup } from '../compare/compare-cache';
 import { budgetWaitForAgents } from '../usage-budget';
 import { startRebase } from '../git/rebase-actions';
+import { knownRemoteOf, saveKnownRemote } from '../hosts/known-remotes';
 
 const api = window.shipwarden;
 
@@ -411,21 +415,68 @@ export function useWorktreeActions(options: Options) {
      * Then the other projects come in their order. Returns undefined when no project has the repository.
      */
     const findRepoPath = async (repo: RepoRef): Promise<{ projectId: string; repoPath: string } | undefined> => {
+        for (const candidate of repoCandidates()) {
+            if (await isCloneOf(candidate.repoPath, repo)) return candidate;
+        }
+        return undefined;
+    };
+
+    /**
+     * Finds all repository folders with the GitHub repository as their "origin" remote, on this Mac and on the SSH
+     * hosts, in the order of `findRepoPath`. A folder is in the result one time, with the first project that has it.
+     */
+    const findRepoPaths = async (repo: RepoRef): Promise<RepoClones> => {
+        const candidates = repoCandidates().filter((candidate, index, list) => list.findIndex(item => item.repoPath === candidate.repoPath) === index);
+        const matches = await Promise.all(candidates.map(candidate => isCloneOf(candidate.repoPath, repo)));
+        return {
+            clones: candidates.filter((_candidate, index) => matches[index] === true),
+            unchecked: candidates.filter((_candidate, index) => matches[index] === undefined)
+        };
+    };
+
+    /** The repositories of the projects with their project. The active project comes first. */
+    const repoCandidates = (): { projectId: string; repoPath: string }[] => {
         const active = options.activeProjectId;
         const projects = options.projects?.projects ?? [];
-        const candidates = [
+        return [
             ...(active ? options.repos.map(repoPath => ({ projectId: active, repoPath })) : []),
             ...projects.filter(project => project.id !== active).flatMap(project => project.repos.map(repoPath => ({ projectId: project.id, repoPath })))
         ];
-        for (const candidate of candidates) {
-            const remote = await queryClient
-                .fetchQuery({ queryKey: [...keyRoots.repoOf, candidate.repoPath], queryFn: () => api.github.repoOf(candidate.repoPath) })
-                .catch(() => null);
-            if (sameRepoRef(remote, repo)) {
-                return candidate;
-            }
+    };
+
+    /**
+     * True when the "origin" remote of the folder is the repository. The result stays in the cache. A folder on an SSH
+     * host that is not connected or does not answer uses the last known remote of the folder. Only a read that worked
+     * saves a remote. Undefined when ShipWarden could not check the folder and never read its remote.
+     */
+    const isCloneOf = async (repoPath: string, repo: RepoRef): Promise<boolean | undefined> => {
+        const queryKey = [...keyRoots.repoOf, repoPath];
+        const known = queryClient.getQueryData<RepoRef | null>(queryKey);
+        if (known) return sameRepoRef(known, repo);
+        const host = remoteHostOf(repoPath);
+        const hostDown = async () => {
+            const status = (await loadHostList().catch(() => undefined))?.find(item => item.config.id === host);
+            return !!status && status.connection !== 'connected';
+        };
+        // A folder on a host that is not connected uses its last known remote. So a folder that is not a clone does not
+        // stop the work on a clone of this Mac.
+        const offline = (): boolean | undefined => {
+            const saved = knownRemoteOf(repoPath);
+            return saved === undefined ? undefined : sameRepoRef(saved, repo);
+        };
+        if (host && (await hostDown())) return offline();
+        let remote: RepoRef | null;
+        try {
+            // For a folder on a host, a "no remote" in the cache can be old: read the remote again.
+            remote = await queryClient.fetchQuery({ queryKey, queryFn: () => api.github.repoOf(repoPath), ...(host ? { staleTime: 0 } : {}) });
+        } catch {
+            // The main process rejects only for a folder on a host that did not answer. The link can be down while the
+            // last known state is "connected". The saved remote does not change.
+            if (host) return offline();
+            remote = null;
         }
-        return undefined;
+        if (host) saveKnownRemote(repoPath, remote);
+        return sameRepoRef(remote, repo);
     };
 
     /**
@@ -738,6 +789,7 @@ export function useWorktreeActions(options: Options) {
         createWorktree,
         openPullRequestWorktree,
         findRepoPath,
+        findRepoPaths,
         removeWorktree,
         removeWorktreeQuietly,
         saveScripts,

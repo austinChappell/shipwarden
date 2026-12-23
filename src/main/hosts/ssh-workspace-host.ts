@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { posix } from 'path';
 import {
     createMessageConnection,
@@ -50,7 +51,8 @@ import { shellQuote } from './ssh-args';
 import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
 import type { HostAgentFiles } from '../agents/agent-files';
-import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import { askAnswer, askScript, askTimeoutMessage, MAX_ASK_OUTPUT } from '../agents/ask-agent';
+import type { HostAsk, HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /** The time between two `hello` pings on a connected link. */
 export const PING_INTERVAL_MS = 30_000;
@@ -236,6 +238,93 @@ export function unavailableGroup<T>(methods: readonly string[]): T {
     return group as T;
 }
 
+/** The exit code of `timeout` when the time of the command ends. */
+const TIMEOUT_EXIT_CODE = 124;
+/** The extra time of `ssh` after the time of the agent. So `timeout` on the host stops the agent first. */
+const ASK_SSH_MARGIN_MS = 30_000;
+
+/** The folder on the host with the process ID of each question that runs, so the app can stop the question. */
+const ASK_PID_FOLDER = '"$HOME/.shipwarden/host/ask"';
+/** The time that a stop request waits for the process ID file of a question that is starting. */
+const ASK_STOP_WAIT_SECONDS = 5;
+/** The time limit of the `ssh` call that stops a question. */
+const ASK_STOP_TIMEOUT_MS = 15_000;
+
+/**
+ * Returns the script that runs an agent in print mode in a folder of the host. The agent runs in an interactive login
+ * shell, as on the Mac, so the PATH of the user on the host applies. `timeout` stops the agent on the host when the
+ * time ends. A host without `timeout` runs the agent without it, and the app stops `ssh` after the time.
+ *
+ * The script writes its process ID to the file `id` in the ask folder, and then replaces itself with `exec`. So the ID
+ * is the ID of `timeout` or of the agent, and also the ID of its process group: GNU `timeout` makes a new process group,
+ * and sshd starts the command of a session without a terminal in a new session. `hostAskStopScript` uses this file.
+ */
+export function hostAskScript(folder: string, command: string, timeoutMs: number, id: string): string {
+    const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+    const shell = `"\${SHELL:-/bin/sh}" -l -i -c ${shellQuote(askScript(command))}`;
+    return [
+        `cd -- ${shellQuote(folder)} || exit 1`,
+        `d=${ASK_PID_FOLDER}`,
+        // The file of a question that ended normally stays. Remove the files that are older than one day.
+        `mkdir -p "$d" && find "$d" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null`,
+        `echo $$ > "$d"/${shellQuote(id)}`,
+        `if command -v timeout >/dev/null 2>&1; then exec timeout -k 10 ${seconds} ${shell}; fi`,
+        `exec ${shell}`
+    ].join('\n');
+}
+
+/**
+ * Returns the script that stops the question `id` on the host. It waits a few seconds for the process ID file of a
+ * question that is starting. It sends TERM to the process group, or to the process when no group has the ID. Then
+ * `timeout -k` sends KILL to the agent when the agent did not stop.
+ */
+export function hostAskStopScript(id: string): string {
+    return [
+        `f=${ASK_PID_FOLDER}/${shellQuote(id)}`,
+        `i=0`,
+        `while [ ! -f "$f" ] && [ "$i" -lt ${ASK_STOP_WAIT_SECONDS} ]; do sleep 1; i=$((i+1)); done`,
+        `p=$(cat "$f" 2>/dev/null) || exit 0`,
+        `rm -f "$f"`,
+        `case "$p" in ''|*[!0-9]*) exit 0 ;; esac`,
+        `kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null`,
+        `exit 0`
+    ].join('\n');
+}
+
+/**
+ * Returns the questions to agents on a host. Each question runs on a second `ssh` process on the same ControlMaster,
+ * with the prompt on stdin. So a long answer does not stop the terminal output of the channel. When the signal aborts,
+ * the app stops the local `ssh` and stops the agent on the host with a second `ssh` call. Without that call, the agent
+ * continues on the host until `timeout` stops it, because sshd does not send a signal to a session without a terminal.
+ */
+export function hostAsk(transport: Pick<HostTransport, 'run'>, checkConnected: () => void): HostAsk {
+    return {
+        run: async (folder, { command, prompt, timeoutMs, signal }) => {
+            checkConnected();
+            if (signal?.aborted) throw new Error('The question was cancelled.');
+            const id = randomUUID();
+            const stop = () => {
+                void transport.run(`sh -c ${shellQuote(hostAskStopScript(id))}`, { timeoutMs: ASK_STOP_TIMEOUT_MS }).catch(() => undefined);
+            };
+            signal?.addEventListener('abort', stop, { once: true });
+            try {
+                const result = await transport.run(`sh -c ${shellQuote(hostAskScript(folder, command, timeoutMs, id))}`, {
+                    input: prompt,
+                    timeoutMs: timeoutMs + ASK_SSH_MARGIN_MS,
+                    maxOutputBytes: MAX_ASK_OUTPUT,
+                    ...(signal ? { signal } : {})
+                });
+                if (result.cancelled) throw new Error('The question was cancelled.');
+                if (result.code === TIMEOUT_EXIT_CODE || result.error?.kind === 'timeout') throw new Error(askTimeoutMessage(timeoutMs));
+                if (result.error) throw new Error(result.error.message);
+                return askAnswer(result.code, result.stdout, result.stderr);
+            } finally {
+                signal?.removeEventListener('abort', stop);
+            }
+        }
+    };
+}
+
 /** Reads a bulk file of the host. It gets the ID and the size in bytes, and returns the JSON text. */
 export type ReadBulk = (id: string, bytes: number) => Promise<string>;
 
@@ -358,8 +447,15 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly checkpoints: HostCheckpoints;
     /** The files in the data folders of the agents on the host, for the transcript readers. */
     readonly agentFiles: HostAgentFiles;
+    /** The questions of `ask_agent` to agents in the worktrees of the host. */
+    readonly ask: HostAsk;
     /** The `hello` answer of the daemon on the last connection. */
     hello: RuntimeHello | undefined;
+    /**
+     * The clock of the host minus the clock of this Mac, in milliseconds. The agent states of the host have times of
+     * the host. The plan runner and `agent send --wait` compare them with times of this Mac.
+     */
+    private clockOffsetMs = 0;
     /** Why the last try failed, or why the link dropped. */
     lastError: string | undefined;
 
@@ -435,9 +531,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
             agentState: (id, hostUpdate) => {
                 // The transcript is a file on the host. The app keeps its sw-ssh:// path, so the readers find the host. Each
                 // process on the host with the hook token can send this value, so the app drops a path that is not absolute.
+                // The time comes from the clock of the host. The app compares it with its own times.
                 const { transcript: hostTranscript, ...rest } = hostUpdate;
                 const transcript = this.toAppTranscript(hostTranscript);
-                const update: typeof hostUpdate = transcript ? { ...rest, transcript } : rest;
+                const timed = { ...rest, at: this.toAppTime(hostUpdate.at) };
+                const update: typeof hostUpdate = transcript ? { ...timed, transcript } : timed;
                 const session = this.sessions.get(id);
                 if (session) {
                     this.sessions.set(id, {
@@ -555,6 +653,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
             },
             watch: (file, onChange) => this.watchAgentFile(file, onChange)
         };
+        this.ask = hostAsk(options.transport, () => {
+            if (this.currentState !== 'connected') throw this.notConnected();
+        });
     }
 
     get state(): HostConnectionState {
@@ -700,6 +801,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const transcript = this.toAppTranscript(agentTranscript);
         return {
             ...rest,
+            ...(session.agentStateAt !== undefined ? { agentStateAt: this.toAppTime(session.agentStateAt) } : {}),
             cwd: uri(session.cwd),
             ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
             ...(transcript ? { agentTranscript: transcript } : {})
@@ -797,6 +899,21 @@ export class SshWorkspaceHost implements WorkspaceHost {
         if (state === this.currentState) return;
         this.currentState = state;
         this.options.onState?.(state, state === 'connected' ? undefined : this.lastError);
+    }
+
+    /**
+     * Saves the difference between the clock of the host and the clock of this Mac, from the time in a `hello` answer.
+     * The time of the host is at the middle of the request. An older runtime sends no time: the difference stays.
+     */
+    private setClock(hello: Partial<RuntimeHello> | undefined, sentAt: number): void {
+        if (typeof hello?.now !== 'number' || !Number.isFinite(hello.now)) return;
+        const receivedAt = Date.now();
+        this.clockOffsetMs = Math.round(hello.now - (sentAt + receivedAt) / 2);
+    }
+
+    /** Returns a time of the clock of the host as a time of the clock of this Mac. */
+    private toAppTime(hostTime: number): number {
+        return hostTime - this.clockOffsetMs;
     }
 
     /** The error of a call while the host is not connected. */
@@ -1013,15 +1130,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
             void opened.closed.then(reason => this.onClosed(opened, reason));
             const connection = this.connection;
             // The list makes the client take the connection and send `hello` with the token.
-            const sessions = (await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.')).map(session =>
-                this.toApp(session)
-            );
+            const hostSessions = await withTimeout(this.client.list(), this.timing.attachTimeoutMs, 'The runtime on the host did not answer.');
             // A second `hello` gives the facts of the host. It also shows that the link is still up after the list.
+            const sentAt = Date.now();
             this.hello = await withTimeout(
                 connection.sendRequest<RuntimeHello>(HostMethods.hello, { ...this.helloParams(), token }),
                 this.timing.attachTimeoutMs,
                 'The runtime on the host did not answer.'
             );
+            this.setClock(this.hello, sentAt);
+            // After the clock: the sessions have times of the host.
+            const sessions = hostSessions.map(session => this.toApp(session));
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
             const outdated = await this.discoverOutdated(this.hello, token);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
@@ -1177,11 +1296,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         if (!connection || !channel || this.currentState !== 'connected') return;
         clearTimeout(this.pingTimer);
         try {
-            await withTimeout(
-                connection.sendRequest(HostMethods.hello, this.helloParams()),
+            const sentAt = Date.now();
+            const hello = await withTimeout(
+                connection.sendRequest<RuntimeHello>(HostMethods.hello, this.helloParams()),
                 this.timing.pingTimeoutMs,
                 `The host did not answer in ${Math.round(this.timing.pingTimeoutMs / 1000)} seconds.`
             );
+            // The clock of the host can change, for example after a sync with a time server.
+            if (this.channel === channel) this.setClock(hello, sentAt);
             if (this.channel === channel) this.schedulePing();
         } catch (error) {
             if (this.channel !== channel) return;

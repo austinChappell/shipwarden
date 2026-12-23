@@ -469,7 +469,16 @@ export interface ShipWardenApi {
         /** The repositories of all GitHub providers that are on, each in the organizations of its scope. */
         repositories(): Promise<GitHubRepoInfo[]>;
         /** The GitHub repository of a local repository, from its "origin" remote. Null for a different remote. */
+        /**
+         * The repository on the code host of a folder, from its "origin" remote. Null: the folder has no remote on a code
+         * host. For a folder on an SSH host, a failed read rejects.
+         */
         repoOf(root: string): Promise<RepoRef | null>;
+        /**
+         * Checks a worktree or a repository on an SSH host before a write with the code host token of this Mac: its "origin"
+         * remote must give the saved repository of its project repository. A path on this Mac passes.
+         */
+        checkHostRepo(root: string): Promise<void>;
         /** The pull requests of a repository for a filter of the Review view. */
         pullRequests(repo: RepoRef, filter: PullRequestFilter, query?: string): Promise<PullRequestSummary[]>;
         /** The open pull requests of a repository, with the review state of the viewer, for the Review view. */
@@ -1137,6 +1146,7 @@ export const IpcChannels = {
     githubChangePullRequest: 'github:changePullRequest',
     githubRepositories: 'github:repositories',
     githubRepoOf: 'github:repoOf',
+    githubCheckHostRepo: 'github:checkHostRepo',
     githubPullRequests: 'github:pullRequests',
     githubDashboardPullRequests: 'github:dashboardPullRequests',
     githubRepoPullRequests: 'github:repoPullRequests',

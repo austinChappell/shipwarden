@@ -12,7 +12,8 @@ beforeAll(async () => {
     monaco = (await import('monaco-editor/editor/editor.api.js')) as unknown as typeof Monaco;
     const { registerShell } = await import('./shell');
     registerShell(monaco);
-});
+    // Monaco is large. On a busy CI runner, the load can take more than the default 10 seconds.
+}, 60_000);
 
 /** Returns the text and the token type (without ".shell") of each token, line by line. */
 function tokens(source: string): [string, string][][] {

@@ -138,7 +138,8 @@ const STEP_FIELDS: readonly OpParam[] = [
         name: 'repo',
         type: 'string',
         path: true,
-        description: 'The repository of the step: its folder or its folder name. It must be in the project of the plan.'
+        description:
+            'The repository of the step: its folder, its sw-ssh:// path on an SSH host, or its folder name. It must be in the project of the plan. When two repositories have the same folder name, give the full path.'
     },
     { name: 'summary', type: 'string', description: 'A short text about the step for the user.' },
     { name: 'pullRequest', type: 'boolean', description: 'True opens a pull request when the step is done. The default is true.' },

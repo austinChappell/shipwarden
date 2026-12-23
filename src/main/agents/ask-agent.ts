@@ -1,13 +1,39 @@
 import { spawn } from 'child_process';
 import { afterMarker, stripTerminalCodes } from '@shared/ask-agent';
+import { pluralize } from '@shared/format';
 
 /** The marker before the agent output. The startup files of an interactive shell can write text before it. */
 const MARKER = '__SHIPWARDEN_ANSWER__';
 /** The most output that the runner keeps. */
-const MAX_OUTPUT = 2 * 1024 * 1024;
+export const MAX_ASK_OUTPUT = 2 * 1024 * 1024;
 /** The end of the errors that a failure message shows. */
 const MAX_ERROR = 2000;
-const DEFAULT_TIMEOUT = 10 * 60_000;
+export const DEFAULT_ASK_TIMEOUT_MS = 10 * 60_000;
+
+/** Returns the shell script that writes the marker and then runs the print-mode command. */
+export function askScript(command: string): string {
+    return `printf '%s' '${MARKER}'; exec ${command}`;
+}
+
+/** Returns the message of a question that did not get an answer in time. */
+export function askTimeoutMessage(timeoutMs: number): string {
+    return `The agent did not answer in ${pluralize(Math.max(1, Math.round(timeoutMs / 60_000)), 'minute')}.`;
+}
+
+/**
+ * Returns the answer of a finished print-mode run: the output after the marker, without terminal codes.
+ * @throws An `Error` with the end of the errors when the exit code is not 0 or the answer is empty.
+ */
+export function askAnswer(code: number | null, stdout: string, stderr: string): string {
+    const answer = stripTerminalCodes(afterMarker(stdout, MARKER)).trim();
+    const errors = stripTerminalCodes(stderr).trim();
+    if (code !== 0) {
+        const detail = errors || answer;
+        throw new Error(`The agent stopped with exit code ${code}.${detail ? `\n${detail.slice(-MAX_ERROR)}` : ''}`);
+    }
+    if (!answer) throw new Error(`The agent gave no answer.${errors ? `\n${errors.slice(-MAX_ERROR)}` : ''}`);
+    return answer;
+}
 
 export interface AskRun {
     /** The print-mode command, from `printCommand`. */
@@ -31,8 +57,8 @@ export class AskAgentRunner {
     run(id: string, options: AskRun): Promise<string> {
         this.cancel(id);
         const shell = options.shell ?? (process.env.SHELL || '/bin/zsh');
-        const script = `printf '%s' '${MARKER}'; exec ${options.command}`;
-        const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT;
+        const script = askScript(options.command);
+        const timeoutMs = options.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS;
         return new Promise((resolve, reject) => {
             let stdout = '';
             let stderr = '';
@@ -50,7 +76,7 @@ export class AskAgentRunner {
             this.running.set(id, cancel);
             const timer = setTimeout(() => stop('timeout'), timeoutMs);
             child.stdout.on('data', (data: Buffer) => {
-                stdout = (stdout + data.toString()).slice(0, MAX_OUTPUT);
+                stdout = (stdout + data.toString()).slice(0, MAX_ASK_OUTPUT);
             });
             child.stderr.on('data', (data: Buffer) => {
                 stderr = (stderr + data.toString()).slice(-MAX_ERROR);
@@ -69,15 +95,12 @@ export class AskAgentRunner {
             child.on('close', code => {
                 finish();
                 if (stopped === 'cancel') return reject(new Error('The question was cancelled.'));
-                if (stopped === 'timeout') return reject(new Error(`The agent did not answer in ${Math.round(timeoutMs / 60_000)} minutes.`));
-                const answer = stripTerminalCodes(afterMarker(stdout, MARKER)).trim();
-                const errors = stripTerminalCodes(stderr).trim();
-                if (code !== 0) {
-                    const detail = errors || answer;
-                    return reject(new Error(`The agent stopped with exit code ${code}.${detail ? `\n${detail.slice(-MAX_ERROR)}` : ''}`));
+                if (stopped === 'timeout') return reject(new Error(askTimeoutMessage(timeoutMs)));
+                try {
+                    resolve(askAnswer(code, stdout, stderr));
+                } catch (error) {
+                    reject(error);
                 }
-                if (!answer) return reject(new Error(`The agent gave no answer.${errors ? `\n${errors}` : ''}`));
-                resolve(answer);
             });
         });
     }

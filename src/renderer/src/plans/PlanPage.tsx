@@ -47,6 +47,7 @@ import {
     type PlanTaskTarget,
     type PromptRepo,
     type StepStatus,
+    isHostWait,
     type StepTask
 } from '@shared/plans';
 import { formatAgo, pluralize } from '@shared/format';
@@ -2306,8 +2307,11 @@ function rowDetail(plan: Plan, step: PlanStep, index: number, progress: StepProg
         case 'needs-you':
             return { text: step.detail ?? stepStatusLabel(step.status) };
         case 'pending':
-            // A step of a running plan that waits for the usage budget shows the wait and the reset time.
-            return plan.status === 'running' && step.detail?.startsWith(BUDGET_WAIT_PREFIX) ? { text: step.detail, tone: 'pending' } : { text: 'Not started' };
+            // A step of a running plan that waits for the usage budget shows the wait and the reset time. A step that waits
+            // for its SSH host shows the host and what the user can do.
+            return plan.status === 'running' && step.detail && (step.detail.startsWith(BUDGET_WAIT_PREFIX) || isHostWait(step.detail))
+                ? { text: step.detail, tone: 'pending' }
+                : { text: 'Not started' };
         case 'closed':
             return { text: 'The pull request was closed without a merge.' };
         case 'done':

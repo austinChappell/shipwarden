@@ -45,6 +45,36 @@ export function checkLine(check: Pick<CheckRun, 'name' | 'url'>, logPath?: strin
     return `- "${check.name}"${check.url ? `: the details are at ${check.url}` : ''}`;
 }
 
+/** The most characters of the end of a log in a prompt to an agent on an SSH host. */
+export const MAX_PROMPT_LOG_CHARS = 8_000;
+
+/**
+ * Returns the end of a log: at most `max` characters, from the start of a line. `truncated` is true when the log is
+ * longer.
+ */
+export function logTail(log: string, max: number): { tail: string; truncated: boolean } {
+    if (log.length <= max) return { tail: log, truncated: false };
+    const end = log.slice(-max);
+    const lineStart = end.indexOf('\n');
+    return { tail: lineStart >= 0 ? end.slice(lineStart + 1) : end, truncated: true };
+}
+
+/** Returns the end of a log in a code block, for a prompt. An agent on an SSH host cannot read a log file of this Mac. */
+function logBlock(log: string): string {
+    const { tail, truncated } = logTail(log.trimEnd(), MAX_PROMPT_LOG_CHARS);
+    return `${truncated ? `The last ${MAX_PROMPT_LOG_CHARS} characters of the log:` : 'The log:'}\n~~~~\n${tail}\n~~~~`;
+}
+
+/** Returns the prompt that sends the end of the log of one failed CI job to an agent on an SSH host. */
+export function logTailPrompt(checkName: string, log: string): string {
+    return `The CI job "${checkName}" failed on this branch. Find the cause of the failure and fix it.\n${logBlock(log)}`;
+}
+
+/** Returns the line of one failed check with the end of its log, for an agent on an SSH host. See `checkLine`. */
+export function checkLogLine(check: Pick<CheckRun, 'name'>, log: string): string {
+    return `- "${check.name}". ${logBlock(log)}`;
+}
+
 /** Returns the prompt that sends all failed checks of a pull request to an agent. Each line comes from `checkLine`. */
 export function checksPrompt(lines: readonly string[]): string {
     return [

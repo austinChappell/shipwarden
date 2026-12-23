@@ -73,6 +73,13 @@ describe('originForCache', () => {
     it('rejects for a folder on an SSH host, so a cache does not keep the failure', async () => {
         await expect(originForCache(fail, 'sw-ssh://build-1/home/me/api')).rejects.toThrow('offline');
     });
+
+    it('gives an empty text for a folder on an SSH host when git answers that it has no "origin" remote', async () => {
+        const missing = async () => {
+            throw new Error("git remote get-url origin failed: error: No such remote 'origin'");
+        };
+        expect(await originForCache(missing, 'sw-ssh://build-1/home/me/api')).toBe('');
+    });
 });
 
 describe('GitChangesService.repoCommand', () => {

@@ -326,6 +326,12 @@ export function App() {
     });
 
     /**
+     * The clone where the Review view opens the worktree of a pull request (see `openPullRequestWorktree`). An agent in a
+     * clone on an SSH host gets the end of a log in the prompt, because it cannot read a log file of this Mac.
+     */
+    const pullRequestClonePath = async (repo: RepoRef) => (await worktreeActions.findRepoPath(repo))?.repoPath;
+
+    /**
      * Shows the settings page on a section, for example "repo:<path>" for the settings of one repository. Each section is
      * a page of the history. Without a section, the page shows the section that the user selected last. When the
      * settings page shows already, it stays on its section.
@@ -671,7 +677,7 @@ export function App() {
         promptAgent: agents.promptAgent,
         prepareWorktree: agents.prepareWorktree,
         refreshWorktrees: project.refreshWorktrees,
-        findRepoPath: worktreeActions.findRepoPath
+        findRepoPaths: worktreeActions.findRepoPaths
     });
     const plansCount = plans.reduce((count, plan) => count + plan.steps.filter(step => step.status === 'attention' || step.status === 'failed').length, 0);
 
@@ -1334,13 +1340,19 @@ export function App() {
                                         onNewWorktree={(repo, pr) => void worktreeActions.openPullRequestWorktree(repo, pr)}
                                         onSendToAgent={(repo, pr, prompt) => void worktreeActions.openPullRequestWorktree(repo, pr, prompt, showAgentDrawer)}
                                         onSendLogToAgent={(repo, pr, check) =>
-                                            void agents.sendLogToAgent(check, repo, prompt =>
-                                                worktreeActions.openPullRequestWorktree(repo, pr, prompt, showAgentDrawer)
+                                            void agents.sendLogToAgent(
+                                                check,
+                                                repo,
+                                                prompt => worktreeActions.openPullRequestWorktree(repo, pr, prompt, showAgentDrawer),
+                                                () => pullRequestClonePath(repo)
                                             )
                                         }
                                         onSendChecksToAgent={(repo, pr, checks) =>
-                                            void agents.sendChecksToAgent(checks, repo, prompt =>
-                                                worktreeActions.openPullRequestWorktree(repo, pr, prompt, showAgentDrawer)
+                                            void agents.sendChecksToAgent(
+                                                checks,
+                                                repo,
+                                                prompt => worktreeActions.openPullRequestWorktree(repo, pr, prompt, showAgentDrawer),
+                                                () => pullRequestClonePath(repo)
                                             )
                                         }
                                         projects={projects}

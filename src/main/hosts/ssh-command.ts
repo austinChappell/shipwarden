@@ -10,6 +10,8 @@ export interface SshCommandResult {
     stderr: string;
     /** The `ssh` error, or undefined when `ssh` connected. */
     error?: SshError;
+    /** True when the signal of the options stopped `ssh`. The result then has no error and no exit code. */
+    cancelled?: boolean;
 }
 
 export interface SshCommandOptions {
@@ -23,6 +25,8 @@ export interface SshCommandOptions {
     env?: NodeJS.ProcessEnv;
     /** The largest output in bytes that the result keeps, for stdout and for stderr. The default is 1 MiB. */
     maxOutputBytes?: number;
+    /** Stops `ssh` when it aborts. */
+    signal?: AbortSignal;
 }
 
 /** The largest output that the app keeps of one short command, when the options do not give a limit. */
@@ -56,6 +60,11 @@ export function runSshCommand(target: SshTarget, command: string, options: SshCo
         const out = outputBuffer(limit);
         const err = outputBuffer(limit);
         let timedOut = false;
+        let cancelled = false;
+        const cancel = () => {
+            cancelled = true;
+            child.kill('SIGTERM');
+        };
         child.stdout.on('data', (chunk: Buffer) => out.add(chunk));
         child.stderr.on('data', (chunk: Buffer) => err.add(chunk));
         const timer = setTimeout(() => {
@@ -67,8 +76,13 @@ export function runSshCommand(target: SshTarget, command: string, options: SshCo
             if (done) return;
             done = true;
             clearTimeout(timer);
+            options.signal?.removeEventListener('abort', cancel);
             const stdout = out.text();
             const stderr = err.text();
+            if (cancelled && !spawnError) {
+                resolve({ code: null, stdout, stderr, cancelled: true });
+                return;
+            }
             let error = parseSshError(target.alias, code, stderr);
             if (spawnError) {
                 error = { kind: 'other', message: `ShipWarden cannot run ssh: ${spawnError.message}`, detail: spawnError.message, connectInTerminal: false };
@@ -84,6 +98,8 @@ export function runSshCommand(target: SshTarget, command: string, options: SshCo
         };
         child.on('error', spawnError => finish(null, spawnError));
         child.on('close', code => finish(code));
+        if (options.signal?.aborted) cancel();
+        else options.signal?.addEventListener('abort', cancel, { once: true });
         // A command that does not read stdin can close it first. The error event of stdin is not a failure of ssh.
         child.stdin.on('error', () => {});
         child.stdin.end(options.input ?? '');

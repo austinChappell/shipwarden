@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { HostConnectionState, HostStatus } from './hosts';
 import {
     activeStepIndex,
     ciWatchPrompt,
@@ -32,6 +33,11 @@ import {
     stepBranch,
     stepBranchTask,
     freeBranchName,
+    hostNoAnswer,
+    hostWait,
+    isHostWait,
+    isPromptHostWait,
+    localPromptRepos,
     stepPrompt,
     stepStatusLabel,
     worktreeBaseOf,
@@ -712,5 +718,68 @@ describe('planFromPullRequests', () => {
 
     it('gives a plan without a title the default title', () => {
         expect(planFromPullRequests('project-1', ' ', [], 5000).title).toBe('New plan');
+    });
+});
+
+describe('steps on an SSH host', () => {
+    const REMOTE_API = 'sw-ssh://build-1/home/me/src/api';
+    const hosts = (connection: HostConnectionState): HostStatus[] =>
+        [{ config: { id: 'build-1', alias: 'build-1', displayName: 'Build 1' }, connection, check: { state: 'unchecked' } }] as unknown as HostStatus[];
+
+    it('stacks a step on the step before it in the same remote repository, and not on a clone of this Mac', () => {
+        const pr = (number: number, base: string) => ({ number, url: `https://github.com/o/api/pull/${number}`, base });
+        const steps = [
+            step({ id: 'r1', repo: REMOTE_API, status: 'done', branch: 'p/1', pr: pr(1, 'main'), worktreePath: `${REMOTE_API}-wt/1` }),
+            step({ id: 'l1', repo: API, status: 'done', branch: 'l/1', pr: pr(2, 'main'), worktreePath: '/wt/l1' }),
+            step({ id: 'r2', repo: REMOTE_API, status: 'pending' })
+        ];
+        expect(stackedOnIndex(steps, 2)).toBe(0);
+        expect(worktreeBaseOf(steps, 2)).toBe('p/1');
+        expect(pullRequestBaseOf(steps, 2)).toBe('p/1');
+        expect(stackWait(plan(steps), 2)).toBeUndefined();
+        const running = steps.map(item => (item.id === 'r1' ? { ...item, status: 'running' as const, pr: undefined } : item));
+        expect(stackWait(plan(running), 2)).toBe('Waiting for step 1 to push its branch.');
+    });
+
+    it('waits for a host that is not connected, and not for a local path or a connected host', () => {
+        expect(hostWait(API, [], 'start')).toBeUndefined();
+        expect(hostWait(REMOTE_API, hosts('connected'), 'start')).toBeUndefined();
+        expect(hostWait(REMOTE_API, hosts('offline'), 'start')).toBe(
+            'Waiting for the host "Build 1" to connect (offline). The step starts when the host is connected.'
+        );
+        expect(hostWait(REMOTE_API, hosts('reconnecting'), 'check')).toBe(
+            'Waiting for the host "Build 1" to connect (reconnecting). ShipWarden checks the step when the host is connected.'
+        );
+        expect(hostWait(REMOTE_API, [], 'start')).toBe(
+            'The host "build-1" is not in Settings › Hosts. Add the host again, or skip the step. The step starts when the host is connected.'
+        );
+    });
+
+    it('tells what occurs after the connect, also for a host that does not answer, and finds each wait text', () => {
+        expect(hostWait(REMOTE_API, hosts('offline'), 'rebase')).toBe(
+            'Waiting for the host "Build 1" to connect (offline). ShipWarden rebases the branch when the host is connected.'
+        );
+        const noAnswer = hostNoAnswer(REMOTE_API, hosts('connected'), 'check');
+        expect(noAnswer).toBe('Waiting for the host "Build 1" to answer. ShipWarden checks the step when the host answers.');
+        expect(hostNoAnswer(REMOTE_API, [], 'start')).toBe('Waiting for the host "build-1" to answer. The step starts when the host answers.');
+        expect(isHostWait(noAnswer)).toBe(true);
+        expect(isHostWait(`#4 merged. ${hostWait(REMOTE_API, hosts('reconnecting'), 'rebase')}`)).toBe(true);
+        expect(isHostWait('The worktree does not exist anymore. Skip the step, or mark it as done.')).toBe(false);
+        expect(isHostWait(hostWait(REMOTE_API, [], 'check'))).toBe(true);
+        expect(isHostWait(undefined)).toBe(false);
+    });
+
+    it('finds the steps that wait for the host to send the prompt to the agent', () => {
+        const offline = hostWait(REMOTE_API, hosts('offline'), 'prompt');
+        expect(offline).toBe('Waiting for the host "Build 1" to connect (offline). The agent gets the prompt when the host is connected.');
+        expect(isPromptHostWait(offline)).toBe(true);
+        expect(isPromptHostWait(hostNoAnswer(REMOTE_API, hosts('connected'), 'prompt'))).toBe(true);
+        expect(isPromptHostWait(hostNoAnswer(REMOTE_API, hosts('connected'), 'check'))).toBe(false);
+        expect(isPromptHostWait(hostWait(REMOTE_API, [], 'prompt'))).toBe(true);
+        expect(isPromptHostWait('The prompt did not get to the agent: The agent tab closed.')).toBe(false);
+    });
+
+    it('gives the plan chat only the repositories of this Mac', () => {
+        expect(localPromptRepos([{ path: API }, { path: REMOTE_API }, { path: WEB }])).toEqual([{ path: API }, { path: WEB }]);
     });
 });

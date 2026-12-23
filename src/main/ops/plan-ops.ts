@@ -23,6 +23,7 @@ import {
     reviewText,
     STEP_STATUS_LABELS,
     type Plan,
+    isHostWait,
     type PlanStep
 } from '@shared/plans';
 import { repoLabel, sameRepoRef } from '@shared/github';
@@ -31,6 +32,7 @@ import { stepPrKey } from '@shared/plan-group-order';
 import { prKey } from '@shared/pr-groups';
 import { taskLinkOf, type Task, type TaskCollection } from '@shared/tasks';
 import type { Project } from '@shared/projects';
+import { remoteHostOf } from '@shared/workspace-path';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
 import { connectionOf, request } from './task-ops';
@@ -77,18 +79,38 @@ export async function projectOfPlan(call: OpCall, plan: Plan): Promise<Project |
     return (await call.service.projects()).find(project => project.id === plan.projectId);
 }
 
+/** The name of a repository for a person: the folder name, and the host of a repository on an SSH host. */
+export function repoName(repo: string): string {
+    const host = remoteHostOf(repo);
+    return host ? `${basename(repo)} (host ${host})` : basename(repo);
+}
+
+/**
+ * The repositories of a project for an error message: the folder names. A folder name that two repositories have, for
+ * example a clone on this Mac and a clone on an SSH host, gives the full paths of these repositories.
+ */
+function repoChoices(repos: readonly string[]): string {
+    const unique = [...new Set(repos)];
+    const names = unique.map(repo => basename(repo));
+    return unique.map((repo, index) => (names.filter(name => name === names[index]).length > 1 ? repo : names[index])).join(', ') || 'none';
+}
+
 /**
  * The repository of a step: the given folder or folder name in the project. Without a value, the current repository
- * when it is in the project, else the only repository of the project. Undefined when no default exists.
+ * when it is in the project, else the only repository of the project. Undefined when no default exists. A folder name
+ * that two repositories of the project have gives an error with their full paths.
  */
 async function stepRepo(call: OpCall, project: Project | undefined, wanted: string | undefined, required: boolean): Promise<string | undefined> {
     const repos = project?.repos ?? [];
     if (wanted) {
         const found = findRepo(repos, wanted);
-        if (!found) {
+        if (!found) throw new CliError('notFound', `The project has no repository "${wanted}". Its repositories are: ${repoChoices(repos)}.`);
+        const name = wanted.trim().replace(/\/+$/, '');
+        const sameName = found === name ? [] : [...new Set(repos)].filter(repo => basename(repo) === name);
+        if (sameName.length > 1) {
             throw new CliError(
-                'notFound',
-                `The project has no repository "${wanted}". Its repositories are: ${repos.map(repo => basename(repo)).join(', ') || 'none'}.`
+                'badRequest',
+                `${sameName.length} repositories of the project have the name "${name}". Give the full path of one: ${sameName.join(', ')}.`
             );
         }
         return found;
@@ -97,10 +119,7 @@ async function stepRepo(call: OpCall, project: Project | undefined, wanted: stri
     const here = (await call.here())?.repo;
     if (here && repos.includes(here)) return here;
     if (repos.length === 1) return repos[0];
-    throw new CliError(
-        'badRequest',
-        `Give the repository of the step. The repositories of the project are: ${repos.map(repo => basename(repo)).join(', ') || 'none'}.`
-    );
+    throw new CliError('badRequest', `Give the repository of the step. The repositories of the project are: ${repoChoices(repos)}.`);
 }
 
 /** The values of a step from the input of an operation, or from one item of the "steps" list of plan.create. */
@@ -145,19 +164,21 @@ function checkEdit(plan: Plan, edit: PlanEdit, now: number): Plan {
 }
 
 /** A short text of a plan for a person: the title, the status, and one line for each step. */
-export function planText(plan: Plan, repoName: (repo: string) => string = basename): string {
+export function planText(plan: Plan, nameOf: (repo: string) => string = repoName): string {
     const review = planReview(plan);
     const lines = [`${plan.title}  [${PLAN_STATUS_LABELS[plan.status]}]  (${plan.id})`];
     if (plan.status === 'draft' && plan.steps.length > 0 && !review.complete) lines.push(reviewText(review));
     plan.steps.forEach((step, index) => {
         const parts = [`  ${index + 1}. ${step.title || 'No title'}`, `[${STEP_STATUS_LABELS[step.status]}]`];
-        if (step.repo) parts.push(repoName(step.repo));
+        if (step.repo) parts.push(nameOf(step.repo));
         if (step.task.kind === 'new') parts.push('new task');
         if (step.task.kind === 'existing') parts.push(`task ${step.task.link.key ?? clip(step.task.link.title, 60)}`);
         if (step.pr) parts.push(`PR #${step.pr.number}`);
         if (plan.status === 'draft' && !step.skip && !step.reviewed) parts.push('(not reviewed)');
         lines.push(parts.join('  '));
-        if (step.detail && (step.status === 'attention' || step.status === 'failed')) lines.push(`     ${step.detail}`);
+        // A pending step of a running plan that waits for its SSH host tells why the plan does not continue.
+        const hostWaiting = step.status === 'pending' && plan.status === 'running' && isHostWait(step.detail);
+        if (step.detail && (step.status === 'attention' || step.status === 'failed' || hostWaiting)) lines.push(`     ${step.detail}`);
     });
     if (plan.status === 'draft' && plan.taskTarget) lines.push(`New tasks go into: ${plan.taskTarget.collectionName ?? plan.taskTarget.collectionId}`);
     if (plan.steps.length === 0) lines.push('  No steps.');

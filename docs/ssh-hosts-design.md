@@ -712,6 +712,79 @@ after the agent got the error, also when the user approves later.
 These tools run in the app, so they work for remote worktrees after the call sites move to `WorkspaceHost`. They
 read terminal output through `terminals.replay` and write through `terminals.write`, which work for both kinds.
 
+`ask_agent` starts the agent of the other worktree in print mode. For a worktree on a host, the agent must run on that
+host, in the worktree, because the files are there. `WorkspaceHost.ask` (`hostAsk` in
+`src/main/hosts/ssh-workspace-host.ts`) runs it on a second `ssh` process on the same ControlMaster, as the bulk reads
+do:
+
+- The script changes to the worktree and runs the print command in an interactive login shell of the host, so the
+  `PATH` of the user applies. The prompt goes on stdin. The answer is the output after a marker, as on the Mac
+  (`askAnswer` in `src/main/agents/ask-agent.ts`).
+- `timeout` on the host stops the agent at the time limit of the call. `ssh` stops 30 seconds later. When the agent
+  goes away, the signal of the call stops `ssh`.
+- So a question works in the four directions: Mac to Mac, Mac to host, host to Mac, and host to host. The "Ask agent"
+  box and the short description of a branch name (`ask.run` with a worktree) use the same path.
+
+### Plans and PR groups
+
+- A plan step can use a repository on a host. The plan runner uses the same calls as for a local step: the worktree,
+  the start commit, the commits, the changes, the push, and the rebase go to the host through `uriWorktrees` and
+  `host.changes`. The pull request opens from the Mac with the remote URL and the branch that `hostGit` reads on the
+  host. A step stacks on the step before it in the same repository key, so a stack stays on one host.
+- The runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). A pending step
+  stays pending, and a running step keeps its state. The timer tries again each 30 seconds. So an offline host does
+  not make a step fail.
+- The last known state can be "connected" while the link is down, until the ping finds the problem, for example
+  after the Mac wakes from sleep. So when a call to the host fails (the worktree list, the new worktree, the push, or
+  a rebase), the runner lists the worktrees of the repository again. When the host does not answer, the step keeps
+  its state with a wait text (`hostNoAnswer`). Only a list that loads and does not contain the worktree fails the
+  step.
+- The runtime on the host can make a new worktree after the link dropped. So a step that waits for the host after
+  "make the worktree" keeps its branch name. The next try looks for a worktree with that branch in the list of the
+  repository, and uses it. Only when no worktree has the branch does the runner make a new worktree.
+- The link can also drop after the worktree exists, while the agent starts. Then the step waits with the "prompt"
+  wait text (`isPromptHostWait`). After the connect, the timer uses the agent that runs in the worktree when that
+  agent got the prompt. Else it sends the prompt again.
+- The runner compares a wait text with the step in the cache, not with the copy from the start of the check. The
+  runner changes the text during the check (for example to "pushing"), and the wait text must replace it.
+- The timer also checks again the steps that "Continue" or "Try again" sent to an offline host, and the restacks
+  that wait for a host (`isHostWait`). A host that is not in Settings › Hosts counts as a wait too, so the step
+  continues when the user adds the host again.
+- The plan page and `plan get` show the wait text of a pending step in a running plan. So the user sees why the plan
+  does not continue.
+- The plan store keeps a `sw-ssh://` repository of a step and a `sw-ssh://` worktree of a coordinator
+  (`isWorkspacePathKey` in `normalizePlan`).
+- The `hello` answer of the runtime gives the time of the host. `SshWorkspaceHost` keeps the difference to the clock
+  of the Mac and corrects the time of each agent state of the host. The runner and `agent send --wait` compare these
+  times with times of the Mac, so a host clock that is wrong does not hide the end of a turn.
+- A PR group sends its prompts to the worktree of the head branch of each pull request. It looks for the branch in
+  each clone of the repository, on the Mac and on the hosts, so the branch of a step on a host goes to its worktree on
+  the host. A clone on a host that is not connected can have the branch. So ShipWarden makes a new worktree only
+  when each clone answered. Else the error names the host.
+- The page saves the last known "origin" remote of each repository on a host (`known-remotes.ts`, in the local
+  storage of the page). A folder on a host that is not connected uses this remote. So a folder that is not a clone
+  of the repository does not stop the prompt. Only a folder whose remote ShipWarden never read stays unchecked.
+  `github:repoOf` rejects when a host does not answer, and gives null only when git says that the folder has no
+  "origin" remote. So only a read that worked changes the saved remote, and a failed read uses the saved remote.
+- `promptAgent` and `submitPrompt` throw an error when the host of the worktree is not connected, before the paste
+  and before each Enter. A host ignores input while it is not connected, so without the error a prompt is lost and
+  ShipWarden shows that the agent is working. With the error, the runner waits for the host, and a watch tries again.
+- Before the push of a step on a host, the runner calls `github:checkHostRepo`. The "origin" remote of the worktree
+  must give the saved repository of the project repository (`HostRepoRefs.checkTarget`). Else the step needs
+  attention, and the text gives both repositories. The main process also checks each pull request write from the
+  window for a `sw-ssh://` path (create, change, set the target, and merge), as the MCP tools and the CLI do.
+- An agent on a host cannot read a file on the Mac. So "Send to agent" for a failed check gives an agent in a worktree
+  on a host the end of the job log in the prompt (`failedCheckLine` in `check-prompts.ts`), not the path of the saved
+  log. `get_checks` does the same with `logTail`. The Review view first finds the clone where it opens the worktree of
+  the pull request, and uses the path of that clone to select the form of the log.
+- The plan chat still gets only the repositories of the Mac (`localPromptRepos`). The chat agent runs on the Mac and
+  reads the files of its folders. It cannot read the files on a host before phase 3. `chat_send` for a project with
+  only remote repositories refuses before the approval, as in phase 1.
+- `plan.step.add` and `plan.step.update` accept the `sw-ssh://` key of a repository. A folder name that two
+  repositories of the project have (for example a clone on the Mac and a clone on a host) gives an error with the full
+  paths. The plan text names the host of a step, for example "api (host build-1)". The plan page also names the
+  host in the repository list, the step details, and "What will run", for example "api (host Build 1)".
+
 ## 8. The abstraction in the app
 
 ### Remote paths

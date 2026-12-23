@@ -2213,3 +2213,94 @@ describe('remote repositories and worktrees', () => {
         expect(pages.filter(page => page.action === 'chat.send')).toHaveLength(1);
     });
 });
+
+describe('plans and PR groups with remote repositories', () => {
+    /** A plan with a reviewed step on the host "build-1" and a reviewed local step. */
+    const remotePlan = (change: Partial<Plan> = {}) =>
+        plan({
+            steps: [
+                { ...newStep(REMOTE_REPO), id: 's1', title: 'API', reviewed: true },
+                { ...newStep('/r/app'), id: 's2', title: 'Client', reviewed: true }
+            ],
+            ...change
+        });
+
+    it('adds a step in a remote repository by its sw-ssh:// path', async () => {
+        const { run, pages, approvals } = setup({ remote: true });
+        await run('plan.step.add', { plan: 'plan1', title: 'Remote', repo: REMOTE_REPO });
+        expect(pages).toEqual([{ action: 'plan.edit', planId: 'plan1', edit: { kind: 'step.add', step: { title: 'Remote', repo: REMOTE_REPO } } }]);
+        expect(approvals).toHaveLength(1);
+    });
+
+    it('uses the remote repository of the current remote worktree for a new step', async () => {
+        const { run, pages } = setup({ remote: true });
+        await run('plan.step.add', { plan: 'plan1', title: 'Remote' }, REMOTE_WORKTREE);
+        expect(pages[0]).toMatchObject({ edit: { step: { repo: REMOTE_REPO } } });
+    });
+
+    it('finds a remote repository by its folder name, and refuses a name that two repositories have', async () => {
+        const only = setup({ repos: ['/r/app', REMOTE_REPO] });
+        await only.run('plan.step.add', { plan: 'plan1', title: 'Remote', repo: 'api' });
+        expect(only.pages[0]).toMatchObject({ edit: { step: { repo: REMOTE_REPO } } });
+        const both = setup({ remote: true });
+        await expect(both.run('plan.step.update', { plan: 'plan1', step: '1', repo: 'api' })).rejects.toThrow(
+            `2 repositories of the project have the name "api". Give the full path of one: /r/api, ${REMOTE_REPO}.`
+        );
+        await expect(both.run('plan.step.add', { plan: 'plan1', title: 'X', repo: 'web' })).rejects.toThrow(
+            `Its repositories are: app, /r/api, ${REMOTE_REPO}.`
+        );
+        expect(both.approvals).toEqual([]);
+    });
+
+    it('runs a plan with a step on a host, and names the host of the step', async () => {
+        const { run, pages } = setup({ remote: true, plans: [remotePlan()] });
+        const result = await run('plan.run', { plan: 'plan1' });
+        expect(pages).toEqual([{ action: 'plan.run', planId: 'plan1' }]);
+        expect((await run('plan.get', { plan: 'plan1' })).message).toContain('1. API  [Not started]  api (host build-1)');
+        expect(result.message).toContain('2. Client  [Not started]  app');
+    });
+
+    it('refuses to run a plan whose remote repository left the project, before the approval', async () => {
+        const { run, approvals } = setup({ plans: [remotePlan()] });
+        await expect(run('plan.run', { plan: 'plan1' })).rejects.toThrow('the repository is not in the project anymore');
+        expect(approvals).toEqual([]);
+    });
+
+    it('continues and links a pull request to a step on a host', async () => {
+        const pr = { number: 3, url: 'https://github.com/o/app/pull/3', base: 'main' };
+        const paused = remotePlan({
+            status: 'paused',
+            steps: [
+                { ...remotePlan().steps[0], status: 'attention', worktreePath: REMOTE_WORKTREE },
+                { ...remotePlan().steps[1], status: 'done', pr }
+            ]
+        });
+        const { run, pages } = setup({ repos: [REMOTE_REPO, '/r/app'], plans: [paused] });
+        await run('plan.step.continue', { plan: 'plan1', step: '1' });
+        await run('plan.step.pr.link', { plan: 'plan1', step: '1', pr: 'o/app#7' });
+        expect(pages).toEqual([
+            { action: 'plan.step', planId: 'plan1', stepId: 's1', command: 'continue' },
+            { action: 'plan.step.pr.link', planId: 'plan1', stepId: 's1', link: 'o/app#7', repos: [REMOTE_REPO, '/r/app'] }
+        ]);
+    });
+
+    it('adds a pull request to a plan whose project has only a remote clone', async () => {
+        const ran = remotePlan({ status: 'done', steps: [{ ...remotePlan().steps[0], status: 'done' }] });
+        const { run, pages } = setup({ repos: [REMOTE_REPO], plans: [ran] });
+        await run('plan.pr.add', { plan: 'plan1', pr: 'o/app#7' });
+        expect(pages).toEqual([{ action: 'plan.pr.add', planId: 'plan1', link: 'o/app#7', repos: [REMOTE_REPO] }]);
+    });
+
+    it('makes the PR group of a plan with steps on a host, and prompts its agents', async () => {
+        const pr = { number: 7, url: 'https://github.com/o/app/pull/7', base: 'main' };
+        const done = remotePlan({ status: 'done', steps: [{ ...remotePlan().steps[0], status: 'done', worktreePath: REMOTE_WORKTREE, pr }] });
+        const { run, pages } = setup({ repos: [REMOTE_REPO], plans: [done] });
+        await run('group.create', { plan: 'plan1' });
+        await run('group.prompt', { group: 'g1', prompt: 'Rename id to userId.', pullRequests: ['7'] });
+        expect(pages).toEqual([
+            { action: 'group.create.plan', planId: 'plan1' },
+            { action: 'group.prompt', groupId: 'g1', keys: ['o/app#7'], prompt: 'Rename id to userId.', push: true }
+        ]);
+        expect((await run('group.get', { group: 'g1' })).message).toContain('o/app#7  Add login  (step 1)');
+    });
+});

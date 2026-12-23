@@ -37,6 +37,26 @@ export type HostWorktrees = Remote<GitWorktreeService>;
 /** The git changes of the worktrees of one host: status, diffs, commit, push, and rebase. */
 export type HostChanges = Remote<GitChangesService>;
 
+/** One question to an agent in print mode on a host (`ask_agent`). */
+export interface HostAskRun {
+    /** The print-mode command, from `printCommand`. */
+    command: string;
+    /** The prompt. The agent reads it on stdin. */
+    prompt: string;
+    timeoutMs: number;
+    /** Stops the agent when it aborts. */
+    signal?: AbortSignal;
+}
+
+/** The questions to agents in print mode on one host. */
+export interface HostAsk {
+    /**
+     * Runs the agent in the folder of the host and returns its answer.
+     * @throws An `Error` when the host is not connected, or when the agent fails, times out, or gives no answer.
+     */
+    run(folder: string, run: HostAskRun): Promise<string>;
+}
+
 /** The checkpoints of the agent turns of one host. */
 export type HostCheckpoints = Remote<CheckpointApi>;
 
@@ -60,6 +80,11 @@ export interface WorkspaceHost {
      * this Mac directly.
      */
     readonly agentFiles?: HostAgentFiles;
+    /**
+     * Runs agents in print mode in the worktrees of an SSH host, for `ask_agent`. The local host has none: the app runs
+     * the agent on this Mac with `AskAgentRunner`.
+     */
+    readonly ask?: HostAsk;
 }
 
 /** All hosts of the app. */

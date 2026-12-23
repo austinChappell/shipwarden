@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ChevronLeft, ClipboardList, GitPullRequest, Plus } from 'lucide-react';
 import { PLAN_STATUS_LABELS, newPlan, planCounts, planGroups, type Plan } from '@shared/plans';
 import type { ViewRoute } from '@shared/nav-history';
@@ -13,6 +13,7 @@ import { canPromptStep } from './plan-actions';
 import { PLAN_PROMPT_ID, PLAN_STATUS_TONES, PlanPage } from './PlanPage';
 import { createPlan, usePlans } from './plan-queries';
 import { NewPlanFromPullRequestsDialog } from './NewPlanFromPullRequestsDialog';
+import { useRemoteHostOf } from '../hosts/host-queries';
 
 interface Props {
     /** The active project. "New plan" makes the plan in it. */
@@ -40,6 +41,17 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
     const plans = useMemo(() => groups.flatMap(group => group.plans), [groups]);
     const open = route.page ? plans.find(plan => plan.id === route.page) : undefined;
     const openProject = open && projects.find(item => item.id === open.projectId);
+
+    // The Mac and an SSH host can each have a clone with the same name. The plan page shows the host, so the user can
+    // tell where a step runs.
+    const hostOf = useRemoteHostOf();
+    const planRepoLabel = useCallback(
+        (repo: string) => {
+            const host = hostOf(repo);
+            return host ? `${repoLabel(repo)} (host ${host.name})` : repoLabel(repo);
+        },
+        [hostOf, repoLabel]
+    );
 
     const putIntoPrompt = usePromptDraft(`plan:${open?.id}`, PLAN_PROMPT_ID);
     const [fromPullRequests, setFromPullRequests] = useState(false);
@@ -70,7 +82,7 @@ export function PlansView({ project, projects, repoLabel, repoColor, route, onRo
                             plan={open}
                             project={openProject}
                             projects={projects}
-                            repoLabel={repoLabel}
+                            repoLabel={planRepoLabel}
                             repoColor={repoColor}
                             onOpenWorktree={onOpenWorktree}
                             onClosed={() => onRoute({})}

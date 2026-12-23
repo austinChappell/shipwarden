@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { bracketedPaste, checkLine, countImageMarks, checksPrompt, logPrompt, repoFolderName, showsAgentDialog } from './agent-text';
+import {
+    bracketedPaste,
+    checkLine,
+    checkLogLine,
+    countImageMarks,
+    checksPrompt,
+    logPrompt,
+    logTail,
+    logTailPrompt,
+    MAX_PROMPT_LOG_CHARS,
+    repoFolderName,
+    showsAgentDialog
+} from './agent-text';
 
 describe('showsAgentDialog', () => {
     it('finds a dialog in text with or without spaces', () => {
@@ -76,5 +88,23 @@ describe('countImageMarks', () => {
         expect(countImageMarks('> [Image #1] [Image #2] What is this?')).toBe(2);
         expect(countImageMarks('>[Image#3]text')).toBe(1);
         expect(countImageMarks('> no images')).toBe(0);
+    });
+});
+
+describe('the log in a prompt for an agent on an SSH host', () => {
+    it('gives the end of a long log from the start of a line', () => {
+        expect(logTail('short', 10)).toEqual({ tail: 'short', truncated: false });
+        expect(logTail('first line\nsecond\nend', 12)).toEqual({ tail: 'second\nend', truncated: true });
+    });
+
+    it('puts the log in the prompt in place of a path', () => {
+        expect(logTailPrompt('test', 'FAIL a.test.ts\n')).toBe(
+            'The CI job "test" failed on this branch. Find the cause of the failure and fix it.\nThe log:\n~~~~\nFAIL a.test.ts\n~~~~'
+        );
+        const long = `${'x'.repeat(10)}\n${'line\n'.repeat(MAX_PROMPT_LOG_CHARS / 5)}last`;
+        const line = checkLogLine({ name: 'check' }, long);
+        expect(line.startsWith(`- "check". The last ${MAX_PROMPT_LOG_CHARS} characters of the log:\n~~~~\nline\n`)).toBe(true);
+        expect(line.endsWith('last\n~~~~')).toBe(true);
+        expect(line).not.toContain('x');
     });
 });

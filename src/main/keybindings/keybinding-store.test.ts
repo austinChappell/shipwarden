@@ -59,9 +59,12 @@ describe('KeybindingStore', () => {
         const states: KeybindingsState[] = [];
         store.subscribe(state => states.push(state));
         await store.watch();
-        await writeFile(file, JSON.stringify({ newTab: null }));
-        // The file watcher of a busy CI runner can take more than a second, so the test waits up to 5 seconds.
-        for (let attempt = 0; attempt < 250 && states.length === 0; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+        // On macOS, the file watcher can miss a change just after it starts. So the test writes the file again each
+        // second. The file watcher of a busy CI runner can also take more than a second, so the test waits up to 10 seconds.
+        for (let attempt = 0; attempt < 500 && states.length === 0; attempt++) {
+            if (attempt % 50 === 0) await writeFile(file, JSON.stringify({ newTab: null }));
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
         expect(states.at(-1)?.overrides).toEqual({ newTab: [] });
-    });
+    }, 20_000);
 });

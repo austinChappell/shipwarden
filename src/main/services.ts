@@ -954,6 +954,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 const command = printCommand(agent.command);
                 if (!command)
                     throw new Error(`ShipWarden can ask only Claude Code, Codex, Gemini CLI, or opencode. The agent of the other worktree is "${agent.name}".`);
+                // The agent of a worktree on an SSH host runs on that host, in the worktree.
+                const { host, path } = hosts.resolve(cwd);
+                if (host.ask) return { agent: agent.name, answer: await host.ask.run(path, { command, prompt, timeoutMs, signal }) };
                 await networkReady;
                 const bundle = certificates.status().bundlePath;
                 const id = `mcp:${randomUUID()}`;
@@ -1193,6 +1196,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         slack,
         slackTokens,
         projectWorktrees,
+        hostRepoRefs,
         screenshots,
         askRunner,
         plans,
