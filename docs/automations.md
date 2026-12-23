@@ -682,11 +682,14 @@ when ShipWarden is closed" on.
 - The agents start in the PTY host, so they show in the app when you open it. They do not get the ShipWarden MCP
   server. While the app is closed, the helper sees only the output of an agent, not its hook state.
 - For a repository on an SSH host, the helper connects to the host and starts the agent there. The host keeps the hook
-  states of its agents, so the helper sees them. The phone does not show the agents on hosts yet.
-- The helper cannot use the hosts while ShipWarden is open without a window, because the app has the connections. The
-  runs and the tasks on hosts then wait. Open the window or quit ShipWarden.
+  states of its agents, so the helper sees them. The phone shows these agents too.
 - The helper connects to the hosts only when "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile is on.
   When it is off, the runs and the tasks on hosts wait until you open ShipWarden, and their text names the setting.
+- The helper connects to the hosts about 30 seconds after you quit ShipWarden. A run on a host waits until then.
+- Quit ShipWarden (⌘Q) to run automations on a host. When you only close the window, the app keeps the connections to
+  the hosts, but the helper runs the automations. A run or a task on a host then waits until you quit ShipWarden or open
+  its window. Runs on this Mac do not wait. See
+  [Background work on hosts](remote-hosts.md#background-work-on-hosts).
 - A run that asks for approval waits. You can approve or skip it on the iPhone, in the Agents tab. The phone shows
   the runs that are waiting for approval also while the app is open.
 - The helper reads GitHub with `GITHUB_TOKEN` or the GitHub CLI (`gh auth login`). It cannot read a token that you

@@ -46,6 +46,8 @@ This document is a draft. We change it when we make decisions.
 | 2026-12-20 | `ask_agent` to a remote worktree runs the print command on a second `ssh` process on the ControlMaster. The command runs in an interactive login shell of the host, with `timeout` on the host. The plan runner waits while the host of a step is not connected. | The files and the agent login are on the host. A long answer does not block the terminal channel. A step must not fail because the Mac slept. |
 | 2026-12-23 | The file watch on an SSH host uses one `fs.watch` for each folder, not the recursive `fs.watch`. It skips `.git`, `node_modules`, and the folders that git ignores, and it uses at most half of the watches of the user. When it cannot get more watches, it polls the open folders without a watch each 2 seconds and sends a warning. | On Linux, the recursive watch of Node 24 throws an uncaught `ENOSPC` error when a new folder comes after the limit. The daemon has the agents of the user and must not stop. |
 | 2026-12-23 | A save of a file on an SSH host writes only when the file still has the text that the editor read (`files/saveFile`). Else the editor shows a conflict. A save of a local file has no check. | An agent on the host can change the file while the link is slow or down, so the editor can have old text. Local users see no change in behavior. |
+| 2026-12-23 | Only one process keeps the connections to the SSH hosts (`hostOwner`). The app has them while it is connected to the helper socket. Else the background helper has them. The helper waits 30 seconds before it connects. While the app is open, the phone server of the helper gets the sessions on the hosts through the app. | The app answers the MCP messages and the CLI requests of the agents on a host, and the helper cannot. One owner also prevents a prompt that both processes send. The wait prevents two moves of the connections at a restart of the app. |
+| 2026-12-23 | An automation run or a queue item on a host that is not connected waits. It does not fail at once. It saves its branch before the start, so the next try uses the worktree that the host made. | A link drops often, for example when the Mac sleeps. Without the saved branch, a new try makes a second worktree and a second agent for the same work. |
 
 ## The old name (Yardmaster)
 
@@ -923,7 +925,8 @@ The user guide and the file format are in [automations.md](automations.md).
   - Agents: `HelperAgents` (`src/main/helper/headless-agents.ts`) makes the worktree with `GitWorktreeService` and the
     worktree settings, starts the setup script, and starts the agent in the PTY host with the agent hooks. The hooks
     cannot reach the app while it is closed, so the helper sees the state of an agent from its output only
-    (`sessionBusy`). The agents of the helper do not get the ShipWarden MCP server. It does not answer an agent dialog.
+    (`sessionBusy`). For an agent on an SSH host, the runtime of the host keeps the hook state, so the helper sees it.
+    The agents of the helper do not get the ShipWarden MCP server. The helper does not answer an agent dialog.
     It cannot change the mode of a running agent.
   - Approvals: a pending run waits. The phone can approve or skip it (see "Mobile").
   - Not in the helper: the usage limits (the helper has no usage data), the usage budget, `pr.merged`, the setting
@@ -1295,7 +1298,8 @@ The user guide is in [cli.md](cli.md).
 
 A repository can live on a Linux host that the user reaches with SSH. Phase 1 added the terminals and the worktrees,
 phase 2 added git and the checkpoints, phase 5 added the ShipWarden tools and the chat view for the agents on the host,
-and phase 3 added the files. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is
+phase 3 added the files, phase 4 added the language servers, and phase 6 added the automations, the task queue, the
+phone, and the connections of the background helper. The user guide is [remote-hosts.md](remote-hosts.md), and the full design is
 [ssh-hosts-design.md](ssh-hosts-design.md).
 
 ```
@@ -2179,7 +2183,9 @@ default) runs the phone server in a background helper. The page asks before it t
     shows the wait as the message of the agent. After a failure, the phone gets "Agent needs input", and the Mac shows a
     notification when the "Automations" notifications are on. A stop of the helper loses a prompt that is waiting.
   - **App without a window.** The app then has the hosts, but no page can start an agent. A start on a host gets 503. A
-    start on this Mac runs in the helper.
+    start on this Mac runs in the helper. The helper also has the automation lock then, because the app wants the lock
+    only while a window is open. `HelperHosts.links` gives "offline" for each host, so the runs and the queue items on a
+    host wait until the app quits or opens a window.
   - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.
     After a sleep without a network change, the ping finds a dead link in about 40 seconds.
 - **Automations.** `HelperAutomations` (`src/main/helper/helper-automations.ts`) runs the automations and the task queue

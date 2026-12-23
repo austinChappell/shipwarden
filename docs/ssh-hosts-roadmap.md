@@ -17,8 +17,8 @@ connection. The Mac does not need a fast link or a strong CPU.
 | 2 | Git | Done (#363 to #367, and the docs) | L |
 | 5 | Agent tools | Done (#369 to #373, and the docs) | M |
 | 3 | Files | Done (#382 to #384, and the docs) | M |
-| 4 | LSP | Done (#386, #387, and the UI and docs) | M |
-| 6 | Background work | Next | M |
+| 4 | LSP | Done (#386 to #388) | M |
+| 6 | Background work | Done (#389 to #391, and the docs) | M |
 
 Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks.
 
@@ -87,11 +87,18 @@ With phase 4, the editor of a remote worktree has diagnostics, hover, go to defi
 Differences from the plan: the Mac compiles gopls, because it has no release builds. Go to definition does not open a file
 outside the worktree. The details are in section 11 of the design.
 
-### Phase 6: background work
+### Phase 6: background work (done)
 
 - Automations and the task queue for remote worktrees.
-- The phone app for remote worktrees.
+- The phone app for remote worktrees. It can start an agent on a host.
 - The background helper connects to the hosts too, so this work continues while the app is closed.
+
+With phase 6, the user can quit the app, and the automations, the task queue, and the phone continue to work with the
+hosts.
+
+Differences from the plan: only one process has the connections at a time, the app while it is open, else the helper.
+While the app runs without a window, the work on a host waits. The MCP tools and the `shipwarden` command on a host still
+need the app. Slack in the helper uses only the repositories on the Mac. The details are in section 11 of the design.
 
 ## Why this order
 
@@ -154,10 +161,24 @@ Test phase 4 on a real host:
 
 The checklist is in the pull request of phase 4 step 3.
 
+## After phase 6
+
+Test phase 6 on a real host:
+
+- An automation on a host while the app is closed.
+- A start on a host from the phone.
+- A push notification from a remote agent.
+- The app and the helper connected to one host at the same time.
+
+The checklist is in the pull request of phase 6 step 4.
+
 ## After the phases
 
 These items are not in a phase yet:
 
+- **Work on a host while the app has no window.** The app has the connections then, but the helper runs the automations.
+- **The ShipWarden tools while the app is closed.** The helper cannot answer the MCP messages and the CLI requests of the
+  agents on a host.
 - **macOS hosts**, for example a Mac mini. They need the launchd code and a separate `cli.json` path.
 - **The plan chat** with the files of a repository on a host. The chat agent runs on the Mac and reads local folders.
 - **Usage of the logins on the host** in the usage view.
