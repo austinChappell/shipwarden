@@ -584,6 +584,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private readonly seqs = new Map<string, number>();
     /** The links to the daemons of older builds, which keep their running sessions. */
     private readonly outdated = new Set<OutdatedDaemon>();
+    /** The daemon that `discoverOutdated` checks now. It is not in `outdated` yet, so `dropLink` must close it too. */
+    private checking: OutdatedDaemon | undefined;
     /** The outdated daemon of each of its sessions. The other sessions are on the daemon of the current build. */
     private readonly outdatedOwners = new Map<string, OutdatedDaemon>();
     /** The build of each session of an outdated daemon. It stays when the link drops, so a failed link keeps the sessions. */
@@ -1271,9 +1273,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
     /**
      * Finds the daemons of older builds on the host (`docs/ssh-hosts-design.md`, section 4). The app keeps a link to each
      * daemon with running sessions, and returns these sessions with `hostOutdated`. It stops a daemon without running
-     * sessions. An error does not stop the connect: the app then keeps the last known sessions of that daemon.
+     * sessions. An error does not stop the connect: the app then keeps the last known sessions of that daemon. When the
+     * link of `opened` drops or the host stops, the function leaves no open link to a daemon. Else the daemon counts this
+     * link as another app, and the next process does not show its sessions.
      */
-    private async discoverOutdated(hello: RuntimeHello, token: string): Promise<TerminalSession[]> {
+    private async discoverOutdated(hello: RuntimeHello, token: string, opened: HostChannel): Promise<TerminalSession[]> {
         const { transport, name } = this.options;
         if (!transport.openBuild) return [];
         const result = await transport.run(`sh -c ${shellQuote(listSocketsScript(hello.home))}`, { timeoutMs: this.timing.attachTimeoutMs });
@@ -1285,9 +1289,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const folder = (uid: number) => runtimeSocketFolder(hello.home, uid, maxSocketPathBytes(platform));
         const sessions: TerminalSession[] = [];
         for (const socket of parseSockets(result.stdout, folder, hello.buildId)) {
+            if (this.channel !== opened) break;
             let daemon: OutdatedDaemon | undefined;
             try {
                 const channel = await transport.openBuild(socket.buildId, socket.socketPath);
+                if (this.channel !== opened) {
+                    channel.close();
+                    break;
+                }
                 daemon = new OutdatedDaemon({
                     buildId: socket.buildId,
                     channel,
@@ -1298,6 +1307,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     relay: connection => this.listenRelay(connection),
                     onClosed: closed => this.outdated.delete(closed)
                 });
+                this.checking = daemon;
                 const listed = await withTimeout(daemon.list(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
                 if (daemon.running.size === 0) {
                     // Only close the link. Without apps, the daemon stops after its idle time. Another app keeps it.
@@ -1313,6 +1323,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     daemon.close();
                     continue;
                 }
+                // `dropLink` or the daemon can close the link just after the answer.
+                if (daemon.isClosed) throw new Error('The link closed.');
                 console.log(`[hosts] The runtime of build ${socket.buildId} on "${name}" has ${daemon.running.size} running sessions. It keeps them.`);
                 this.outdated.add(daemon);
                 for (const session of listed) {
@@ -1322,11 +1334,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 sessions.push(...listed.map(session => this.toApp(session)));
             } catch (error) {
                 daemon?.close();
+                if (this.channel !== opened) break;
                 // Keep the last known sessions of the daemon. The reconcile then does not report them as ended.
                 sessions.push(...[...this.sessions.values()].filter(session => this.outdatedBuilds.get(session.id) === socket.buildId));
                 console.warn(
                     `[hosts] No link to the runtime of build ${socket.buildId} on "${name}": ${error instanceof Error ? error.message : String(error)}`
                 );
+            } finally {
+                if (this.checking === daemon) this.checking = undefined;
             }
         }
         return sessions;
@@ -1379,7 +1394,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             // After the clock: the sessions have times of the host.
             const sessions = hostSessions.map(session => this.toApp(session));
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
-            const outdated = await this.discoverOutdated(this.hello, token);
+            const outdated = await this.discoverOutdated(this.hello, token, opened);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
             const reconnect = this.everConnected;
             this.everConnected = true;
@@ -1418,6 +1433,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         channel?.close();
         // The links to the outdated daemons use the same SSH connection. The next connect finds the daemons again.
         [...this.outdated].forEach(daemon => daemon.close());
+        this.checking?.close();
         this.outdatedOwners.clear();
     }
 

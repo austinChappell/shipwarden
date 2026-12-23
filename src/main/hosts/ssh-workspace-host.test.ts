@@ -45,7 +45,7 @@ import { watchNetwork, networkSignature } from './network-watch';
 import { sshControlPath, type SshTarget } from './ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
-import { listSocketsScript, parseSockets } from './outdated-daemon';
+import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import {
     bulkParamsRequest,
     changesProxy,
@@ -653,10 +653,11 @@ describe('SshWorkspaceHost', () => {
     ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
+        const transport = link.transport();
         const host = new SshWorkspaceHost({
             id: 'h1',
             name: 'devbox',
-            transport: link.transport(),
+            transport,
             events,
             timing,
             ...(agentKey ? { agentKey } : {}),
@@ -675,7 +676,7 @@ describe('SshWorkspaceHost', () => {
             onFilesChanged: event => recorded.filesChanged.push(event)
         });
         hosts.push(host);
-        return { host, recorded };
+        return { host, recorded, transport };
     }
 
     it('runs the git changes and the checkpoints on the host, with the sw-ssh paths of the app', async () => {
@@ -1430,6 +1431,53 @@ describe('SshWorkspaceHost', () => {
         expect(appA.host.state).toBe('connected');
         expect(link.stops).toEqual([]);
         expect((await appA.host.terminals.list()).find(item => item.id === session.id)?.exited).toBe(false);
+    });
+
+    // The helper gives the hosts to the app while it is looking for older daemons.
+    it.each(['openBuild', 'list', 'otherApps'] as const)('leaves no link to an older daemon when the host stops during %s', async step => {
+        const old = makeHost();
+        link.build = OLD_BUILD;
+        await old.host.start();
+        const session = await old.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        old.host.dispose();
+        link.build = BUILD;
+
+        const helper = makeHost(FAST, undefined, true, undefined, undefined, undefined, undefined, undefined, true);
+        const stopAt = async () => {
+            helper.host.dispose();
+            // The app connects only after the helper closed its links.
+            await new Promise(resolve => setTimeout(resolve, 50));
+        };
+        const transport = helper.transport;
+        const openBuild = transport.openBuild?.bind(transport);
+        if (!openBuild) throw new Error('The transport has no openBuild.');
+        const opened: HostChannel[] = [];
+        transport.openBuild = async (...args) => {
+            const channel = await openBuild(...args);
+            opened.push(channel);
+            if (step === 'openBuild') await stopAt();
+            return channel;
+        };
+        const spy =
+            step === 'openBuild'
+                ? undefined
+                : vi.spyOn(OutdatedDaemon.prototype, step).mockImplementationOnce(async function (this: OutdatedDaemon) {
+                      // The answer comes, and the host stops before the search continues.
+                      const answer = step === 'list' ? [{ ...session, hostOutdated: true }] : 0;
+                      this.running.add(session.id);
+                      await stopAt();
+                      return answer as never;
+                  });
+        await helper.host.start();
+        spy?.mockRestore();
+        expect(opened).toHaveLength(1);
+        await expect(Promise.race([opened[0].closed, new Promise(resolve => setTimeout(() => resolve('open'), 1000))])).resolves.not.toBe('open');
+
+        // The app is the only app of the older daemon, so it shows the running agent.
+        const { host, recorded } = makeHost(FAST, undefined, true);
+        await host.start();
+        expect(recorded.sessionLists).toEqual([[session.id]]);
+        expect((await host.terminals.list())[0]).toMatchObject({ id: session.id, hostOutdated: true });
     });
 
     it('refuses "Stop" for an outdated daemon after another app connects to it', async () => {
