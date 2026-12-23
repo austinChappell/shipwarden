@@ -22,7 +22,8 @@ interface GitResult {
     code: number;
 }
 
-function git(cwd: string, args: string[], input?: string): Promise<GitResult> {
+/** Runs git in a folder. The result has the exit code. The Promise rejects when git cannot run. */
+export function git(cwd: string, args: string[], input?: string): Promise<GitResult> {
     return new Promise((resolve, reject) => {
         const child = execFile('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
             const code =

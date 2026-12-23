@@ -912,11 +912,14 @@ describe('SshWorkspaceHost', () => {
         // A change gives an event with the sw-ssh root. After a reconnect, the host watches the root again and tells the
         // page to read the root again.
         await host.files.watch(uri);
+        // A change before the end of the first walk gives no event, so the page reads all its files again.
+        expect(recorded.filesChanged).toContainEqual({ root: uri, directories: [''], full: true });
+        recorded.filesChanged.splice(0);
         await writeUntil(join(repo, 'src', 'c.ts'), () => recorded.filesChanged.some(event => event.root === uri && event.directories.includes('src')));
         link.channel.close();
         await until(() => host.state === 'reconnecting');
         await until(() => host.state === 'connected');
-        await until(() => recorded.filesChanged.some(event => event.root === uri && event.directories.includes('')));
+        await until(() => recorded.filesChanged.some(event => event.root === uri && event.full === true));
         recorded.filesChanged.splice(0);
         await writeUntil(join(repo, 'src', 'd.ts'), () => recorded.filesChanged.some(event => event.directories.includes('src')));
 

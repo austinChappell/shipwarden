@@ -33,6 +33,11 @@ export interface FilesChangedEvent {
      * checks only the open folders at an interval.
      */
     warning?: string;
+    /**
+     * True: the watch was off, for example while the link to an SSH host was down. A file in each folder can have a
+     * change, so "directories" does not have all the folders.
+     */
+    full?: boolean;
 }
 
 /** Sorts entries like Orca: folders first, then by name. The comparison ignores case. Dot files sort first. */

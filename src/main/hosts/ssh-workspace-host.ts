@@ -968,6 +968,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
     /**
      * Watches a worktree root on the host. The first watch of a root sends `files/watch`. While the host is not connected,
      * the function keeps the watch and returns. `rewatchFiles` then starts it after the connect.
+     *
+     * The page can read a file before the host watches its folder, and a change between them gives no event. So the page
+     * gets a full change after the walk of the host, and it reads the open folders and the open files again.
      * @throws An `Error` when the runtime cannot watch the root, for example when the root is not a folder.
      */
     private async watchFiles(root: string): Promise<void> {
@@ -982,6 +985,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.unwatchFiles(root, false);
             throw error;
         }
+        if (this.fileWatches.has(hostPath)) this.sendFullChange(hostPath);
+    }
+
+    /** Tells the page that each file of a watched root can have a change. */
+    private sendFullChange(hostPath: string): void {
+        this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [''], full: true });
     }
 
     /** Removes one watch of a root. The last watch of a root sends `files/unwatch` when the host is connected. */
@@ -999,12 +1008,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
 
     /**
      * Sends the watches of the worktree roots again on a new connection. The files can have changed while the link was
-     * down, so the page gets a change of the root and reads the open folders again.
+     * down, so the page gets a full change and reads the open folders and the open files again.
      */
     private rewatchFiles(): void {
         for (const hostPath of this.fileWatches.keys()) {
             void this.request(FileWatchMethods.watch, [hostPath]).then(
-                () => this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [''] }),
+                () => this.sendFullChange(hostPath),
                 error => console.warn(`[hosts] No watch of ${hostPath} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`)
             );
         }

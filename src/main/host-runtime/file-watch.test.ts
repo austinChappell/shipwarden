@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { EventEmitter } from 'events';
 import { mkdirSync, rmSync, watch, writeFileSync, type FSWatcher } from 'fs';
 import { promises as fs } from 'fs';
@@ -191,6 +192,97 @@ describe('FileWatchService', () => {
         app.close();
         await closing;
         expect(manual.folders()).toEqual([]);
+    });
+
+    it('sends the changes at the maximum wait while a file changes all the time', async () => {
+        const manual = manualWatch();
+        service = new FileWatchService({ watch: manual.watch, debounceMs: 100, maxWaitMs: 300 });
+        const app = fakeApp();
+        await service.watch(app, root);
+        const noise = setInterval(() => manual.rename(root, ''), 20);
+        try {
+            manual.rename(path.join(root, 'src'), '');
+            await until(() => app.events.some(event => event.directories.includes('src')), 2000);
+        } finally {
+            clearInterval(noise);
+        }
+    });
+
+    it('gives no watch to the folders that git ignores, also in a nested repository and for a new folder', async () => {
+        await fs.rm(path.join(root, '.git'), { recursive: true });
+        execFileSync('git', ['init', '-q', root]);
+        await fs.writeFile(path.join(root, '.gitignore'), 'dist/\n:odd/\n');
+        await fs.mkdir(path.join(root, 'dist', 'inner'), { recursive: true });
+        await fs.mkdir(path.join(root, ':odd'));
+        const nested = path.join(root, 'nested');
+        execFileSync('git', ['init', '-q', nested]);
+        await fs.writeFile(path.join(nested, '.gitignore'), 'target/\n');
+        await fs.mkdir(path.join(nested, 'target'));
+        await fs.mkdir(path.join(nested, 'lib'));
+        const manual = manualWatch();
+        service = new FileWatchService({ watch: manual.watch, debounceMs: 5 });
+        await service.watch(fakeApp(), root);
+        const relative = () => manual.folders().map(folder => path.relative(root, folder));
+        expect(relative()).toEqual(['', 'nested', 'nested/lib', 'src', 'src/deep']);
+
+        await fs.mkdir(path.join(nested, 'lib', 'target'));
+        await fs.mkdir(path.join(nested, 'lib', 'new'));
+        manual.rename(path.join(nested, 'lib'), 'target');
+        manual.rename(path.join(nested, 'lib'), 'new');
+        await until(() => relative().includes('nested/lib/new'));
+        expect(relative()).not.toContain('nested/lib/target');
+    });
+
+    it('uses at most its part of the watches for all trees, and releases watches when the system has no free watch', async () => {
+        const manual = manualWatch();
+        service = new FileWatchService({ watch: manual.watch, debounceMs: 5, maxWatches: async () => 4 });
+        const app = fakeApp();
+        const other = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'swr-other-')));
+        try {
+            await fs.mkdir(path.join(other, 'a'));
+            await service.watch(app, root);
+            expect(manual.open.length).toBe(3);
+            expect(app.events).toEqual([]);
+            await service.watch(app, other);
+            expect(manual.open.length).toBe(4);
+            expect(app.events.find(event => event.root === other)?.warning).toContain('max_user_watches');
+            // A tree that stops gives its watches back.
+            service.unwatch(app, root);
+            service.unwatch(app, other);
+            await service.watch(app, other);
+            expect(manual.open.length).toBe(2);
+        } finally {
+            await fs.rm(other, { recursive: true, force: true });
+        }
+        service.dispose();
+
+        let count = 0;
+        const full = manualWatch();
+        service = new FileWatchService({
+            watch: (folder, listener) => {
+                if (++count > 2) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+                return full.watch(folder, listener);
+            }
+        });
+        await service.watch(app, root);
+        expect(full.folders()).toEqual([root]);
+    });
+
+    it('ends the watch call of a second app after the first walk', async () => {
+        const manual = manualWatch();
+        let start: (max: number) => void = () => undefined;
+        service = new FileWatchService({ watch: manual.watch, maxWatches: () => new Promise(resolve => (start = resolve)) });
+        const first = service.watch(fakeApp(), root);
+        await sleep(50);
+        let done = false;
+        const second = service.watch(fakeApp(), root).then(() => {
+            done = true;
+        });
+        await sleep(50);
+        expect(done).toBe(false);
+        start(100);
+        await Promise.all([first, second]);
+        expect(manual.open.length).toBe(3);
     });
 
     it('polls the open folders without a watch at the inotify limit, and tells each app how to raise the limit', async () => {

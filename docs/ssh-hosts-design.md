@@ -1097,7 +1097,7 @@ Differences from the design above:
 | node-pty on Linux | The addon does not load on an old or unusual host | Build with glibc 2.28. The preflight check reads the glibc version and refuses older hosts with a clear message. |
 | logind stops the `setsid` daemon at logout | Agents stop overnight | The preflight warning with the `loginctl enable-linger` command. |
 | Latency | File views and diffs feel slow on a far host | Keep the TanStack Query cache in the page. Batch reads. Move the file watch events, not file polls. |
-| The inotify watch limit on Linux | The file watch fails on a large repository | The runtime falls back to a poll of the open folders and tells the user to raise `fs.inotify.max_user_watches`. |
+| The inotify watch limit on Linux | The file watch fails on a large repository | The runtime skips the folders that git ignores and uses at most half of the watches of the user. When it cannot get more watches, it polls the open folders and tells the user to raise `fs.inotify.max_user_watches`. |
 | Path strings everywhere | A `sw-ssh://` path reaches a local `fs` call | A lint rule or a runtime guard in `LocalWorkspaceHost` that throws for a `sw-ssh://` path. |
 | Corporate bastions with a second factor | Reconnects ask for a code each time | `ControlPersist=10m` keeps the master. "Connect in terminal" for the code. |
 | The download of the runtime through a work VPN | The download fails | Use `TrustedCertificates`. Allow a manual install from a file. |

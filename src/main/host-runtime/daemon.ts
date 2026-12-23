@@ -3,7 +3,7 @@ import { randomBytes } from 'crypto';
 import { mkdirSync } from 'fs';
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import { userInfo } from 'os';
-import { basename, dirname, isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join, posix } from 'path';
 import { hookSettingsPaths, writeAgentHookFiles } from '../agents/hook-files';
 import { shellIntegrationEnv, type ShellIntegration } from '../agents/shell-integration';
 import type { PtyHostHello } from '../pty-host/protocol';
@@ -252,8 +252,8 @@ export function startCleanupTimer(bulk: BulkStore, trash: string, intervalMs = B
 /**
  * Returns the file methods of the runtime (`FILE_METHODS`) for the file service of the host. Each method checks that the
  * root is an absolute path. `FileService` then keeps each path in the root (`resolveInside`). `readRange` gives the bytes
- * as base64, because JSON has no bytes. `listDirectory` records the folder as an open folder of the explorer, so the poll
- * of the file watch can check it (`FileWatchService.listed`).
+ * as base64, because JSON has no bytes. `listDirectory` records the folder as an open folder of the explorer, and `readFile`
+ * records the folder of the file. So the poll of the file watch can check them (`FileWatchService.listed`).
  */
 export function hostFileTarget(service: FileService, watches: Pick<FileWatchService, 'listed'>): Record<FileMethodName, (...params: never[]) => unknown> {
     const target = {} as Record<FileMethodName, (...params: unknown[]) => unknown>;
@@ -269,6 +269,12 @@ export function hostFileTarget(service: FileService, watches: Pick<FileWatchServ
         const entries = await listDirectory(root, directory);
         watches.listed(root as string, typeof directory === 'string' ? directory : '');
         return entries;
+    };
+    const readFile = target.readFile;
+    target.readFile = async (root, file, ...rest) => {
+        const content = await readFile(root, file, ...rest);
+        watches.listed(root as string, posix.dirname(String(file)));
+        return content;
     };
     const readRange = target.readRange;
     target.readRange = async (...params) => ((await readRange(...params)) as Buffer).toString('base64');
