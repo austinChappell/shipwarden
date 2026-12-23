@@ -154,6 +154,12 @@ export interface McpToolService {
      * @throws An error when ShipWarden has no saved repository, or when the remote gives a different repository.
      */
     checkHostRepo(worktree: string): Promise<void>;
+    /**
+     * Checks that Settings › Hosts permits the app tools for the host of a worktree on an SSH host
+     * (`HostSettings.appTools`). A worktree on this Mac passes at once.
+     * @throws An error with the reason when the setting is off.
+     */
+    checkAppTools(worktree: string): Promise<void>;
     pullRequests: McpPullRequests;
     browser: McpBrowser;
     watches: McpWatchStore;
@@ -840,6 +846,9 @@ export class McpTools implements ToolHost {
         const { worktree } = context;
         switch (name) {
             case 'list_worktrees': {
+                // With "all", the list has the worktrees and the agents of the other repositories, the Mac, and the other
+                // hosts. That is the data of the app tools.
+                if (args.all === true) await this.service.checkAppTools(worktree);
                 const list = await this.service.worktrees(worktree, args.all === true);
                 return jsonResult({ current: worktree, worktrees: list });
             }

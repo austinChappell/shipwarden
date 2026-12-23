@@ -31,7 +31,7 @@ import { KeybindingStore } from './keybindings/keybinding-store';
 import { DICTATION_HELPER_NAME, DictationService } from './dictation/dictation-service';
 import { DocumentConverter } from './documents/document-converter';
 import { KEYBINDINGS_FILE_NAME } from '@shared/keybindings';
-import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, remoteHostOf } from '@shared/workspace-path';
 import { PlanStore } from './plans/plan-store';
 import { Coordinators } from './coordinator/coordinators';
 import { PrGroupStore } from './pr-groups/pr-group-store';
@@ -73,7 +73,7 @@ import { HostSettings } from './hosts/host-settings';
 import { readInstallId } from './hosts/install-id';
 import { readSshConfigHosts } from './hosts/ssh-config';
 import { runSshControl } from './hosts/ssh-command';
-import type { HostArchitecture } from '@shared/hosts';
+import { appToolsOffText, type HostArchitecture } from '@shared/hosts';
 import type { TerminalEvents } from './terminal/terminal-manager';
 import { ProjectWorktrees } from './worktrees/project-worktrees';
 import { SettingsStore } from './settings-store';
@@ -414,18 +414,11 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
         mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal),
         // The `shipwarden` command on the hosts runs with the same handler as the local command. A write on a worktree
-        // that is not on the host asks at each call. The command of a host works only when Settings › Hosts permits it:
-        // the read commands ask nothing.
+        // that is not on the host asks at each call. The command of a host works only when Settings › Hosts permits it
+        // (`HostSettings.appTools`): the read commands ask nothing. `OpsRunner.run` checks the same setting for the MCP
+        // app tools.
         cli: async (request, host, signal): Promise<CliResponse> => {
-            if (!(await hostStore.get(host.id))?.settings.shipwardenCommand) {
-                return {
-                    ok: false,
-                    error: {
-                        code: 'denied',
-                        message: `The shipwarden command is off for the host "${host.name}". Ask the user to turn on "shipwarden command" for this host in Settings › Hosts of ShipWarden.`
-                    }
-                };
-            }
+            if (!(await hostStore.get(host.id))?.settings.appTools) return { ok: false, error: { code: 'denied', message: appToolsOffText(host.name) } };
             return cli.relay(request, host, signal);
         }
     });
@@ -915,6 +908,12 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         service: {
             worktrees: async (caller, all) => worktreesFromSnapshot(await remoteSnapshot.build(), caller, all),
+            checkAppTools: async worktree => {
+                const hostId = remoteHostOf(worktree);
+                if (!hostId) return;
+                const config = await hostStore.get(hostId);
+                if (!config?.settings.appTools) throw new Error(appToolsOffText(config?.displayName ?? hostId));
+            },
             checkHostRepo: async worktree => {
                 if (!isRemoteWorkspacePath(worktree)) return;
                 await hostRepoRefs.check(worktree, await projectWorktrees.repoOf(worktree).catch(() => undefined));
@@ -1040,6 +1039,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                     name: status.config.displayName,
                     alias: status.config.alias,
                     state: status.connection,
+                    appTools: status.config.settings.appTools,
                     ...(status.check.state === 'done' ? { agents: status.check.preflight.facts.agents } : {})
                 })),
             codeFolder: async () => (await settings.get()).codeFolder || undefined,

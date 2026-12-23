@@ -243,12 +243,15 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
 ### What a connected host can read
 
-While ShipWarden is connected to a host, the agents on the host can use the ShipWarden MCP tools. They can also use the
-`shipwarden` command when **shipwarden command** is on for the host in Settings › Hosts. This switch is on for a new
-host, and off for a host that you added before this version. When you turn it on, ShipWarden asks you to confirm. A
-write asks you first. When it acts outside the host, it asks at each call. A read does not ask. So each
-process on the host that can read `~/.shipwarden/cli.json` or the MCP config of an agent can read the data of
-ShipWarden without a dialog. This data includes:
+While ShipWarden is connected to a host, the agents on the host can use the MCP tools of their own worktree, for
+example `get_pull_request`, `ask_agent`, and `start_worker`. The app tools (`plan_*`, `task_*`, `agent_*`,
+`automation_*`, and the others) and the `shipwarden` command work only when **App tools** is on for the host in
+Settings › Hosts. `list_worktrees` with "all" needs it too. This switch is on for a new host, and off for a host that
+you added before this version. When you turn it on, ShipWarden asks you to confirm.
+
+With **App tools** on, a write asks you first. When it acts outside the host, it asks at each call. A read does not
+ask. So each process on the host that can read `~/.shipwarden/cli.json` or the MCP config of an agent can read the
+data of ShipWarden without a dialog. This data includes:
 
 - The agents on the Mac and on the other hosts, with the last prompt and the last message of each agent
   (`agent list --all`).
@@ -271,8 +274,8 @@ ShipWarden without a dialog. This data includes:
   address or a header of an automation. The host gets `•••` for the value of each secret.
 
 The root user of the host can read these files too. Connect only a host that you trust with this data. Settings ›
-Hosts shows this notice too. With **shipwarden command** off, the command on the host fails with a message that tells
-the agent to ask you.
+Hosts shows this notice too. With **App tools** off, each app tool and each command of the host fail with a message
+that tells the agent to ask you.
 
 Do not type a token directly into an automation. Use a secret, for example `{{secret.CI_TOKEN}}` (see
 [automations.md](automations.md)). When the host saves an automation with `•••` as the value of a secret, the secret

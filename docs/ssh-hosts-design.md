@@ -647,8 +647,12 @@ after the agent got the error, also when the user approves later.
   which runs `swr cli` with the full path. This folder has no other command. Each new session gets it at the start of
   its `PATH` (`remoteSessionEnv`). A login profile that sets the `PATH` again can remove it. The full path then still
   works. `shipwarden skill install` works on the host too: it writes the skill into `~/.claude/skills` of the host.
-- Each host has the setting `shipwardenCommand` (Settings › Hosts). The app answers a relayed CLI request only when it
-  is on. Else it answers `denied` with the reason. The read operations ask nothing and give the data of all projects,
+- Each host has the setting `appTools` ("App tools" in Settings › Hosts). It controls each operation of `OPS` that the
+  host requests: the relayed CLI requests and the MCP app tools of the agents on the host. `OpsRunner.run` checks it
+  for each request with `requestHost`, and the `cli` callback of `SshHosts` checks it before the CLI handler.
+  `list_worktrees` with "all" checks it too (`McpToolService.checkAppTools`). When it is off, the app answers `denied`
+  with the reason (`appToolsOffText`). The tools of the own worktree of an agent stay. The read operations ask nothing
+  and give the data of all projects,
   so a host that the user added before this version gets the value false (`normalizeHostConfig`). A new host gets true
   (`DEFAULT_HOST_SETTINGS`). The switch asks for a confirmation that names the data: the prompts and the messages of
   the agents, the tasks, the chats, the pull requests, and the automations.

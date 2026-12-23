@@ -625,7 +625,13 @@ describe('SshWorkspaceHost', () => {
 
     it('runs a shipwarden command of the host with the CLI handler of the app, in the sw-ssh worktree of its folder', async () => {
         const worktree: McpWorktree = { path: 'sw-ssh://h1/home/dev/repo', name: 'repo', repo: 'sw-ssh://h1/home/dev/repo', isMain: true, agents: [] };
-        const service = { version: '9.9.9', pid: 42, worktrees: async () => [worktree], mcpServer: async () => null } as unknown as OpsService;
+        const service = {
+            version: '9.9.9',
+            pid: 42,
+            worktrees: async () => [worktree],
+            mcpServer: async () => null,
+            hosts: async () => [{ id: 'h1', name: 'devbox', alias: 'devbox', state: 'connected', appTools: true }]
+        } as unknown as OpsService;
         const contexts: OpContext[] = [];
         const ops = new OpsRunner(service, OP_HANDLERS);
         const cli = new CliHost({
@@ -1211,14 +1217,14 @@ describe('SshHosts', () => {
                 run: async () => ({ code: 0, stdout: '', stderr: '' })
             })
         });
-        const config = { id: 'h1', alias: 'devbox', displayName: 'devbox', settings: { agentForwarding: false, shipwardenCommand: false } };
+        const config = { id: 'h1', alias: 'devbox', displayName: 'devbox', settings: { agentForwarding: false, appTools: false } };
         hosts.sync([config]);
         expect(hosts.list().map(host => host.id)).toEqual(['h1']);
         expect(watch).toHaveBeenCalledTimes(1);
         const first = hosts.get('h1');
         hosts.sync([{ ...config, displayName: 'Dev box' }]);
         expect(hosts.get('h1')).toBe(first);
-        hosts.sync([{ ...config, settings: { agentForwarding: true, shipwardenCommand: false } }]);
+        hosts.sync([{ ...config, settings: { agentForwarding: true, appTools: false } }]);
         expect(hosts.get('h1')).not.toBe(first);
         return until(() => opens.length >= 2).then(async () => {
             await until(() => hosts.get('h1')?.state === 'connecting' && opens.length === 2);

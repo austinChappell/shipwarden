@@ -9,10 +9,20 @@ export interface HostSettings {
     /** True to forward the SSH agent of this Mac to the host. It is off by default. */
     agentForwarding: boolean;
     /**
-     * True to let the `shipwarden` command on the host send requests to the app. The read commands ask nothing, so the
-     * host can then read the data of all projects. It is on for a new host, and off for a host from an earlier version.
+     * True to let the host use the operations of the app: the `shipwarden` command on the host, and the MCP app tools of
+     * the agents on the host (`plan_*`, `task_*`, `agent_*`, and the others of `OPS`), also `list_worktrees` with "all".
+     * The reads ask nothing, so the host can then read the data of all projects. It is on for a new host, and off for a
+     * host from an earlier version.
      */
-    shipwardenCommand: boolean;
+    appTools: boolean;
+}
+
+/** The label of `HostSettings.appTools` in Settings › Hosts. */
+export const APP_TOOLS_LABEL = 'App tools';
+
+/** The error of a request of a host when `HostSettings.appTools` is off. It tells the agent what to do. */
+export function appToolsOffText(hostName: string): string {
+    return `The app tools and the shipwarden command are off for the host "${hostName}". Ask the user to turn on "${APP_TOOLS_LABEL}" for this host in Settings › Hosts of ShipWarden.`;
 }
 
 /** One SSH host in `<app data>/hosts.json` (`docs/ssh-hosts-design.md`, section 8). */
@@ -45,7 +55,7 @@ export const HOST_CONNECTION_STATE_LABELS: Record<HostConnectionState, string> =
     offline: 'Offline'
 };
 
-export const DEFAULT_HOST_SETTINGS: HostSettings = { agentForwarding: false, shipwardenCommand: true };
+export const DEFAULT_HOST_SETTINGS: HostSettings = { agentForwarding: false, appTools: true };
 
 /** Returns a valid host from a value of the file, or undefined when the value is not a valid host. */
 export function normalizeHostConfig(value: unknown): HostConfig | undefined {
@@ -60,7 +70,7 @@ export function normalizeHostConfig(value: unknown): HostConfig | undefined {
         displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : item.alias.trim(),
         ...(item.architecture === 'x64' || item.architecture === 'arm64' ? { architecture: item.architecture } : {}),
         // A host from an earlier version has no value. Its command stays off until the user turns it on.
-        settings: { agentForwarding: settings.agentForwarding === true, shipwardenCommand: settings.shipwardenCommand === true }
+        settings: { agentForwarding: settings.agentForwarding === true, appTools: settings.appTools === true }
     };
 }
 

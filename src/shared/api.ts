@@ -797,7 +797,7 @@ export interface ShipWardenApi {
         /** Turns agent forwarding on or off for a host. */
         setAgentForwarding(id: string, on: boolean): Promise<HostStatus[]>;
         /** Lets the `shipwarden` command on the host send requests to the app, or stops it. */
-        setShipwardenCommand(id: string, on: boolean): Promise<HostStatus[]>;
+        setAppTools(id: string, on: boolean): Promise<HostStatus[]>;
         /** Stops the connection and removes the host from the list. The files on the host stay. */
         remove(id: string): Promise<HostStatus[]>;
         /** Starts `ssh -N` in a local terminal session, so the user can log in. Returns the session. */
@@ -1286,7 +1286,7 @@ export const IpcChannels = {
     hostsAdd: 'hosts:add',
     hostsCheck: 'hosts:check',
     hostsSetAgentForwarding: 'hosts:setAgentForwarding',
-    hostsSetShipwardenCommand: 'hosts:setShipwardenCommand',
+    hostsSetAppTools: 'hosts:setAppTools',
     hostsRemove: 'hosts:remove',
     hostsConnectInTerminal: 'hosts:connectInTerminal',
     hostsChanged: 'hosts:changed',

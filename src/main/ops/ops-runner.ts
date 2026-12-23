@@ -27,7 +27,7 @@ import type { HostCloneTarget, Project } from '@shared/projects';
 import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
-import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
+import { appToolsOffText, HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
@@ -101,6 +101,8 @@ export interface OpsHost {
     state: HostConnectionState;
     /** The agents that the last preflight check found on the host. It is undefined when the app has no check result. */
     agents?: readonly string[];
+    /** True when the host can use the operations of the app (`HostSettings.appTools`). */
+    appTools: boolean;
 }
 
 /** The parts of the app that the operations use. The tests give fakes. */
@@ -382,6 +384,7 @@ export class OpsRunner {
         if ('error' in checked) throw new CliError('badRequest', checked.error);
         // A request of the `shipwarden` command of a host, or of an agent on a host, gives paths on that host.
         const hostId = requestHostOf(context);
+        if (hostId) await this.checkAppTools(hostId, context);
         const input = hostId
             ? hostPaths(
                   checked.input,
@@ -390,5 +393,16 @@ export class OpsRunner {
               )
             : checked.input;
         return handler(new OpCall(spec, input, context, this.service));
+    }
+
+    /**
+     * Refuses a request of a host when Settings › Hosts does not permit the app tools for it (`HostSettings.appTools`).
+     * The reads ask nothing, so the setting is the only limit on the data that a host can read.
+     * @throws A `CliError` with the code "denied".
+     */
+    private async checkAppTools(hostId: string, context: OpContext): Promise<void> {
+        const host = (await this.service.hosts()).find(item => item.id === hostId);
+        if (host?.appTools) return;
+        throw new CliError('denied', appToolsOffText(host?.name ?? context.host?.name ?? hostId));
     }
 }

@@ -143,6 +143,7 @@ function fakeService(overrides: Partial<McpToolService> = {}) {
         taskChanged: vi.fn(),
         approve: vi.fn(async () => undefined),
         checkHostRepo: vi.fn(async () => undefined),
+        checkAppTools: vi.fn(async () => undefined),
         pullRequests: fakePullRequests(),
         browser: fakeBrowser(),
         watches: {
@@ -441,6 +442,18 @@ describe('pull request tools', () => {
         expect(checks[1].logTail!.startsWith('line\n')).toBe(true);
         expect(checks[1].logTail!.endsWith('last')).toBe(true);
         expect(checks.some(item => item.log)).toBe(false);
+    });
+
+    it('checks the app tools setting of the host for list_worktrees with "all"', async () => {
+        const service = fakeService();
+        vi.mocked(service.checkAppTools).mockRejectedValue(new Error('The app tools and the shipwarden command are off for the host "h1".'));
+        const host = context('sw-ssh://h1/home/me/app');
+        const result = await new McpTools(service).call('list_worktrees', { all: true }, host);
+        expect(result?.isError).toBe(true);
+        expect(service.worktrees).not.toHaveBeenCalled();
+        // Without "all", the list has only the worktrees of the repository of the agent.
+        await new McpTools(service).call('list_worktrees', {}, host);
+        expect(service.worktrees).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', false);
     });
 
     it('checks the repository of a worktree on an SSH host before the code host tools use the token of the Mac', async () => {

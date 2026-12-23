@@ -104,9 +104,7 @@ describe('HostSettings', () => {
         const { settings, synced, retries, preflight } = create();
         const added = await settings.add({ alias: ' me@build-1:2222 ' });
         // A new host gets the shipwarden command.
-        expect(added).toMatchObject([
-            { config: { id: 'build-1-2222', alias: 'me@build-1:2222', settings: { agentForwarding: false, shipwardenCommand: true } } }
-        ]);
+        expect(added).toMatchObject([{ config: { id: 'build-1-2222', alias: 'me@build-1:2222', settings: { agentForwarding: false, appTools: true } } }]);
         // No connection before a good check.
         expect(synced.at(-1)).toEqual([]);
         await settle(settings);
@@ -168,9 +166,9 @@ describe('HostSettings', () => {
             alias: 'old',
             displayName: 'old',
             architecture: 'arm64',
-            settings: { agentForwarding: false, shipwardenCommand: false }
+            settings: { agentForwarding: false, appTools: false }
         });
-        await store.save({ id: 'new', alias: 'new', displayName: 'new', settings: { agentForwarding: false, shipwardenCommand: false } });
+        await store.save({ id: 'new', alias: 'new', displayName: 'new', settings: { agentForwarding: false, appTools: false } });
         const { settings, synced, preflight } = create();
         await settings.start();
         expect(synced[0].map(config => config.id)).toEqual(['old']);
@@ -203,12 +201,12 @@ describe('HostSettings', () => {
         const old = { id: 'devbox', alias: 'devbox', displayName: 'devbox', architecture: 'x64', settings: { agentForwarding: false } };
         await fs.writeFile(path.join(folder, 'hosts.json'), JSON.stringify({ hosts: [old] }));
         const { settings, control } = create();
-        expect((await settings.list())[0].config.settings.shipwardenCommand).toBe(false);
-        const list = await settings.setShipwardenCommand('devbox', true);
-        expect(list[0].config.settings.shipwardenCommand).toBe(true);
-        expect((await store.list())[0].settings.shipwardenCommand).toBe(true);
+        expect((await settings.list())[0].config.settings.appTools).toBe(false);
+        const list = await settings.setAppTools('devbox', true);
+        expect(list[0].config.settings.appTools).toBe(true);
+        expect((await store.list())[0].settings.appTools).toBe(true);
         expect(control).not.toHaveBeenCalled();
-        await expect(settings.setShipwardenCommand('nope', true)).rejects.toThrow('No host has the ID "nope".');
+        await expect(settings.setAppTools('nope', true)).rejects.toThrow('No host has the ID "nope".');
     });
 
     it('removes a host: stops the connection and the master, and does not touch the host', async () => {
@@ -240,7 +238,7 @@ describe('HostSettings', () => {
             alias: 'devbox',
             displayName: 'devbox',
             architecture: 'x64',
-            settings: { agentForwarding: false, shipwardenCommand: false }
+            settings: { agentForwarding: false, appTools: false }
         });
         await settings.start();
         const session = await settings.connectInTerminal('devbox');
@@ -268,7 +266,7 @@ describe('HostSettings', () => {
             alias: 'devbox',
             displayName: 'devbox',
             architecture: 'x64',
-            settings: { agentForwarding: false, shipwardenCommand: false }
+            settings: { agentForwarding: false, appTools: false }
         });
         await settings.start();
         await settings.connectInTerminal('devbox');

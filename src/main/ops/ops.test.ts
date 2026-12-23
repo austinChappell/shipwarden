@@ -68,6 +68,8 @@ interface SetupOptions {
     hostRepoRefs?: Record<string, RepoRef>;
     /** The repository on the code host of the "origin" remote of a folder on a host. Null: not on a code host. */
     hostRepo?: RepoRef | null;
+    /** The setting "App tools" of the host build-1. The default is on. */
+    appTools?: boolean;
     deny?: boolean;
     /** The saved scripts of /r/app. */
     scripts?: RepoScript[];
@@ -197,6 +199,7 @@ function setup(options: SetupOptions = {}) {
                 name: 'Build 1',
                 alias: 'build-1',
                 state: options.hostState ?? 'connected',
+                appTools: options.appTools ?? true,
                 ...(options.hostAgents ? { agents: options.hostAgents } : {})
             }
         ],
@@ -724,6 +727,22 @@ describe('the core operations', () => {
         await expect(runFromHost('group.create', { name: 'Leak', pullRequests: ['org/private#8'] }, here)).rejects.toMatchObject({ code: 'denied' });
         await expect(runFromHost('task.pr.link', { task: 'T-1', pr: 'org/private#8' }, here)).rejects.toMatchObject({ code: 'denied' });
         expect(prCalls).toEqual([]);
+    });
+
+    it('refuses each operation of a host, also the MCP app tools of its agents, when "App tools" is off', async () => {
+        const { run, runAsAgent, runFromHost, approvals } = setup({ remote: true, appTools: false });
+        const text = 'The app tools and the shipwarden command are off for the host "Build 1".';
+        // The command of the host, and an agent on the host: also the reads, which ask nothing.
+        await expect(runFromHost('agent.list', { all: true }, REMOTE_WORKTREE)).rejects.toMatchObject({
+            code: 'denied',
+            message: expect.stringContaining(text)
+        });
+        await expect(runAsAgent('agent.list', { all: true }, REMOTE_WORKTREE)).rejects.toThrow(text);
+        await expect(runAsAgent('automation.list', {}, REMOTE_WORKTREE)).rejects.toThrow('Settings › Hosts');
+        expect(approvals).toEqual([]);
+        // The Mac and the agents on the Mac do not use the setting.
+        await expect(run('agent.list', { all: true })).resolves.toBeDefined();
+        await expect(runAsAgent('agent.list', { all: true })).resolves.toBeDefined();
     });
 
     it('asks at each run of an automation from a host', async () => {

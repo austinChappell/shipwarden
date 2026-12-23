@@ -178,14 +178,14 @@ export class HostSettings {
     }
 
     /**
-     * Lets the `shipwarden` command on a host send requests to the app, or stops it. The change applies to the next
-     * request. The connection does not start again.
+     * Lets a host use the operations of the app (the `shipwarden` command and the MCP app tools), or stops it. The change
+     * applies to the next request. The connection does not start again.
      * @throws An `Error` when the list has no host with this ID.
      */
-    async setShipwardenCommand(id: string, on: boolean): Promise<HostStatus[]> {
+    async setAppTools(id: string, on: boolean): Promise<HostStatus[]> {
         await this.start();
         const config = this.require(id);
-        if (config.settings.shipwardenCommand !== on) await this.save({ ...config, settings: { ...config.settings, shipwardenCommand: on } });
+        if (config.settings.appTools !== on) await this.save({ ...config, settings: { ...config.settings, appTools: on } });
         return this.statuses();
     }
 
