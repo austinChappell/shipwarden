@@ -92,8 +92,16 @@ describe('TranscriptWatcher', () => {
         await mkdir(folder);
         const handle = await open(file, 'a');
         try {
+            // The parent watch can miss the `mkdir`, and the folder watch can miss the new file. Then no watch is on the
+            // file, and a write to the open file gives no event. Thus each try also changes the times of the folder and
+            // of the file, so the watches get an event and start the watch of the file.
             await writeUntil(
-                () => handle.write('{"a":1}\n').then(() => undefined),
+                async () => {
+                    await handle.write('{"a":1}\n');
+                    const now = new Date();
+                    await utimes(folder, now, now);
+                    await utimes(file, now, now);
+                },
                 () => changes.length > 0
             );
             for (let index = 0; index < 3; index++) {
