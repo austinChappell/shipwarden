@@ -2,6 +2,7 @@ import { posix } from 'path';
 import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { Checkpoint, CheckpointMeta } from '@shared/checkpoints';
+import type { CliResponse } from '@shared/cli';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
@@ -16,9 +17,12 @@ import {
     checkpointMethod,
     MAX_RESULT_BYTES,
     maxSocketPathBytes,
+    RelayMethods,
     runtimeSocketFolder,
     WORKTREE_METHODS,
     worktreeMethod,
+    type RelayCliParams,
+    type RelayMcpParams,
     type RuntimeHello
 } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
@@ -680,6 +684,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     channel,
                     token,
                     events: this.hostEvents,
+                    relay: connection => this.listenRelay(connection),
                     onClosed: closed => this.outdated.delete(closed)
                 });
                 const listed = await withTimeout(daemon.list(), this.timing.attachTimeoutMs, `The runtime of build ${socket.buildId} did not answer.`);
@@ -745,6 +750,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.token = token;
             this.channel = opened;
             this.connection = createMessageConnection(new StreamMessageReader(opened.output), new StreamMessageWriter(opened.input));
+            this.listenRelay(this.connection);
             this.handedOver = false;
             void opened.closed.then(reason => this.onClosed(opened, reason));
             const connection = this.connection;
@@ -835,6 +841,32 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private helloParams(): PtyHostHelloParams {
         const { agentKey } = this.options;
         return agentKey ? { token: this.token, agentKey } : { token: this.token };
+    }
+
+    /**
+     * Adds the handlers of the relay requests to a connection to a daemon (`docs/ssh-hosts-design.md`, section 7). The
+     * agents on the host send their MCP messages and their `shipwarden` commands through the relay socket of the daemon.
+     * The client of the connection calls `listen` later.
+     */
+    private listenRelay(connection: MessageConnection): void {
+        connection.onRequest(RelayMethods.mcp, (params: RelayMcpParams) => this.relayMcp(params));
+        connection.onRequest(RelayMethods.cli, (params: RelayCliParams): unknown => this.relayCli(params));
+    }
+
+    /**
+     * Answers a `relay/mcp` request with a fixed test result: a JSON-RPC error. The MCP server of the app gets the
+     * message in a later change. A notification (a message without an ID) gets no answer.
+     */
+    private relayMcp(params: RelayMcpParams): unknown {
+        const message = params?.message;
+        const id = message && typeof message === 'object' && 'id' in message ? (message as { id: unknown }).id : undefined;
+        if (id === undefined || id === null) return null;
+        return { jsonrpc: '2.0', id, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${this.options.name}" yet.` } };
+    }
+
+    /** Answers a `relay/cli` request with a fixed test result. The CLI server of the app gets the request in a later change. */
+    private relayCli(_params: RelayCliParams): CliResponse {
+        return { ok: false, error: { code: 'failed', message: `The shipwarden command is not available on the host "${this.options.name}" yet.` } };
     }
 
     /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */

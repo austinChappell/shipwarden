@@ -1,0 +1,155 @@
+import { chmodSync, unlinkSync } from 'fs';
+import { createServer, type Server, type Socket } from 'net';
+import { CancellationTokenSource, ErrorCodes, ResponseError, type MessageConnection } from 'vscode-jsonrpc/node';
+import type { CliResponse } from '@shared/cli';
+import { MAX_RELAY_LINE_BYTES, RELAY_NOT_CONNECTED, RelayMethods, type RelayCliParams, type RelayMcpAnswer, type RelayMcpParams } from './protocol';
+
+export interface RelayServerOptions {
+    /** The relay socket (`relaySocketPath`). Its folder must have mode 0700. */
+    socketPath: string;
+    /** Returns the connection of the app that gets the relay requests, or undefined when no app is connected. */
+    app(): MessageConnection | undefined;
+}
+
+/** The errors of vscode-jsonrpc when the link to the app drops before the answer. */
+const LINK_ERRORS = new Set<number>([ErrorCodes.MessageWriteError, ErrorCodes.PendingResponseRejected, ErrorCodes.ConnectionInactive]);
+
+/** Returns true when the app did not answer the request: no app is connected, or the link dropped. */
+function linkError(error: unknown): boolean {
+    return !(error instanceof ResponseError) || LINK_ERRORS.has(error.code);
+}
+
+function messageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The relay socket of the runtime (`docs/ssh-hosts-design.md`, sections 7 and 10). The agents on the host use it to
+ * reach the MCP server and the CLI server of the app. Each connection carries one request line and one answer line,
+ * both JSON, as the CLI server of the app:
+ * - A line with `relay: "mcp"` (`RelayMcpLine`) goes to the app as `relay/mcp`. The answer is a `RelayMcpAnswer`.
+ * - Each other line goes to the app as `relay/cli`. The answer is the `CliResponse` of the app.
+ *
+ * The socket listens only on a Unix socket with mode 0600 in a folder with mode 0700. It opens no TCP port. The app
+ * checks the tokens.
+ */
+export class RelayServer {
+    private server: Server | undefined;
+    private readonly sockets = new Set<Socket>();
+
+    constructor(private readonly options: RelayServerOptions) {}
+
+    /**
+     * Listens on the relay socket. It removes an old socket file first. The daemon starts the relay only after it
+     * listens on its own socket, so no other daemon of this build uses the file.
+     * @throws An `Error` when the server cannot listen on the socket.
+     */
+    async start(): Promise<void> {
+        const { socketPath } = this.options;
+        try {
+            unlinkSync(socketPath);
+        } catch {
+            // There was no socket file.
+        }
+        await new Promise<void>((resolve, reject) => {
+            const server = createServer(socket => this.accept(socket));
+            server.once('error', reject);
+            server.listen(socketPath, () => {
+                server.removeListener('error', reject);
+                chmodSync(socketPath, 0o600);
+                this.server = server;
+                resolve();
+            });
+        });
+    }
+
+    /** Closes the open connections and the socket, and removes the socket file. */
+    stop(): void {
+        this.sockets.forEach(socket => socket.destroy());
+        this.sockets.clear();
+        this.server?.close();
+        this.server = undefined;
+        try {
+            unlinkSync(this.options.socketPath);
+        } catch {
+            // The socket file is already removed.
+        }
+    }
+
+    private accept(socket: Socket): void {
+        this.sockets.add(socket);
+        // The agent closed the connection, for example after Ctrl-C. The app stops the work of the request.
+        const cancel = new CancellationTokenSource();
+        let buffer = '';
+        let started = false;
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk: string) => {
+            if (started) return;
+            buffer += chunk;
+            const end = buffer.indexOf('\n');
+            if (end < 0) {
+                if (Buffer.byteLength(buffer) > MAX_RELAY_LINE_BYTES) {
+                    started = true;
+                    this.reply(socket, { ok: false, error: { code: 'badRequest', message: 'The request is too large.' } });
+                }
+                return;
+            }
+            started = true;
+            void this.run(buffer.slice(0, end), cancel).then(answer => this.reply(socket, answer));
+        });
+        socket.on('close', () => {
+            this.sockets.delete(socket);
+            cancel.cancel();
+            cancel.dispose();
+        });
+        socket.on('error', () => undefined);
+    }
+
+    /** Sends one line to the app. Returns the answer line. */
+    private async run(line: string, cancel: CancellationTokenSource): Promise<RelayMcpAnswer | CliResponse> {
+        let value: unknown;
+        try {
+            value = JSON.parse(line);
+        } catch {
+            return { ok: false, error: { code: 'badRequest', message: 'The request is not valid JSON.' } };
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+            return { ok: false, error: { code: 'badRequest', message: 'The request is not a JSON object.' } };
+        }
+        const record = value as Record<string, unknown>;
+        if (record.relay === 'mcp') {
+            const params: RelayMcpParams = { token: typeof record.token === 'string' ? record.token : '', message: record.message ?? null };
+            try {
+                const result = await this.send(RelayMethods.mcp, params, cancel);
+                return { ok: true, result: result ?? null };
+            } catch (error) {
+                return {
+                    ok: false,
+                    error: linkError(error) ? { code: 'noWindow', message: RELAY_NOT_CONNECTED } : { code: 'failed', message: messageOf(error) }
+                };
+            }
+        }
+        const params: RelayCliParams = { request: value };
+        try {
+            return (await this.send(RelayMethods.cli, params, cancel)) as CliResponse;
+        } catch (error) {
+            // The CLI shows the message, and exits with the code of a missing app.
+            return { ok: false, error: linkError(error) ? { code: 'noWindow', message: RELAY_NOT_CONNECTED } : { code: 'failed', message: messageOf(error) } };
+        }
+    }
+
+    /**
+     * Sends a request to the app.
+     * @throws An `Error` when no app is connected or when the link drops. A `ResponseError` when the app answers with an error.
+     */
+    private async send(method: string, params: unknown, cancel: CancellationTokenSource): Promise<unknown> {
+        const app = this.options.app();
+        if (!app) throw new Error(RELAY_NOT_CONNECTED);
+        return app.sendRequest(method, params, cancel.token);
+    }
+
+    private reply(socket: Socket, answer: RelayMcpAnswer | CliResponse): void {
+        if (socket.destroyed) return;
+        socket.end(`${JSON.stringify(answer)}\n`);
+    }
+}
