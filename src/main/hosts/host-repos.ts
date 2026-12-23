@@ -6,7 +6,11 @@ import { parseWorkspacePath, remoteHostOf } from '@shared/workspace-path';
 export interface HostReposOptions {
     /** The JSON file on the Mac that keeps the expected repositories. */
     file: string;
-    /** The code host repository of a worktree, from its "origin" remote. Null when no code host knows the remote. */
+    /**
+     * The code host repository of a worktree, from its "origin" remote. Null when no code host knows the remote. It must
+     * use the same read of the remote as the provider services (`ReviewProviders.repoFor`), so the tool uses the checked
+     * repository.
+     */
     repoOf(worktree: string): Promise<RepoRef | null>;
     /** The project repository of a worktree, or undefined when no project has the worktree. */
     projectRepoOf(worktree: string): Promise<string | undefined>;

@@ -598,7 +598,9 @@ Before a tool uses the code host token of the Mac for a worktree on a host, the 
 each repository on a host in `host-repos.json` in the data folder of the app (mode 0600). The key is the project
 repository of the worktree, so a new worktree and a restart of the app do not ask again. When no repository is
 expected, or when the remote is different, the tool shows a dialog that names the repository. **Allow** makes it the
-expected repository. **Deny** stops the tool before it reads from the code host. The `pr.*` operations of #371 use the
+expected repository. **Deny** stops the tool before it reads from the code host. The check and the provider services
+use one read of the remote: for a worktree on a host, `ReviewProviders` gives each service the cached remote of
+`remoteOf`. So the host cannot change the remote between the check and the call. The `pr.*` operations of #371 use the
 same check.
 
 `read_page` and `screenshot` need no approval. They read only the browser tab of the worktree. That tab shows only a
