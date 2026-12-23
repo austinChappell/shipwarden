@@ -750,7 +750,9 @@ describe('steps on an SSH host', () => {
         expect(hostWait(REMOTE_API, hosts('reconnecting'), 'check')).toBe(
             'Waiting for the host "Build 1" to connect (reconnecting). ShipWarden checks the step when the host is connected.'
         );
-        expect(hostWait(REMOTE_API, [], 'start')).toBe('The host "build-1" is not in Settings › Hosts. Add the host again, or skip the step.');
+        expect(hostWait(REMOTE_API, [], 'start')).toBe(
+            'The host "build-1" is not in Settings › Hosts. Add the host again, or skip the step. The step starts when the host is connected.'
+        );
     });
 
     it('tells what occurs after the connect, also for a host that does not answer, and finds each wait text', () => {
@@ -763,7 +765,7 @@ describe('steps on an SSH host', () => {
         expect(isHostWait(noAnswer)).toBe(true);
         expect(isHostWait(`#4 merged. ${hostWait(REMOTE_API, hosts('reconnecting'), 'rebase')}`)).toBe(true);
         expect(isHostWait('The worktree does not exist anymore. Skip the step, or mark it as done.')).toBe(false);
-        expect(isHostWait(hostWait(REMOTE_API, [], 'check'))).toBe(false);
+        expect(isHostWait(hostWait(REMOTE_API, [], 'check'))).toBe(true);
         expect(isHostWait(undefined)).toBe(false);
     });
 
@@ -773,6 +775,7 @@ describe('steps on an SSH host', () => {
         expect(isPromptHostWait(offline)).toBe(true);
         expect(isPromptHostWait(hostNoAnswer(REMOTE_API, hosts('connected'), 'prompt'))).toBe(true);
         expect(isPromptHostWait(hostNoAnswer(REMOTE_API, hosts('connected'), 'check'))).toBe(false);
+        expect(isPromptHostWait(hostWait(REMOTE_API, [], 'prompt'))).toBe(true);
         expect(isPromptHostWait('The prompt did not get to the agent: The agent tab closed.')).toBe(false);
     });
 

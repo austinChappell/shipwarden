@@ -748,7 +748,12 @@ do:
 - The runner compares a wait text with the step in the cache, not with the copy from the start of the check. The
   runner changes the text during the check (for example to "pushing"), and the wait text must replace it.
 - The timer also checks again the steps that "Continue" or "Try again" sent to an offline host, and the restacks
-  that wait for a host (`isHostWait`).
+  that wait for a host (`isHostWait`). A host that is not in Settings › Hosts counts as a wait too, so the step
+  continues when the user adds the host again.
+- The plan page and `plan get` show the wait text of a pending step in a running plan. So the user sees why the plan
+  does not continue.
+- The plan store keeps a `sw-ssh://` repository of a step and a `sw-ssh://` worktree of a coordinator
+  (`isWorkspacePathKey` in `normalizePlan`).
 - The `hello` answer of the runtime gives the time of the host. `SshWorkspaceHost` keeps the difference to the clock
   of the Mac and corrects the time of each agent state of the host. The runner and `agent send --wait` compare these
   times with times of the Mac, so a host clock that is wrong does not hide the end of a turn.
@@ -761,7 +766,8 @@ do:
   of the repository does not stop the prompt. Only a folder whose remote ShipWarden never read stays unchecked.
 - An agent on a host cannot read a file on the Mac. So "Send to agent" for a failed check gives an agent in a worktree
   on a host the end of the job log in the prompt (`failedCheckLine` in `check-prompts.ts`), not the path of the saved
-  log. `get_checks` does the same with `logTail`.
+  log. `get_checks` does the same with `logTail`. The Review view first finds the clone where it opens the worktree of
+  the pull request, and uses the path of that clone to select the form of the log.
 - The plan chat still gets only the repositories of the Mac (`localPromptRepos`). The chat agent runs on the Mac and
   reads the files of its folders. It cannot read the files on a host before phase 3. `chat_send` for a project with
   only remote repositories refuses before the approval, as in phase 1.

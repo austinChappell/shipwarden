@@ -23,6 +23,7 @@ import {
     reviewText,
     STEP_STATUS_LABELS,
     type Plan,
+    isHostWait,
     type PlanStep
 } from '@shared/plans';
 import { repoLabel, sameRepoRef } from '@shared/github';
@@ -175,7 +176,9 @@ export function planText(plan: Plan, nameOf: (repo: string) => string = repoName
         if (step.pr) parts.push(`PR #${step.pr.number}`);
         if (plan.status === 'draft' && !step.skip && !step.reviewed) parts.push('(not reviewed)');
         lines.push(parts.join('  '));
-        if (step.detail && (step.status === 'attention' || step.status === 'failed')) lines.push(`     ${step.detail}`);
+        // A pending step of a running plan that waits for its SSH host tells why the plan does not continue.
+        const hostWaiting = step.status === 'pending' && plan.status === 'running' && isHostWait(step.detail);
+        if (step.detail && (step.status === 'attention' || step.status === 'failed' || hostWaiting)) lines.push(`     ${step.detail}`);
     });
     if (plan.status === 'draft' && plan.taskTarget) lines.push(`New tasks go into: ${plan.taskTarget.collectionName ?? plan.taskTarget.collectionId}`);
     if (plan.steps.length === 0) lines.push('  No steps.');
