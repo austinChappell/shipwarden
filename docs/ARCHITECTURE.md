@@ -2037,6 +2037,7 @@ finds a difference: the unit tests write sample JSON from the TypeScript types t
   - `GET /v1/state`: the projects, repositories, worktrees (with task links and pull requests) and agents.
     The pull requests of a repository stay for 60 seconds (`RemoteSnapshotBuilder`).
   - `GET /v1/events`: server-sent events. `agents` sends the agent list after each change (200 ms debounce).
+    `snapshot` sends the full state after each connect of an SSH host.
   - `GET /v1/sessions/<id>/screen`: server-sent events. `screen` sends the screen, `exit` the end of the agent.
   - `POST /v1/sessions/<id>/input`: `{ text, key, submit }`. Only agent sessions accept input. A phone cannot type
     in a shell.
@@ -2061,6 +2062,8 @@ finds a difference: the unit tests write sample JSON from the TypeScript types t
 - **SSH hosts.** The snapshot has the repositories on SSH hosts, with their `sw-ssh://` paths. `RemoteRepo.host` and
   `RemoteRepoChoice.host` have the name of the host.
   - The snapshot waits at most 5 seconds for a host. A host that does not answer shows its last known worktrees.
+  - The helper remembers the worktrees of the hosts from each snapshot of the app (`RemoteSnapshotBuilder.merge`). It uses
+    them after the app closes, and also when a new app is not connected to the hosts yet.
   - A start on a host that is not connected gets 409 with the state of the host. Input for an agent on such a host also
     gets 409 (`checkInput`), because the host drops the input without an error.
   - After each connect of a host, `RemoteServer.hostConnected` loads the open screens of the host again, because the
@@ -2168,6 +2171,11 @@ default) runs the phone server in a background helper. The page asks before it t
     "Agent needs input" work. While the app is closed, the helper uses its own connections. During the handover, the
     phone shows the last known sessions, and input gets 409. The input and a new screen find their session with
     `findSession`, which reads the sessions of the Mac first. So a slow host does not delay an agent on the Mac.
+  - **Prompt of a new agent.** `PhonePrompts` (`src/main/helper/phone-prompts.ts`) keeps the prompt of an agent that the
+    helper started for the phone. It waits for up to 30 minutes while the agent asks a question or the host is not
+    connected. Each try uses the process that has the hosts, so the prompt also arrives after the app opens. The phone
+    shows the wait as the message of the agent. After a failure, the phone gets "Agent needs input", and the Mac shows a
+    notification when the "Automations" notifications are on. A stop of the helper loses a prompt that is waiting.
   - **App without a window.** The app then has the hosts, but no page can start an agent. A start on a host gets 503. A
     start on this Mac runs in the helper.
   - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.

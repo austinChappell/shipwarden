@@ -151,6 +151,12 @@ export class RemoteServer {
     private checks: ReadonlyMap<string, string | null> = new Map();
     private keepalive: NodeJS.Timeout | undefined;
     private agentsTimer: NodeJS.Timeout | undefined;
+    private snapshotTimer: NodeJS.Timeout | undefined;
+    /** The number of the last snapshot for the event streams. A slow old snapshot must not replace a new one. */
+    private snapshotLoad = 0;
+    /** The number of connects of SSH hosts, and its value when each phone started to load its state. */
+    private hostConnects = 0;
+    private readonly stateLoads = new Map<string, number>();
     /** Sends "Agent needs input" to the phones. Only the process that runs the server sends it, so a phone gets it one time. */
     private readonly needsInput: NeedsInputPush | undefined;
     /** An agent on an SSH host that waited before this time sends no notification at the first connect of its host. */
@@ -249,6 +255,15 @@ export class RemoteServer {
         }, 200);
     }
 
+    /** Sends a new snapshot to the phones. The update waits a moment, so the connects of several hosts make one snapshot. */
+    private snapshotChanged(): void {
+        if (this.eventStreams.size === 0 || this.snapshotTimer) return;
+        this.snapshotTimer = setTimeout(() => {
+            this.snapshotTimer = undefined;
+            void this.sendSnapshot();
+        }, 200);
+    }
+
     /**
      * A new state of an agent. A wait for input sends a push notification. Only a server that listens sends it, so a
      * second process with a stopped server sends nothing.
@@ -303,6 +318,9 @@ export class RemoteServer {
             else void this.loadMirror(id, entry);
         }
         this.agentsChanged();
+        // The snapshot of the phone can have no worktrees or old worktrees for this host.
+        this.hostConnects += 1;
+        this.snapshotChanged();
     }
 
     async stop(): Promise<void> {
@@ -311,6 +329,8 @@ export class RemoteServer {
         this.keepalive = undefined;
         clearTimeout(this.agentsTimer);
         this.agentsTimer = undefined;
+        clearTimeout(this.snapshotTimer);
+        this.snapshotTimer = undefined;
         for (const stream of this.eventStreams) stream.response.end();
         this.eventStreams.clear();
         for (const [id, entry] of this.mirrors) {
@@ -380,6 +400,7 @@ export class RemoteServer {
                 throw new HttpError(401, 'This phone is not paired. Pair it again in ShipWarden › Settings › Mobile.');
             }
             if (request.method === 'GET' && path === '/v1/state') {
+                this.stateLoads.set(device.id, this.hostConnects);
                 return sendJson(response, 200, await this.snapshot());
             }
             if (request.method === 'GET' && path === '/v1/events') {
@@ -495,6 +516,15 @@ export class RemoteServer {
         for (const stream of this.eventStreams) this.sendEvent(stream.response, 'agents', agents);
     }
 
+    private async sendSnapshot(): Promise<void> {
+        const load = ++this.snapshotLoad;
+        const snapshot = await this.snapshot().catch(() => undefined);
+        if (!snapshot || load !== this.snapshotLoad) return;
+        for (const stream of this.eventStreams) this.sendEvent(stream.response, 'snapshot', snapshot);
+        // The agents of the snapshot can be older than the last "agents" event.
+        this.agentsChanged();
+    }
+
     private async openEvents(device: RemoteDevice, response: ServerResponse): Promise<void> {
         startStream(response);
         const stream: Stream = { response, deviceId: device.id };
@@ -504,6 +534,8 @@ export class RemoteServer {
             this.eventStreams.delete(stream);
             this.options.backend.onStatusChanged();
         });
+        // A host connected after the phone started to load its state, so that state can miss the worktrees of the host.
+        if ((this.stateLoads.get(device.id) ?? this.hostConnects) !== this.hostConnects) this.snapshotChanged();
         this.sendEvent(response, 'agents', await this.agents());
     }
 

@@ -18,7 +18,7 @@ import { hostWaits } from '@shared/host-wait';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { localProjects, normalizeProjects } from '@shared/projects';
 import type { TaskLink } from '@shared/tasks';
-import type { TerminalSession } from '@shared/terminal';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { hookSettingsPaths } from '../agents/hook-files';
 import { ShellAgents } from '../agents/shell-agents';
 import { shellIntegrationEnv } from '../agents/shell-integration';
@@ -30,7 +30,7 @@ import { LEGACY_NAMES } from '../legacy-migration';
 import { ProcessService } from '../processes/process-service';
 import { buildSocketPath, ptyHostSocketFolder, ptyHostSocketPath } from '../pty-host/protocol';
 import { hostBuildId, PtyHostClient } from '../pty-host/pty-host-client';
-import { approvalMessage, PushSender } from '../push/push-notifier';
+import { approvalMessage, PushSender, worktreeLabel } from '../push/push-notifier';
 import { RemoteDevices } from '../remote/remote-devices';
 import { HttpError, localHosts, RemoteServer } from '../remote/remote-server';
 import { RemoteSnapshotBuilder } from '../remote/remote-snapshot';
@@ -55,6 +55,7 @@ import { helperGitHub, originRepo } from './helper-github';
 import { HelperHosts, helperLocalHost } from './helper-hosts';
 import { HelperPlaces, helperSessionHost, helperTerminals } from './helper-workspaces';
 import { HelperServer } from './helper-server';
+import { PhonePrompts } from './phone-prompts';
 import { findSession, HostSessions, hostSessionLists } from './host-sessions';
 import { helperSocketPath } from './protocol';
 
@@ -221,7 +222,7 @@ const ownSnapshot = new RemoteSnapshotBuilder({
     settings: readSettings,
     taskLinks: () => new JsonStore<Record<string, TaskLink>>(join(userData, 'task-links.json'), () => ({})).get(),
     pullRequests: () => Promise.reject(new Error('The helper does not read pull requests.')),
-    sessions: phoneSessions,
+    sessions: async () => (await phoneSessions()).map(session => phonePrompts.annotate(session)),
     hosts: () => helperHosts.links()
 });
 
@@ -242,9 +243,14 @@ const readHostRepoRefs = () =>
 /** The text of the screen of a session, from the output of its terminal. */
 async function screenText(id: string): Promise<string | undefined> {
     const session = terminalSizes.get(id) ?? (await allTerminals.list()).find(item => item.id === id);
-    const mirror = new ScreenMirror(session?.cols ?? 120, session?.rows ?? 32);
+    return screenOf(() => allTerminals.replay(id), session);
+}
+
+/** The text of a screen with the output of `load`. Undefined when the output does not load. */
+async function screenOf(load: () => Promise<TerminalReplay>, size: { cols?: number; rows?: number } | undefined): Promise<string | undefined> {
+    const mirror = new ScreenMirror(size?.cols ?? 120, size?.rows ?? 32);
     try {
-        const replay = await allTerminals.replay(id);
+        const replay = await load();
         await mirror.write(replay.data, replay.seq);
         return mirror.screenText();
     } catch {
@@ -296,6 +302,26 @@ const push = new PushSender({
     devices: () => new RemoteDevices(join(userData, 'remote-devices.json')),
     ready: networkReady,
     log: message => log(`[push] ${message}`)
+});
+
+/** The sessions, the output, and the input for the phone. They go to this Mac, or to the process that has the SSH hosts. */
+const phoneSession = (id: string) => findSession(id, localSessions, () => hostSessions.list());
+const phoneReplay = (id: string) => (hostSessions.has(id) ? hostSessions.replay(id) : terminals.replay(id));
+const phoneWrite = (id: string, data: string) => (hostSessions.has(id) ? hostSessions.write(id, data) : terminals.write(id, data));
+
+/** The prompts of the agents that the helper started for the phone. */
+const phonePrompts = new PhonePrompts({
+    session: phoneSession,
+    checkInput: session => hostSessions.checkInput(session),
+    screenText: session => screenOf(() => phoneReplay(session.id), terminalSizes.get(session.id) ?? session),
+    write: phoneWrite,
+    onChanged: () => remote.agentsChanged(),
+    onFailed: (session, note) => {
+        log(`[agents] ${session.title}: ${note}`);
+        notify(session.title, note);
+        const worktree = worktreeLabel(session.worktreePath);
+        void push.send({ kind: 'needsInput', agentId: session.id, ...(worktree ? { worktree } : {}) }).catch(() => undefined);
+    }
 });
 
 const automations = new HelperAutomations({
@@ -376,11 +402,7 @@ const ownStarter = new RemoteStarter({
         }
         const { worktree, session } = started;
         // The phone shows the agent at once. The prompt goes in when the agent is ready and shows no question.
-        if (start.prompt) {
-            void helperAgents
-                .promptAgent(worktree.path, start.prompt, { sessionId: session.id })
-                .catch(error => log(`[agents] The prompt did not reach ${session.title}: ${errorMessage(error)}`));
-        }
+        if (start.prompt) void phonePrompts.send(session, start.prompt);
         return { worktreePath: worktree.path, sessionId: session.id };
     },
     sessions: phoneSessions,
@@ -447,6 +469,18 @@ const slack = new SlackBridge({
     log: message => log(`[slack] ${message}`)
 });
 
+/** The snapshot of the app, with the last known worktrees of the hosts that the app did not connect to yet. */
+async function appSnapshot() {
+    const snapshot = await ownSnapshot.merge(await control.appSnapshot());
+    return {
+        ...snapshot,
+        agents: snapshot.agents.map(agent => {
+            const message = phonePrompts.note(agent.id);
+            return message ? { ...agent, message } : agent;
+        })
+    };
+}
+
 const remote: RemoteServer = new RemoteServer({
     devices: new RemoteDevices(join(userData, 'remote-devices.json')),
     identity: () => ensureTlsIdentity(userData),
@@ -458,18 +492,21 @@ const remote: RemoteServer = new RemoteServer({
         // While the app is open, it makes the snapshot with the pull requests.
         snapshot: () =>
             control.hasApp()
-                ? control.appSnapshot().catch(error => {
+                ? appSnapshot().catch(error => {
                       log(`The app did not send the snapshot: ${error instanceof Error ? error.message : String(error)}`);
                       return ownSnapshot.build();
                   })
                 : ownSnapshot.build(),
-        sessions: async () => (await phoneSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
+        sessions: async () => (await phoneSessions()).map(session => phonePrompts.annotate({ ...session, ...terminalSizes.get(session.id) })),
         session: async id => {
-            const session = await findSession(id, localSessions, () => hostSessions.list());
+            const session = await phoneSession(id);
             return session && { ...session, ...terminalSizes.get(id) };
         },
-        replay: id => (hostSessions.has(id) ? hostSessions.replay(id) : terminals.replay(id)),
-        write: (id, data) => (hostSessions.has(id) ? hostSessions.write(id, data) : terminals.write(id, data)),
+        replay: phoneReplay,
+        write: (id, data) => {
+            phonePrompts.inputSent(id);
+            phoneWrite(id, data);
+        },
         checkInput: async session => hostSessions.checkInput(session),
         approvePullRequest: async (worktreePath, number, headSha, body) => {
             if (!control.hasApp()) {

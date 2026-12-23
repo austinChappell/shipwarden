@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_HOST_SETTINGS } from '@shared/hosts';
-import type { RemoteProject } from '@shared/remote';
+import type { RemoteProject, RemoteWorktree } from '@shared/remote';
 import { DEFAULT_SETTINGS } from '@shared/settings';
 import type { TerminalSession } from '@shared/terminal';
 import type { Worktree } from '@shared/worktrees';
@@ -78,5 +78,32 @@ describe('RemoteSnapshotBuilder', () => {
             expect(api).toMatchObject({ name: 'api', host: 'Build server', worktrees: [{ path: `${REMOTE}-fix`, name: 'fix' }] });
             expect(agents[0].worktreePath).toBe(api.worktrees[0].path);
         }
+    });
+
+    it('gives the worktrees of a host across the move of its connection between the app and the helper', async () => {
+        const list = vi.fn(async (): Promise<Worktree[]> => Promise.reject(new Error('offline')));
+        const builder = new RemoteSnapshotBuilder({
+            projects: async () => ({ activeId: 'p', projects: [{ id: 'p', name: 'Work', repos: [REMOTE] }] }),
+            settings: async () => DEFAULT_SETTINGS,
+            taskLinks: async () => ({}),
+            worktrees: list,
+            pullRequests: async () => ({}),
+            sessions: async () => [],
+            hosts: async () => []
+        });
+        const snapshot = (worktrees: RemoteWorktree[]) => ({
+            projects: [{ id: 'p', name: 'Work', repos: [{ path: REMOTE, name: 'api', worktrees }] }],
+            agents: []
+        });
+        const worktrees = async (from: Promise<{ projects: RemoteProject[] }>) => (await from).projects[0].repos[0].worktrees.map(item => item.path);
+        const fix = `${REMOTE}-fix`;
+        // Nothing is known yet.
+        expect(await worktrees(builder.merge(snapshot([])))).toEqual([]);
+        // The app is open. Then it closes, and the helper is not connected to the host yet.
+        expect(await worktrees(builder.merge(snapshot([{ path: fix, branch: 'fix', name: 'fix', isMain: false }])))).toEqual([fix]);
+        expect(await worktrees(builder.build())).toEqual([fix]);
+        // The app opens again, and it is not connected to the host yet.
+        const filled = await builder.merge(snapshot([]));
+        expect(filled.projects[0].repos[0].worktrees).toEqual([{ path: fix, branch: 'fix', name: 'fix', isMain: false }]);
     });
 });

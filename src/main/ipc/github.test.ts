@@ -39,3 +39,27 @@ describe('a review from the window', () => {
         expect(submitReview).not.toHaveBeenCalled();
     });
 });
+
+describe('the other writes from the window', () => {
+    it.each([
+        IpcChannels.githubReply,
+        IpcChannels.githubSetReaction,
+        IpcChannels.githubSetThreadResolved,
+        IpcChannels.githubSetFileViewed,
+        IpcChannels.githubRerunJob,
+        IpcChannels.githubRerunFailedJobs,
+        IpcChannels.githubRerunRun,
+        IpcChannels.githubCancelRun,
+        IpcChannels.githubDispatchWorkflow
+    ])('%s stops before it selects the provider when the repository is different', async channel => {
+        const provider = vi.fn();
+        const checkTarget = vi.fn().mockRejectedValue(new Error('The "origin" remote of this worktree is org/private.'));
+        registerGitHubIpc({
+            reviewProviders: { for: provider },
+            hostRepoRefs: { checkTarget },
+            projectWorktrees: { repoOf: async () => undefined }
+        } as unknown as Services);
+        await expect(handlers.get(channel)!({}, WORKTREE, 7, 'x', 'y', true)).rejects.toThrow('org/private');
+        expect(provider).not.toHaveBeenCalled();
+    });
+});

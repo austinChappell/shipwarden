@@ -3,7 +3,7 @@ import { request } from 'https';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_REMOTE_SETTINGS, type ScreenSnapshot } from '@shared/remote';
+import { DEFAULT_REMOTE_SETTINGS, type RemoteProject, type ScreenSnapshot } from '@shared/remote';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { NEEDS_INPUT_DELAY_MS } from '../push/push-notifier';
 import { RemoteDevices } from './remote-devices';
@@ -19,6 +19,7 @@ describe('RemoteServer with an agent on an SSH host', () => {
     let session: TerminalSession;
     let replay: () => Promise<TerminalReplay>;
     let connected: boolean;
+    let snapshot: () => Promise<{ projects: RemoteProject[]; agents: [] }>;
     const push = vi.fn(async () => undefined);
     const write = vi.fn();
     const sessions = vi.fn(async () => [session]);
@@ -29,6 +30,7 @@ describe('RemoteServer with an agent on an SSH host', () => {
         session = { id: 'r1', title: 'Claude', cwd: CWD, worktreePath: CWD, isAgent: true, exited: false, cols: 40, rows: 3 };
         replay = async () => ({ data: 'first', seq: 1 });
         connected = true;
+        snapshot = async () => ({ projects: [], agents: [] });
         const devices = new RemoteDevices(join(folder, 'devices.json'));
         server = new RemoteServer({
             devices,
@@ -39,6 +41,7 @@ describe('RemoteServer with an agent on an SSH host', () => {
             backend: {
                 macName: () => 'Mac',
                 version: '1',
+                snapshot: () => snapshot(),
                 sessions,
                 session: async (id: string) => (id === session.id ? session : undefined),
                 replay: () => replay(),
@@ -60,6 +63,17 @@ describe('RemoteServer with an agent on an SSH host', () => {
         rmSync(folder, { recursive: true, force: true });
         vi.clearAllMocks();
     });
+
+    /** Opens a GET request and returns the text that it got until now. */
+    function open(path: string): () => string {
+        let body = '';
+        const req = request({ host: '127.0.0.1', port: server.port, path, rejectUnauthorized: false, headers: { Authorization: `Bearer ${token}` } });
+        req.on('response', res => res.setEncoding('utf8').on('data', chunk => (body += chunk)));
+        req.on('error', () => undefined);
+        req.end();
+        closes.push(() => req.destroy());
+        return () => body;
+    }
 
     /** Opens a screen stream. `text` gives the first line of the last screen, and `ended` tells if the stream had an exit. */
     function openScreen() {
@@ -131,6 +145,29 @@ describe('RemoteServer with an agent on an SSH host', () => {
         // The agent ended while the link was down.
         server.hostConnected('build-1', []);
         await vi.waitFor(() => expect(screen.ended()).toBe(true));
+    });
+
+    it('sends a new snapshot after a connect of the host', async () => {
+        const events = open('/v1/events');
+        await vi.waitFor(() => expect(events()).toContain('event: agents'));
+        expect(events()).not.toContain('event: snapshot');
+        snapshot = async () => ({ projects: [{ id: 'p', name: 'After the connect', repos: [] }], agents: [] });
+        server.hostConnected('build-1', [session]);
+        await vi.waitFor(() => expect(events()).toMatch(/event: snapshot\ndata: .*After the connect/));
+    });
+
+    it('sends a new snapshot when the host connected while the phone loaded its state', async () => {
+        let answer: () => void = () => undefined;
+        snapshot = () => new Promise(resolve => (answer = () => resolve({ projects: [], agents: [] })));
+        const state = open('/v1/state');
+        await vi.waitFor(() => {
+            answer();
+            expect(state()).toContain('protocol');
+        });
+        server.hostConnected('build-1', [session]);
+        snapshot = async () => ({ projects: [], agents: [] });
+        const events = open('/v1/events');
+        await vi.waitFor(() => expect(events()).toContain('event: snapshot'));
     });
 
     it('refuses input while the host is not connected', async () => {

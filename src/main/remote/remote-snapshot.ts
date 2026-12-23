@@ -3,7 +3,7 @@ import { ciStateOf, idleReasonText } from '@shared/agent-overview';
 import type { BranchSummary } from '@shared/github';
 import type { HostLink } from '@shared/host-wait';
 import type { ProjectsState } from '@shared/projects';
-import type { RemoteAgent, RemoteProject, RemoteSnapshot, RemoteWorktree } from '@shared/remote';
+import type { RemoteAgent, RemoteProject, RemoteRepo, RemoteSnapshot, RemoteWorktree } from '@shared/remote';
 import { REPO_COLORS, repoDisplayName, type AppSettings } from '@shared/settings';
 import type { TaskLink } from '@shared/tasks';
 import { runsAgent, type TerminalSession } from '@shared/terminal';
@@ -92,6 +92,11 @@ export function remoteWorktreeOf(worktree: Worktree, settings: Pick<AppSettings,
     };
 }
 
+/** Converts a worktree of a snapshot back. The snapshot does not have the git data, and the phone does not show it. */
+function worktreeOf({ path, branch, isMain }: RemoteWorktree): Worktree {
+    return { path, ...(branch ? { branch } : {}), head: '', isMain, isBare: false, locked: false, prunable: false };
+}
+
 /**
  * Makes the data of the phone's start screen: the projects with their repositories and worktrees, and the agents.
  * A repository that fails (for example a deleted folder) shows with no worktrees. GitHub errors show no pull requests.
@@ -159,6 +164,27 @@ export class RemoteSnapshotBuilder {
     invalidate(repo?: string): void {
         if (repo) this.pullRequestCache.delete(repo);
         else this.pullRequestCache.clear();
+    }
+
+    /**
+     * Uses a snapshot that the other process made, while the connections to the SSH hosts move between the app and the
+     * helper. It remembers the worktrees of the hosts for the snapshots of this process. A repository always has its main
+     * worktree, so an empty list is from a host that did not answer. It then gets the last known worktrees.
+     */
+    async merge<T extends { projects: RemoteProject[] }>(snapshot: T): Promise<T> {
+        const missing: RemoteRepo[] = [];
+        for (const repo of snapshot.projects.flatMap(project => project.repos)) {
+            if (!isRemoteWorkspacePath(repo.path)) continue;
+            if (repo.worktrees.length === 0) missing.push(repo);
+            else this.lastWorktrees.set(repo.path, repo.worktrees.map(worktreeOf));
+        }
+        if (!missing.some(repo => this.lastWorktrees.has(repo.path))) return snapshot;
+        const [settings, links] = await Promise.all([this.sources.settings(), this.sources.taskLinks().catch(() => ({}) as Record<string, TaskLink>)]);
+        for (const repo of missing) {
+            const last = (this.lastWorktrees.get(repo.path) ?? []).filter(worktree => !worktree.isBare);
+            repo.worktrees = last.map(worktree => remoteWorktreeOf(worktree, settings, links[worktree.path]));
+        }
+        return snapshot;
     }
 
     private async worktrees(repo: string): Promise<Worktree[]> {

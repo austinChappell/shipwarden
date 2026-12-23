@@ -186,6 +186,9 @@ final class AppModel {
             for try await event in client.events("/v1/events") {
                 if event.name == "agents", let list = try? JSONDecoder().decode([RemoteAgent].self, from: event.data) {
                     agents = list
+                } else if event.name == "snapshot", let next = try? JSONDecoder().decode(RemoteSnapshot.self, from: event.data) {
+                    // An SSH host connected, so the Mac has its worktrees now.
+                    apply(next)
                 }
             }
             connection = .connecting
