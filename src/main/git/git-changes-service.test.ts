@@ -48,6 +48,16 @@ describe('GitChangesService', () => {
         expect(await git.blame(repo, 'new.txt')).toBeNull();
     });
 
+    it('returns no blame for a large untracked file, when git stops before it reads all the text', async () => {
+        const text = 'a line of text\n'.repeat(40_000);
+        writeFileSync(join(repo, 'a.txt'), 'one\n');
+        sh('add', 'a.txt');
+        sh('commit', '-q', '-m', 'first');
+        writeFileSync(join(repo, 'large.txt'), text);
+        // Without an error listener on stdin, Vitest reports an uncaught "write EPIPE" error.
+        expect(await git.blame(repo, 'large.txt', text)).toBeNull();
+    });
+
     it('reads the history of a file across a rename, and the change of each commit', async () => {
         writeFileSync(join(repo, 'old.txt'), 'one\n');
         sh('add', 'old.txt');

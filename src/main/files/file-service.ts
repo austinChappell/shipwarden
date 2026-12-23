@@ -36,6 +36,8 @@ function git(cwd: string, args: string[], input?: string): Promise<GitResult> {
             }
         });
         if (input !== undefined) {
+            // Git can stop before it reads all the input. The callback reports the failure.
+            child.stdin?.on('error', () => undefined);
             child.stdin?.end(input);
         }
     });
