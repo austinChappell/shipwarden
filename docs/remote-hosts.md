@@ -4,11 +4,12 @@ A repository can live on a Linux machine that you reach with SSH, for example a 
 the worktrees on that machine and runs the agents and the shells there. The tabs, the agent states, and the
 notifications work as for a local worktree. The agents continue to run when your Mac sleeps or when ShipWarden quits.
 
-Phases 1, 2, 3, and 5 of remote worktrees are done. A remote worktree has terminals, agents, git, and files. Git gives
-the Changes tab, the diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. The files show in
-the Files tab and in the editor. You can also clone a repository on the host. The agents on the host get the ShipWarden
-MCP tools, the `shipwarden` command, and the chat view, and a plan can run steps on the host. See [Limits](#limits). The
-design is in [ssh-hosts-design.md](ssh-hosts-design.md), and the order of the phases is in
+Phases 1 to 5 of remote worktrees are done. A remote worktree has terminals, agents, git, files, and language servers.
+Git gives the Changes tab, the diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. The
+files show in the Files tab and in the editor, with errors, hover, and go to definition. You can also clone a
+repository on the host. The agents on the host get the ShipWarden MCP tools, the `shipwarden` command, and the chat
+view, and a plan can run steps on the host. See [Limits](#limits). The design is in
+[ssh-hosts-design.md](ssh-hosts-design.md), and the order of the phases is in
 [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
 
 ## What the host needs
@@ -241,7 +242,7 @@ These actions need the files on the Mac, so they are not available for a remote 
 ### The editor
 
 Select a file in the Files tab or in the Changes tab to open it. Cmd+S saves it on the host. The editor opens text files
-up to 5 MB. It has syntax colors, but no language server on the host until phase 4.
+up to 5 MB. It has syntax colors, and the [language servers](#language-servers) of the host.
 
 An open file without unsaved changes loads again when an agent changes it. A file with unsaved changes keeps your text.
 
@@ -254,6 +255,36 @@ that, ShipWarden does not save, and the editor shows **Not saved**. Select one o
 
 When the file does not exist on the host now, **Save again** makes it with your text.
 
+### Language servers
+
+The editor of a remote file has the same language features as the editor of a local file: errors, hover, go to
+definition, find references, completion, rename, and code actions. The language servers run on the host, in the
+worktree, so they see the files and the dependencies of the host.
+
+ShipWarden looks for each server in `~/.shipwarden/host/language-servers` on the host, and then in the `PATH` of the
+login shell of the host. When a server is missing, the editor shows a banner with the name of the host. Select **Install**.
+A dialog shows the source and the folder on the host. The banner then shows the steps, the progress, and the errors.
+Each host has its own servers, so an install on the Mac does not change a host.
+
+The host downloads nothing. The Mac downloads the Linux build, checks it, and sends it through SSH:
+
+| Language | Server | What the Mac does |
+|---|---|---|
+| TypeScript and JavaScript | TypeScript 7, or `typescript-language-server` for a worktree with an older TypeScript | Downloads both from the npm registry. A worktree with its own TypeScript 7 for Linux needs no install. |
+| Rust | `rust-analyzer` | Downloads the release from GitHub. The host needs `cargo` and `rustc` for the project. |
+| Python | `basedpyright` | Downloads it from the npm registry. |
+| Go | `gopls` | Compiles it for Linux. Go must be installed on the Mac. The host needs `go` for the project. |
+| Ruby | Sorbet or `ruby-lsp` | Nothing. Install it on the host. The banner gives the command. |
+
+When you install a server on the host yourself, ShipWarden finds it after about one minute. Close the file and open it
+again.
+
+When the link to the host drops, the language servers of the host stop, and the errors go away. After the reconnect, the
+servers start again for the open files. A large Rust project can need a few minutes until rust-analyzer is ready again.
+
+A definition outside the worktree, for example in the Rust standard library or in `~/.cargo`, does not open and has no
+preview. ShipWarden reads only the files of the worktrees on a host.
+
 ### Images and other media files
 
 Images, PDF, audio, and video files show as for a local worktree. ShipWarden reads a file in parts, and only the parts
@@ -265,6 +296,7 @@ large image can take a few seconds. A symbolic link to a file outside the worktr
 - The Files tab shows the folders of the last connection. You cannot change files, and a new search does not run.
 - An open file stays in its tab, and you can continue to type. ShipWarden does not save it until the host connects.
   Save the file again after the reconnect.
+- The errors, hover, and go to definition stop. They start again after the reconnect.
 - After the reconnect, ShipWarden reads the open folders and the open files again.
 
 ### The inotify limit
@@ -482,8 +514,8 @@ Automations and factories use only repositories on the Mac. `automation create`,
 
 ## Limits
 
-- **No language servers.** The editor of a remote file has no errors, no completion, and no go to definition from a
-  language server. They come in phase 4.
+- **No definitions outside the worktree.** Go to definition works only for the files of the worktrees on the host. See
+  [Language servers](#language-servers).
 - **No Finder and no external editor** for a file on a host. You also cannot drop files from the Finder into the Files
   tab. Use `scp`, or put the file in the repository.
 - **A large repository** can reach the inotify limit of the host. See [The inotify limit](#the-inotify-limit).

@@ -79,7 +79,7 @@ export function registerWorktreeIpc({ hosts, hostWorktrees: worktrees, settings,
             // The process list is of this Mac. On a host, the stop of the terminals stops their processes.
             const pids = remote ? [] : await processes.worktreePids(worktreePath).catch(() => []);
             await worktreeOnHost.host.terminals.killWorktree(worktreeOnHost.path);
-            if (!remote) await lsp.stopRoot(worktreePath);
+            await lsp.stopRoot(worktreePath);
             await processes.terminate(pids).catch(error => console.error('[processes] Cannot stop the processes of a worktree:', error));
             await worktrees.remove(String(repoPath), String(worktreePath), force);
             return { removed: true };

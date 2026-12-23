@@ -17,8 +17,8 @@ connection. The Mac does not need a fast link or a strong CPU.
 | 2 | Git | Done (#363 to #367, and the docs) | L |
 | 5 | Agent tools | Done (#369 to #373, and the docs) | M |
 | 3 | Files | Done (#382 to #384, and the docs) | M |
-| 4 | LSP | Next | M |
-| 6 | Background work | Later | M |
+| 4 | LSP | Done (#386, #387, and the UI and docs) | M |
+| 6 | Background work | Next | M |
 
 Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks.
 
@@ -76,10 +76,16 @@ the file did not change after the editor read it. The Finder, the external edito
 work for a remote file. The plan chat still reads only the repositories of the Mac. The details are in section 11 of the
 design.
 
-### Phase 4: LSP
+### Phase 4: LSP (done)
 
 - Language servers run on the host. The editor talks to them over the SSH link.
-- ShipWarden installs the Linux builds of the language servers on the host.
+- ShipWarden installs the Linux builds of the language servers on the host. The Mac downloads them.
+- The language features stop when the link drops, and start again after the reconnect.
+
+With phase 4, the editor of a remote worktree has diagnostics, hover, go to definition, and the other LSP features.
+
+Differences from the plan: the Mac compiles gopls, because it has no release builds. Go to definition does not open a file
+outside the worktree. The details are in section 11 of the design.
 
 ### Phase 6: background work
 
@@ -137,6 +143,16 @@ Test phase 3 on a real host:
 - A save while an agent changes the same file.
 
 The checklist is in the pull request of phase 3 step 4.
+
+## Before phase 6
+
+Test phase 4 on a real host:
+
+- Go to definition on a far host.
+- A large Rust project.
+- A reconnect while a server runs.
+
+The checklist is in the pull request of phase 4 step 3.
 
 ## After the phases
 

@@ -1,5 +1,10 @@
 import type { ServerCapabilities } from 'vscode-languageserver-protocol';
 
+/** Returns the worktree root in the key of a server (`LspServerInfo.key`). */
+export function rootOfServerKey(key: string): string {
+    return key.slice(key.indexOf(':') + 1);
+}
+
 /** A running language server for one worktree. */
 export interface LspServerInfo {
     /** A unique key: "<server id>:<worktree root>". */
@@ -24,6 +29,8 @@ export interface LspMissingServer {
     serverId: string;
     /** The name that the UI shows, for example "rust-analyzer". */
     name: string;
+    /** The SSH host that needs the server. Undefined for this Mac. */
+    host?: { id: string; name: string };
     /** The install that ShipWarden can do. Undefined when ShipWarden cannot install the server. */
     install?: LspInstallPlan;
     /** Why ShipWarden cannot install the server, for example "Go is not in the PATH". */

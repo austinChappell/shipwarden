@@ -26,9 +26,19 @@ describe('ServerCrashStore', () => {
     it('hides the banner after "Not now", but keeps the server stopped', () => {
         const store = new ServerCrashStore();
         store.set(sorbet);
-        store.dismiss('ruby');
+        store.dismiss(sorbet);
         expect(store.get('/a', 'ruby')).toBeUndefined();
         expect(store.has('/a', 'ruby')).toBe(true);
+    });
+
+    it('hides the banner only on the machine of the crash', () => {
+        const store = new ServerCrashStore();
+        const onHost = { ...sorbet, root: 'sw-ssh://h1/a' };
+        store.set(sorbet);
+        store.set(onHost);
+        store.dismiss(onHost);
+        expect(store.get('sw-ssh://h1/a', 'ruby')).toBeUndefined();
+        expect(store.get('/a', 'ruby')).toBe(sorbet);
     });
 
     it('removes the crash of one worktree before "Try again"', () => {

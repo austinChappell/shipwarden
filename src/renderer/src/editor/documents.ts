@@ -36,8 +36,8 @@ function key(root: string, path: string): string {
 }
 
 /**
- * Returns the URI of the model of a file. A file on an SSH host gets the scheme `sw-ssh`, so the language servers of
- * this Mac do not take it. The host ID is in the path, because Monaco changes the case of an authority.
+ * Returns the URI of the model of a file. A file on an SSH host gets the scheme `sw-ssh`, so only the language servers of
+ * that host get it (`filePathOf` in `lsp/file-uris.ts`). The host ID is in the path, because Monaco changes the case of an authority.
  */
 export function modelUri(root: string, path: string): monaco.Uri {
     if (!isRemoteWorkspacePath(root)) return monaco.Uri.file(`${root}/${path}`);

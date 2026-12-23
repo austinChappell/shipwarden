@@ -185,6 +185,30 @@ describe('ServerInstaller for an SSH host', () => {
         expect(goTarget('linux', 'ia32')).toBeUndefined();
     });
 
+    it('plans TypeScript for the two Linux CPUs', async () => {
+        for (const arch of ['x64', 'arm64']) {
+            const { install } = await installer.plan('typescript', { ...target, arch });
+            expect(install?.source).toBe(`https://registry.npmjs.org/@typescript/typescript-linux-${arch}/latest`);
+        }
+    });
+
+    it.each([
+        ['linux', 'x64/../../evil'],
+        ['linux/../../evil', 'x64'],
+        ['linux', 'ia32'],
+        ['darwin', 'arm64']
+    ])('refuses TypeScript for the host values "%s" and "%s", and downloads nothing', async (platform, arch) => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+        const host = { ...target, platform, arch };
+        const plan = await installer.plan('typescript', host);
+        expect(plan.install).toBeUndefined();
+        expect(plan.unavailable).toContain('cannot install TypeScript');
+        await expect(installer.install('typescript', host)).rejects.toThrow('cannot install TypeScript');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(uploads).toEqual([]);
+    });
+
     it('tells the fix for gopls when this Mac has no Go', async () => {
         vi.stubEnv('PATH', '/no/such/folder');
         expect((await installer.plan('gopls', target)).unavailable).toContain('Go is not in the PATH of this Mac');
@@ -222,5 +246,34 @@ describe('ServerInstaller for an SSH host', () => {
         await expect(installer.install('python', target)).rejects.toThrow('integrity value');
         expect(uploads).toEqual([]);
         expect(states.at(-1)).toMatchObject({ hostId: 'h1', status: 'error' });
+    });
+
+    it('sends both TypeScript servers to a host, and never installs them on this Mac', async () => {
+        const source = mkdtempSync(join(tmpdir(), 'sw-npm-'));
+        mkdirSync(join(source, 'package', 'lib'), { recursive: true });
+        for (const name of ['tsc', 'cli.mjs']) writeFileSync(join(source, 'package', 'lib', name), name, { mode: 0o644 });
+        const tarball = execFileSync('tar', ['-czf', '-', '-C', source, 'package']);
+        rmSync(source, { recursive: true, force: true });
+        const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
+        const urls: string[] = [];
+        vi.stubGlobal('fetch', async (url: string) => {
+            urls.push(url);
+            return url.endsWith('.tgz')
+                ? new Response(new Uint8Array(tarball))
+                : Response.json({ version: '7.1.2', dist: { tarball: 'https://registry.example/p.tgz', integrity } });
+        });
+        await installer.install('typescript', target);
+        // The CPU of the host selects the package, not the CPU of this Mac.
+        expect(urls).toContain('https://registry.npmjs.org/@typescript/typescript-linux-x64/latest');
+        expect(urls).toContain('https://registry.npmjs.org/typescript-language-server/latest');
+        const [{ data, folder: name }] = uploads;
+        expect(name).toBe('typescript');
+        const listing = execFileSync('tar', ['-tvzf', '-'], { input: data }).toString();
+        expect(listing).toMatch(/-rwxr-xr-x.* native\/package\/lib\/tsc/);
+        expect(listing).toContain('legacy/package/lib/cli.mjs');
+        expect(listing).not.toContain('.tgz');
+
+        expect((await installer.plan('typescript', target)).install?.folder).toBe('/home/me/.shipwarden/host/language-servers/typescript');
+        await expect(installer.install('typescript')).rejects.toThrow('cannot install');
     });
 });

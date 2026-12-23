@@ -943,10 +943,10 @@ export interface ShipWardenApi {
         /** Returns the server that the language needs in the worktree, when the server is not installed. */
         missing(root: string, languageId: string): Promise<LspMissingServer | undefined>;
         /**
-         * Installs a missing server into the folder of the app. Call it only after the user agrees.
+         * Installs a missing server into the folder of the app, or on the SSH host with the ID. Call it only after the user agrees.
          * Rejects when the install fails. `onInstallState` gets the progress.
          */
-        install(serverId: string): Promise<void>;
+        install(serverId: string, hostId?: string): Promise<void>;
         onInstallState(listener: (state: LspInstallState) => void): () => void;
         request(key: string, method: string, params: unknown): Promise<unknown>;
         notify(key: string, method: string, params: unknown): void;

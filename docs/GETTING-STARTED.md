@@ -251,7 +251,7 @@ another status, or to keep the status, change **Task status** in the dialog.
 
 The editor has go to definition, find references and diagnostics. TypeScript works with no setup. For Rust, Python
 and Go, the editor offers to install the language server. ShipWarden asks you before each download. For Go, Go must
-be installed.
+be installed. For a worktree on an SSH host, see [remote-hosts.md](remote-hosts.md#language-servers).
 
 ### Notifications
 

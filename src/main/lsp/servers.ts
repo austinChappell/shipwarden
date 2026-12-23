@@ -23,8 +23,11 @@ export interface ServerDefinition {
     resolve(root: string): Promise<ServerCommand | undefined>;
     /** True when ShipWarden can install the server into its own folder. False when ShipWarden includes the server. */
     installable: boolean;
+    /** True when ShipWarden includes the server on this Mac, but must install it on an SSH host. */
+    installableOnHost?: boolean;
     /**
      * For a server that ShipWarden cannot install: the text that tells the user how to install the server.
+     * `LspManager.missing` adds the last step, because it is different for this Mac and for an SSH host.
      * Without it, the UI shows nothing when the server is missing.
      */
     installHint?: string;
@@ -65,8 +68,9 @@ export async function which(command: string): Promise<string | undefined> {
     return undefined;
 }
 
-function nativeTypeScriptPackage(): string {
-    return `@typescript/typescript-${process.platform}-${process.arch}`;
+/** Returns the npm package that has the native TypeScript 7 for a platform and a CPU. */
+export function nativeTypeScriptPackage(platform: string = process.platform, arch: string = process.arch): string {
+    return `@typescript/typescript-${platform}-${arch}`;
 }
 
 /**
@@ -138,26 +142,34 @@ export async function findLegacyTsserver(root: string): Promise<string | undefin
     return (await isFile(tsserver)) ? tsserver : undefined;
 }
 
+/** Finds the script of `typescript-language-server`: the package of the app, or the managed folder on an SSH host. */
+async function legacyTypeScriptScript(): Promise<string | undefined> {
+    try {
+        const packageJson = require.resolve('typescript-language-server/package.json');
+        return unpacked(path.join(path.dirname(packageJson), 'lib', 'cli.mjs'));
+    } catch {
+        // The runtime on an SSH host does not include the package.
+    }
+    const managed = managedFolder && managedPaths(managedFolder).typescriptLegacy;
+    return managed && (await isFile(managed)) ? managed : undefined;
+}
+
 /**
  * Returns the command that starts `typescript-language-server` with the TypeScript of the worktree.
  * Electron runs the server as a Node program (ELECTRON_RUN_AS_NODE=1).
  */
-function legacyTypeScriptCommand(tsserver: string): ServerCommand | undefined {
-    try {
-        const packageJson = require.resolve('typescript-language-server/package.json');
-        return {
-            command: process.execPath,
-            args: [unpacked(path.join(path.dirname(packageJson), 'lib', 'cli.mjs')), '--stdio'],
-            env: { ELECTRON_RUN_AS_NODE: '1' },
-            initializationOptions: {
-                hostInfo: 'ShipWarden',
-                tsserver: { path: tsserver }
-            }
-        };
-    } catch {
-        // The typescript-language-server package is not installed.
-        return undefined;
-    }
+async function legacyTypeScriptCommand(tsserver: string): Promise<ServerCommand | undefined> {
+    const script = await legacyTypeScriptScript();
+    if (!script) return undefined;
+    return {
+        command: process.execPath,
+        args: [script, '--stdio'],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+        initializationOptions: {
+            hostInfo: 'ShipWarden',
+            tsserver: { path: tsserver }
+        }
+    };
 }
 
 /**
@@ -166,7 +178,8 @@ function legacyTypeScriptCommand(tsserver: string): ServerCommand | undefined {
  * 2. The worktree's own TypeScript, if it is older than version 7. TypeScript 7 rejects some old
  *    tsconfig options, for example `baseUrl` and `moduleResolution: node`. Then imports do not resolve.
  *    So ShipWarden starts `typescript-language-server` with the worktree's `tsserver.js`.
- * 3. The native TypeScript 7 that ShipWarden includes.
+ * 3. The native TypeScript 7 that ShipWarden includes. The runtime on an SSH host includes none, so there it is the
+ *    TypeScript 7 of the managed folder.
  * Steps 1 and 2 also look in the parent folders, because a monorepo can keep its packages there.
  */
 async function resolveTypeScript(root: string): Promise<ServerCommand | undefined> {
@@ -177,7 +190,7 @@ async function resolveTypeScript(root: string): Promise<ServerCommand | undefine
     }
     const tsserver = await findLegacyTsserver(root);
     if (tsserver) {
-        const legacy = legacyTypeScriptCommand(tsserver);
+        const legacy = await legacyTypeScriptCommand(tsserver);
         if (legacy) {
             return legacy;
         }
@@ -191,7 +204,7 @@ async function resolveTypeScript(root: string): Promise<ServerCommand | undefine
     } catch {
         // The native package for this platform is not installed.
     }
-    return undefined;
+    return resolveManaged('typescript');
 }
 
 /** A command that can start a server. */
@@ -233,6 +246,10 @@ export function setManagedFolder(folder: string | undefined): void {
 
 /** The files that an install into the managed folder makes, for each server. */
 export interface ManagedPaths {
+    /** The TypeScript 7 binary. Only an SSH host has it, because the app includes TypeScript 7 for this Mac. */
+    typescript: string;
+    /** The script of `typescript-language-server`, for a worktree with an older TypeScript. Only an SSH host has it. */
+    typescriptLegacy: string;
     /** The rust-analyzer binary. */
     rustAnalyzer: string;
     /** The folder of the basedpyright npm package. */
@@ -250,6 +267,8 @@ export function managedPaths(folder: string): ManagedPaths {
     const basedpyrightPackage = path.join(folder, 'basedpyright', 'package');
     const goBin = path.join(folder, 'gopls', 'bin');
     return {
+        typescript: path.join(folder, 'typescript', 'native', 'package', 'lib', 'tsc'),
+        typescriptLegacy: path.join(folder, 'typescript', 'legacy', 'package', 'lib', 'cli.mjs'),
         rustAnalyzer: path.join(folder, 'rust-analyzer', 'rust-analyzer'),
         basedpyrightPackage,
         basedpyright: path.join(basedpyrightPackage, 'langserver.index.js'),
@@ -268,6 +287,8 @@ export async function resolveManaged(serverId: string, folder: string | undefine
     }
     const paths = managedPaths(folder);
     switch (serverId) {
+        case 'typescript':
+            return (await isExecutable(paths.typescript)) ? { command: paths.typescript, args: ['--lsp', '--stdio'] } : undefined;
         case 'rust-analyzer':
             return (await isExecutable(paths.rustAnalyzer)) ? { command: paths.rustAnalyzer, args: [] } : undefined;
         case 'python':
@@ -332,7 +353,8 @@ export const SERVER_DEFINITIONS: readonly ServerDefinition[] = [
         name: 'TypeScript',
         languages: ['typescript', 'typescriptreact', 'javascript', 'javascriptreact'],
         resolve: resolveTypeScript,
-        installable: false
+        installable: false,
+        installableOnHost: true
     },
     {
         id: 'rust-analyzer',
@@ -370,8 +392,7 @@ export const SERVER_DEFINITIONS: readonly ServerDefinition[] = [
         languages: ['ruby'],
         resolve: resolveRuby,
         installable: false,
-        installHint:
-            'For a Sorbet project, add the "sorbet" gem to the Gemfile and run "bundle install". For other Ruby projects, run "gem install ruby-lsp". Then restart ShipWarden.'
+        installHint: 'For a Sorbet project, add the "sorbet" gem to the Gemfile and run "bundle install". For other Ruby projects, run "gem install ruby-lsp".'
     }
 ];
 

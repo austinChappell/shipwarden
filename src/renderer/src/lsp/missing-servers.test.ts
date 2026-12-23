@@ -20,7 +20,7 @@ describe('MissingServerStore', () => {
         const store = new MissingServerStore();
         store.set('/a', 'go', gopls);
         store.set('/b', 'go', gopls);
-        store.dismiss('gopls');
+        store.dismiss(gopls);
         expect(store.get('/a', 'go')).toBeUndefined();
         expect(store.get('/b', 'go')).toBeUndefined();
         expect(store.has('/a', 'go')).toBe(true);
@@ -30,16 +30,36 @@ describe('MissingServerStore', () => {
         const store = new MissingServerStore();
         store.set('/a', 'go', gopls);
         store.set('/b', 'go', gopls);
-        store.setInstallState('gopls', { serverId: 'gopls', status: 'running', step: 'Downloading', progress: 0.5 });
-        expect(store.isInstalling('gopls')).toBe(true);
+        store.setInstallState(gopls, { serverId: 'gopls', status: 'running', step: 'Downloading', progress: 0.5 });
+        expect(store.isInstalling(gopls)).toBe(true);
         expect(store.get('/a', 'go')?.install?.progress).toBe(0.5);
-        store.setInstallState('gopls', { serverId: 'gopls', status: 'error', error: 'No network.' });
-        expect(store.isInstalling('gopls')).toBe(false);
+        store.setInstallState(gopls, { serverId: 'gopls', status: 'error', error: 'No network.' });
+        expect(store.isInstalling(gopls)).toBe(false);
         expect(store.get('/b', 'go')?.install?.error).toBe('No network.');
-        expect(store.anyEntryOf('gopls')).toEqual({ root: '/a', languageId: 'go', server: gopls });
-        store.deleteServer('gopls');
-        expect(store.anyEntryOf('gopls')).toBeUndefined();
+        expect(store.anyEntryOf(gopls)).toEqual({ root: '/a', languageId: 'go', server: gopls });
+        store.deleteServer(gopls);
+        expect(store.anyEntryOf(gopls)).toBeUndefined();
         expect(store.get('/b', 'go')).toBeUndefined();
+    });
+
+    it('keeps the install state and "Not now" of each machine separate', () => {
+        const store = new MissingServerStore();
+        const onHost: LspMissingServer = { ...gopls, host: { id: 'h1', name: 'devbox' } };
+        store.set('/a', 'go', gopls);
+        store.set('sw-ssh://h1/a', 'go', onHost);
+        store.setInstallState({ serverId: 'gopls', hostId: 'h1' }, { serverId: 'gopls', hostId: 'h1', status: 'running', step: 'Sending' });
+        expect(store.get('/a', 'go')?.install).toBeUndefined();
+        expect(store.get('sw-ssh://h1/a', 'go')?.install?.step).toBe('Sending');
+        expect(store.isInstalling({ serverId: 'gopls' })).toBe(false);
+
+        store.deleteServer({ serverId: 'gopls', hostId: 'h1' });
+        expect(store.has('sw-ssh://h1/a', 'go')).toBe(false);
+        expect(store.has('/a', 'go')).toBe(true);
+
+        store.set('sw-ssh://h1/a', 'go', onHost);
+        store.dismiss(gopls);
+        expect(store.get('/a', 'go')).toBeUndefined();
+        expect(store.get('sw-ssh://h1/a', 'go')?.server).toBe(onHost);
     });
 
     it('tells the listeners about each change', () => {

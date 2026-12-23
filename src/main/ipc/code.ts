@@ -8,8 +8,9 @@ export function registerCodeIpc({
     lsp,
     serverInstaller,
     reviewCheckouts,
-    shellReady
-}: Pick<Services, 'lsp' | 'serverInstaller' | 'reviewCheckouts' | 'shellReady'>): void {
+    shellReady,
+    hosts
+}: Pick<Services, 'hosts' | 'lsp' | 'serverInstaller' | 'reviewCheckouts' | 'shellReady'>): void {
     ipcMain.handle(IpcChannels.reviewCheckoutStatus, (_event, repo: unknown, number: unknown) =>
         reviewCheckouts.status(checkRepoRef(repo), checkPullNumber(number))
     );
@@ -26,9 +27,18 @@ export function registerCodeIpc({
     ipcMain.handle(IpcChannels.lspEnsure, (_event, root: string, languageId: string) => lsp.ensure(root, languageId));
     ipcMain.handle(IpcChannels.lspMissing, (_event, root: string, languageId: string) => lsp.missing(root, languageId));
     // The renderer calls this only after the user agrees to the install.
-    ipcMain.handle(IpcChannels.lspInstall, async (_event, serverId: string) => {
+    ipcMain.handle(IpcChannels.lspInstall, async (_event, serverId: string, hostId?: string) => {
         await shellReady;
-        await serverInstaller.install(String(serverId));
+        if (hostId === undefined) {
+            await serverInstaller.install(String(serverId));
+            return;
+        }
+        const target = hosts
+            .all()
+            .find(host => host.id === hostId)
+            ?.serverInstallTarget?.();
+        if (!target) throw new Error(`The host "${hostId}" is not in Settings › Hosts. Add the host, then try again.`);
+        await serverInstaller.install(String(serverId), target);
     });
     ipcMain.handle(IpcChannels.lspRequest, (_event, key: string, method: string, params: unknown) => lsp.request(key, method, params));
     ipcMain.on(IpcChannels.lspNotify, (_event, key: string, method: string, params: unknown) => lsp.notify(key, method, params));
