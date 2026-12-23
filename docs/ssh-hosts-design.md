@@ -426,7 +426,8 @@ The `lsp/` group (`LspService` in `src/main/host-runtime/lsp-service.ts`) carrie
   use it too. Git on the host can need it for `git fetch` and `git push` over SSH. With forwarding on, the app sends
   its agent key in each `hello`. The daemon runs each request of that connection with `SSH_AUTH_SOCK` set to the agent
   link of the key (`gitAgentSocket` in `git-changes-service.ts`), so the push of the Changes tab uses the agent too.
-  When git on the host cannot log in, the error tells the fix (`hostGitErrorMessage`).
+  When git on the host cannot log in, the error tells the fix (`hostGitErrorMessage`). The background helper never
+  forwards the agent, also when the setting is on (`withoutAgent` in `src/main/helper/helper-hosts.ts`).
 - **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
   preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
   linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in

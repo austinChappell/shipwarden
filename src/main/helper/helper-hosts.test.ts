@@ -5,6 +5,7 @@ import { PassThrough } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostConfig } from '@shared/hosts';
 import { HostStore } from '../hosts/host-store';
+import type { SshTarget } from '../hosts/ssh-args';
 import type { HostTerminals } from '../hosts/workspace-host';
 import { HelperHosts, helperLocalHost, hostOwner } from './helper-hosts';
 
@@ -44,6 +45,7 @@ describe('HelperHosts', () => {
     function make(open?: () => Promise<never>) {
         const opens: string[] = [];
         const closes: string[] = [];
+        const targets: SshTarget[] = [];
         let networkChanged: () => void = () => undefined;
         const helper = new HelperHosts({
             userData,
@@ -58,8 +60,9 @@ describe('HelperHosts', () => {
                 networkChanged = onChange;
                 return () => undefined;
             },
-            transport: (_target, config) => ({
+            transport: (target, config) => ({
                 open: async () => {
+                    targets.push(target);
                     opens.push(config.id);
                     if (open) return open();
                     return {
@@ -74,7 +77,7 @@ describe('HelperHosts', () => {
             })
         });
         created.push(helper);
-        return { helper, opens, closes, networkChanged: () => networkChanged() };
+        return { helper, opens, closes, targets, networkChanged: () => networkChanged() };
     }
 
     const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -91,6 +94,17 @@ describe('HelperHosts', () => {
         expect(helper.hosts.resolve('/Users/me/app').host.id).toBe('local');
         // The app reads the same install ID, so the runtime sees one app.
         expect(readFileSync(join(userData, 'install-id'), 'utf8').trim()).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('does not forward the SSH agent, also for a host with agent forwarding on', async () => {
+        const store = new HostStore(join(userData, 'hosts.json'));
+        const config = host('h1');
+        await store.save({ ...config, settings: { ...config.settings, agentForwarding: true } });
+        const { helper, targets } = make();
+        helper.start();
+        await vi.waitFor(() => expect(targets).toMatchObject([{ alias: 'h1', agentForwarding: false }]));
+        // The setting of the user does not change.
+        expect((await store.list())[0].settings.agentForwarding).toBe(true);
     });
 
     it('closes the connections at once when the app connects, and reads hosts.json again after the app closes', async () => {

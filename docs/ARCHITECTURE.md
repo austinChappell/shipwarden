@@ -2124,7 +2124,14 @@ default) runs the phone server in a background helper. The page asks before it t
     send input. The helper sends `background` in `hello`, so the runtime sends the MCP messages and the CLI requests only
     to the app. While only the helper is connected, the agents get the "not connected" error.
   - **One login.** Both processes use the same `ControlPath` in `<app data>/ssh`, so one ControlMaster serves both. The
-    master stays open for 10 minutes without a channel, which is longer than the handover.
+    master stays open for 10 minutes without a channel, which is longer than the handover. A host with agent forwarding
+    on is the exception (see the next item).
+  - **No agent forwarding.** The helper connects with `ForwardAgent=no`, also when the host setting is on
+    (`withoutAgent`). It starts at login, so root on the host could else use the keys of the Mac all day. While the app
+    is closed, `git push` over SSH with the keys of the Mac does not work on the host. A session that the helper starts
+    has no SSH agent, also after the app opens. The `ControlPath` includes the forwarding, so the helper makes its own
+    master for such a host. When the host needs a password or a one-time code, the helper cannot connect to it, because
+    "Connect in terminal" makes only the master of the app.
   - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.
     After a sleep without a network change, the ping finds a dead link in about 40 seconds.
 - **Automations.** `HelperAutomations` (`src/main/helper/helper-automations.ts`) runs the automations and the task queue

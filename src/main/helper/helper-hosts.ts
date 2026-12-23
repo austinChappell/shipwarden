@@ -52,6 +52,15 @@ export function helperLocalHost(terminals: HostTerminals): LocalWorkspaceHost {
     });
 }
 
+/**
+ * Returns the config that the helper connects with. The helper never forwards the SSH agent, because it starts at login and
+ * can be connected all day. The user permits the forwarding only while ShipWarden is connected. The connect also removes the
+ * agent link of the entry on the host, and the next connect of the app makes it again.
+ */
+function withoutAgent(host: HostConfig): HostConfig {
+    return { ...host, settings: { ...host.settings, agentForwarding: false } };
+}
+
 export interface HelperHostsOptions extends Pick<SshHostsOptions, 'configFile' | 'transport' | 'timing' | 'watch'> {
     /** The app data folder. The app and the helper use the same `hosts.json`, install ID, and ControlMaster folder. */
     userData: string;
@@ -141,6 +150,6 @@ export class HelperHosts {
         const configs = await new HostStore(join(this.options.userData, 'hosts.json')).list();
         // The app can connect, or the helper can stop, during the read.
         if (!this.started) return;
-        this.ssh.sync(configs.filter(config => hostOwner(config, this.appConnected) === 'helper'));
+        this.ssh.sync(configs.filter(config => hostOwner(config, this.appConnected) === 'helper').map(withoutAgent));
     }
 }
