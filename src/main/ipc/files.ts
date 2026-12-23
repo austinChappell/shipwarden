@@ -6,6 +6,7 @@ import { isRemoteWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-p
 import { detectKind, resolveInside, textHash } from '../files/file-service';
 import type { HostFiles, WorkspaceHosts } from '../hosts/workspace-host';
 import type { Services } from '../services';
+import { PageWatches } from './page-watches';
 
 /**
  * Returns the files group of the host of a root, and the root on that host. A local root goes to the files of this Mac
@@ -27,10 +28,12 @@ export function registerFileIpc({ hosts, projectWorktrees }: Pick<Services, 'hos
         const target = filesOf(hosts, root);
         return call(target.files, target.root);
     };
-    /** Starts or stops a watch. The page does not wait for the answer, so the main process logs an error. */
-    const watchCall = (root: string, call: (files: HostFiles, root: string) => Promise<void>): void => {
-        onHost(root, call).catch(error => console.warn(`[files] The watch of "${root}" failed: ${error instanceof Error ? error.message : String(error)}`));
-    };
+    /** The page does not wait for the answer of a watch, so the main process logs an error. */
+    const watches = new PageWatches(
+        root => onHost(root, (files, path) => files.watch(path)),
+        root => onHost(root, (files, path) => files.unwatch(path)),
+        (root, error) => console.warn(`[files] The watch of "${root}" failed: ${error instanceof Error ? error.message : String(error)}`)
+    );
     ipcMain.handle(IpcChannels.filesListDirectory, (_event, root: string, directory: string) =>
         onHost(root, (files, path) => files.listDirectory(path, directory))
     );
@@ -80,8 +83,8 @@ export function registerFileIpc({ hosts, projectWorktrees }: Pick<Services, 'hos
     ipcMain.handle(IpcChannels.filesCopyIn, async (_event, root: string, sources: unknown, directory: string) =>
         onHost(await projectWorktrees.check(root), (files, path) => files.copyIn(path, stringList(sources), String(directory)))
     );
-    ipcMain.on(IpcChannels.filesWatch, (_event, root: string) => watchCall(root, (files, path) => files.watch(path)));
-    ipcMain.on(IpcChannels.filesUnwatch, (_event, root: string) => watchCall(root, (files, path) => files.unwatch(path)));
+    ipcMain.on(IpcChannels.filesWatch, (event, root: string) => watches.watch(event.sender, root));
+    ipcMain.on(IpcChannels.filesUnwatch, (event, root: string) => watches.unwatch(event.sender, root));
 }
 
 /** Converts an IPC argument to a list of strings. Throws an error for other values. */

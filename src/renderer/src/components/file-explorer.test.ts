@@ -139,6 +139,22 @@ describe('FileExplorer for a worktree on an SSH host', () => {
         expect(rows()).toEqual(['src', 'src/a.ts', 'README.md']);
     });
 
+    it('shows the error of a folder that exists but cannot load, and closes the folder', async () => {
+        await render();
+        const click = () => act(async () => (container.querySelector('[data-path="src"]') as HTMLElement).click());
+        files.listDirectory.mockRejectedValueOnce(new Error('The path "src" is outside the worktree.'));
+        await click();
+        expect(container.textContent).toContain('The path "src" is outside the worktree.');
+        expect(container.querySelector('[data-path="src"]')?.getAttribute('aria-expanded')).toBe('false');
+        await click();
+        expect(rows()).toEqual(['src', 'src/a.ts', 'README.md']);
+        // A deleted folder gives no error.
+        await render();
+        delete folders.src;
+        await send({ root: ROOT, directories: ['src'] });
+        expect(container.textContent).not.toContain('ENOENT');
+    });
+
     it('loads the root with the Refresh button when the tree has no content', async () => {
         connect('offline');
         await render({ title: 'Box: Offline' });

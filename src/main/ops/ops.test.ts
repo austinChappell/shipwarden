@@ -466,12 +466,14 @@ describe('the file operations', () => {
         await run('file.delete', { ...remote, path: 'docs' });
         await expect(fs.stat(join(root, 'docs'))).rejects.toThrow('ENOENT');
         expect(approvals.map(item => [item.worktree, item.tool, item.once])).toEqual([
-            [REMOTE_WORKTREE, 'file.write', undefined],
-            [REMOTE_WORKTREE, 'file.create', undefined],
-            [REMOTE_WORKTREE, 'file.create', undefined],
-            [REMOTE_WORKTREE, 'file.move', undefined],
+            [REMOTE_WORKTREE, 'file.write', true],
+            [REMOTE_WORKTREE, 'file.create', true],
+            [REMOTE_WORKTREE, 'file.create', true],
+            [REMOTE_WORKTREE, 'file.move', true],
             [REMOTE_WORKTREE, 'file.delete', true]
         ]);
+        expect(approvals[1].summary).toMatch(/^Create the file lib\/b\.ts in .* with text \(2 B\)$/);
+        expect(approvals[2].summary).toBe(`Create the folder docs in ${REMOTE_WORKTREE}`);
         expect(approvals.at(-1)?.summary).toContain('the trash folder on the host');
         // The files of the local worktree did not change.
         expect(await fs.readFile(join(local, 'src', 'a.ts'), 'utf8')).toBe('one\ntwo\nthree\n');
@@ -551,6 +553,15 @@ describe('the file operations', () => {
             ['/w/app/login', 'file.create', true],
             ['/w/app/login', 'file.move', true]
         ]);
+    });
+
+    it('asks the CLI at each change in a worktree that is not the worktree of its working folder', async () => {
+        const { run, approvals } = start();
+        await run('file.write', { file: 'src/a.ts', content: 'x' });
+        await run('file.write', { worktree: 'feature/login', file: 'src/a.ts', content: 'y' });
+        await run('file.write', { worktree: 'feature/login', file: 'src/a.ts', content: 'z' }, '/tmp');
+        await run('file.write', { ...remote, file: 'src/a.ts', content: 'x' }, REMOTE_WORKTREE);
+        expect(approvals.map(item => item.once)).toEqual([undefined, undefined, true, undefined]);
     });
 
     it('tells the page about a move and a delete', async () => {

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { MAX_TEXT_FILE_SIZE, type FileInfo } from '@shared/file-types';
 import { parentPath } from '@shared/files';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { documents } from '../editor/documents';
 import { cachedFileInfo, cacheFileInfo } from '../files/file-queries';
+import { offlineFileText } from '../files/offline-text';
 import { useFolderVersion } from '../files/use-file-changes';
 import { HostOfflineNotice } from '../hosts/HostOfflineNotice';
 import { useOfflineHost } from '../hosts/host-queries';
@@ -29,6 +31,7 @@ export function FileView({ onRevealInExplorer, ...props }: Props) {
     /** The history of the file shows in place of the file. `commit` is the selected commit. */
     const [history, setHistory] = useState<{ commit?: string }>();
     const offline = useOfflineHost(root);
+    const [imageLoaded, setImageLoaded] = useState(false);
     const text = info?.kind === 'text' || info?.kind === 'markdown';
 
     // A search result or a definition must show its line, so the file must show.
@@ -51,14 +54,22 @@ export function FileView({ onRevealInExplorer, ...props }: Props) {
             />
             {offline && (
                 <HostOfflineNotice host={offline} inline>
-                    {info ? 'This tab keeps the file. ShipWarden saves it only when the host is connected.' : 'The file loads when the host connects.'}
+                    {offlineFileText(info, text ? documents.get(root, path) !== undefined : imageLoaded)}
                 </HostOfflineNotice>
             )}
             {isRemoteWorkspacePath(root) && <SaveConflictBanner root={root} path={path} offline={!!offline} onError={onError} />}
             <div className="file-view-body">
                 {/* The file stays loaded under the history, so the editor keeps its state. */}
                 <div className="file-view-layer" hidden={history !== undefined}>
-                    <FileBody {...props} info={info} failure={failure} version={version} onShowHistory={showHistory} />
+                    <FileBody
+                        {...props}
+                        info={info}
+                        failure={failure}
+                        version={version}
+                        offline={!!offline}
+                        onImageLoaded={setImageLoaded}
+                        onShowHistory={showHistory}
+                    />
                 </div>
                 {history && <FileHistoryView root={root} path={path} commit={history.commit} />}
             </div>
@@ -99,10 +110,16 @@ function useFileInfo(root: string, path: string) {
     return { info, failure, version };
 }
 
-type BodyProps = ComponentProps<typeof MarkdownFileView> & { info?: FileInfo; failure?: string; version: number };
+type BodyProps = ComponentProps<typeof MarkdownFileView> & {
+    info?: FileInfo;
+    failure?: string;
+    version: number;
+    offline: boolean;
+    onImageLoaded(loaded: boolean): void;
+};
 
 /** The view for the kind of the file, under the path bar. */
-function FileBody({ info, failure, version, ...props }: BodyProps) {
+function FileBody({ info, failure, version, offline, onImageLoaded, ...props }: BodyProps) {
     const { root, path, onError } = props;
     if (failure) {
         return (
@@ -114,10 +131,10 @@ function FileBody({ info, failure, version, ...props }: BodyProps) {
     if (!info) {
         return null;
     }
-    const fileProps = { root, path, info, version, onError };
+    const fileProps = { root, path, info, version, offline, onError };
     switch (info.kind) {
         case 'image':
-            return <ImageView {...fileProps} />;
+            return <ImageView {...fileProps} onLoaded={onImageLoaded} />;
         case 'pdf':
             return <PdfView {...fileProps} />;
         case 'audio':

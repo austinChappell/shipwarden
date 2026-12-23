@@ -248,7 +248,8 @@ shipwarden skill install
   another shell, the command goes to the Mac that connected last.
 - The runtime checks the token and sends the request to ShipWarden on the Mac. The working folder becomes the
   `sw-ssh://` path of the folder.
-- A write that names a worktree of the same host uses the normal approval of that worktree. Each other write asks for
+- A write that names a worktree of the same host uses the normal approval of that worktree. The `file` commands ask at
+  each call for a worktree that is not the current worktree (see [Approvals](#approvals)). Each other write asks for
   your approval at each call: a write on the Mac, a write on another host, and a write that names no worktree. An
   approval on the Mac does not apply to the host. The dialog shows the name of the host.
 - When ShipWarden is not connected to the host, the command fails with "ShipWarden is not connected to this host. Try
@@ -269,7 +270,9 @@ Without an answer in 2 minutes, the command fails. Outside a worktree, the appro
 - `task status` uses the approval of the MCP tool `set_task_status`, so one approval covers both. The same is true for
   each command and its MCP tool.
 - The commands that are difficult to undo ask at each call: `worktree remove`, `agent answer`, `agent stop`, `plan remove`,
-  `automation remove`, and `pr merge`.
+  `automation remove`, `file delete`, and `pr merge`.
+- `file write`, `file create`, and `file move` ask at each call when the worktree is not the worktree of the working
+  folder. So one approval does not let an agent put code into the other worktrees.
 - The commands that only read ask nothing.
 
 ## Agent skill

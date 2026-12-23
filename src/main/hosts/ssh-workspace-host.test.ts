@@ -953,6 +953,20 @@ describe('SshWorkspaceHost', () => {
         await writeUntil(join(repo, 'a.txt'), () => recorded.filesChanged.some(event => event.directories.includes('')));
     });
 
+    it('sends the warning of a watch again to a second watch of the root', async () => {
+        const { host, recorded } = makeHost();
+        const repo = join(link.home, 'repo');
+        mkdirSync(repo);
+        await host.start();
+        const root = `sw-ssh://h1${repo}`;
+        await host.files.watch(root);
+        // The runtime sends the warning one time, for example at the inotify limit.
+        (host as unknown as { filesChanged(params: unknown): void }).filesChanged({ root: repo, directories: [], warning: 'No more watches.' });
+        recorded.filesChanged.splice(0);
+        await host.files.watch(root);
+        expect(recorded.filesChanged).toEqual([{ root, directories: [], warning: 'No more watches.' }]);
+    });
+
     it('refuses the git changes while the host is not connected', async () => {
         const { host } = makeHost();
         await expect(host.changes.status('sw-ssh://h1/home/me/app')).rejects.toThrow('The host "devbox" is offline');

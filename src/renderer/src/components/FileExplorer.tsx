@@ -267,19 +267,25 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                 }
             } catch (err) {
                 if (remote) {
-                    // The link dropped during the read. The folder did not change.
-                    if (!isRemoteHostConnected(root) && cachedDirectory(root, directory)) return;
+                    // The link dropped during the read. The folder did not change, and it loads again after the connect.
+                    if (!isRemoteHostConnected(root)) return;
                     cacheDirectory(root, directory, undefined);
                     setAllFiles(files => files && patchFileList(files, directory, undefined));
                 }
-                // A folder that was deleted cannot load. Remove it from the cache.
+                // A folder that cannot load has no content to show. Remove it from the cache.
                 setChildren(map => {
                     const next = new Map(map);
                     next.delete(directory);
                     return next;
                 });
+                const message = errorText(err);
                 if (directory === '') {
-                    setError(errorText(err));
+                    setError(message);
+                } else if (!/ENOENT|ENOTDIR/.test(message)) {
+                    // The folder exists, for example as a link out of the worktree. An open folder without files looks
+                    // empty, so close it and show the error. A deleted folder needs no error.
+                    setError(message);
+                    setExpanded(set => new Set([...set].filter(path => path !== directory)));
                 }
             }
         },

@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileService, MAX_RANGE_BYTES, parseGitGrep, resolveInside, textHash } from './file-service';
 
 describe('FileService', () => {
@@ -92,6 +92,9 @@ describe('FileService', () => {
         await fs.rm(file);
         expect(await service.saveFile(root, 'README.md', 'x\n', textHash('new\n'))).toEqual({ status: 'conflict', hash: null });
         expect(await service.saveFile(root, 'README.md', 'x\n', null)).toMatchObject({ status: 'saved' });
+        // The folder of the deleted file can be gone too.
+        expect(await service.saveFile(root, 'gone/deep/a.ts', 'x\n', null)).toMatchObject({ status: 'saved' });
+        expect(await service.readFile(root, 'gone/deep/a.ts')).toBe('x\n');
         await expect(service.saveFile(root, '../x', 'x', null)).rejects.toThrow('outside the worktree');
     });
 
@@ -165,6 +168,22 @@ describe('FileService', () => {
         it('changes only the case of a name', async () => {
             await service.move(root, 'README.md', 'readme.md');
             expect((await fs.readdir(root)).includes('readme.md')).toBe(true);
+        });
+
+        it('does not replace a different file whose name has a different case', async () => {
+            // A Mac disk ignores case, so the test gives the second name its own entry, as on a Linux disk.
+            const lstat = fs.lstat;
+            const spy = vi
+                .spyOn(fs, 'lstat')
+                .mockImplementation((async (file: string, options?: object) =>
+                    lstat(file.endsWith('readme.md') ? path.join(root, 'package.json') : file, options)) as never);
+            try {
+                await expect(service.checkMove(root, 'README.md', 'readme.md')).rejects.toThrow('already exists');
+                await expect(service.move(root, 'README.md', 'readme.md')).rejects.toThrow('already exists');
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await fs.readdir(root)).toContain('README.md');
         });
 
         it('does not replace an entry or move a folder into itself', async () => {

@@ -979,7 +979,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const hostPath = posix.normalize(this.toHostPath(root));
         const count = this.fileWatches.get(hostPath) ?? 0;
         this.fileWatches.set(hostPath, count + 1);
-        if (count > 0) return;
+        if (count > 0) {
+            // The caller can be a new page that does not have the warning.
+            const warning = this.fileWarnings.get(hostPath);
+            if (warning) this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [], warning });
+            return;
+        }
         const hadWarning = this.fileWarnings.delete(hostPath);
         try {
             await this.request(FileWatchMethods.watch, [hostPath]);

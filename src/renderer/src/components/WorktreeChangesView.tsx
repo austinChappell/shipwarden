@@ -3,8 +3,11 @@ import { MultiFileDiff, Virtualizer } from '@pierre/diffs/react';
 import { ChevronRight, FileText, GitCompareArrows, LoaderCircle, Minus, Plus, Search, Undo2 } from 'lucide-react';
 import { changeLetter, type ChangeContents, type ChangeSide, type FileChange } from '@shared/git';
 import type { DiffSide } from '@shared/github';
+import { parentPath } from '@shared/files';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { changePatch } from '@shared/change-search';
 import { searchPatches, type PatchMatch } from '@shared/pr-search';
+import { LoadQueue } from '../git/load-queue';
 import { gitChanged, onGitChanged, useGitChanges } from '../git/git-store';
 import { errorText } from '../util';
 import { confirmDiscard } from './ChangesPanel';
@@ -32,11 +35,12 @@ interface Entry {
     change: FileChange;
 }
 
-/** The two versions of a file, and the `version` of the load that read them. */
+/** The two versions of a file, the version that the load read, and the number of the load. */
 interface Loaded {
     contents?: ChangeContents;
     error?: string;
-    version: number;
+    version: string;
+    load: number;
 }
 
 /** Above this number of files, the files start collapsed. Each open file reads two versions with git. */
@@ -135,8 +139,15 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
     const [open, setOpen] = useState<Record<string, boolean>>({});
     const [version, setVersion] = useState(0);
     const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
-    /** The version that each running load reads, by entry key. */
-    const loading = useRef(new Map<string, number>());
+    /**
+     * The changes of each folder of a remote worktree, since the view opened. Each read of a worktree on an SSH host goes
+     * through the SSH link, so a file event loads only the files in the folders that changed.
+     */
+    const [folderVersions, setFolderVersions] = useState<Record<string, number>>({});
+    /** The version of the newest load of each entry that waits or runs, by entry key. */
+    const loading = useRef(new Map<string, string>());
+    const [queue] = useState(() => new LoadQueue(LOAD_CONCURRENCY));
+    const loadCount = useRef(0);
     const sections = useRef(new Map<string, HTMLElement>());
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState<string>();
@@ -156,11 +167,30 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
 
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const later = () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => setVersion(value => value + 1), RELOAD_DELAY_MS);
+        let all = false;
+        const folders = new Set<string>();
+        const flush = () => {
+            const changed = [...folders];
+            folders.clear();
+            if (all) setVersion(value => value + 1);
+            else setFolderVersions(map => ({ ...map, ...Object.fromEntries(changed.map(folder => [folder, (map[folder] ?? 0) + 1])) }));
+            all = false;
         };
-        const offFiles = window.shipwarden.files.onChanged(event => event.root === worktree && later());
+        const schedule = () => {
+            clearTimeout(timer);
+            timer = setTimeout(flush, RELOAD_DELAY_MS);
+        };
+        const later = () => {
+            all = true;
+            schedule();
+        };
+        const offFiles = window.shipwarden.files.onChanged(event => {
+            if (event.root !== worktree) return;
+            if (!isRemoteWorkspacePath(worktree) || event.full) return later();
+            if (event.directories.length === 0) return;
+            for (const folder of event.directories) folders.add(folder);
+            schedule();
+        });
         const offGit = onGitChanged(later);
         window.addEventListener('focus', later);
         return () => {
@@ -203,34 +233,46 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
         ];
     }, [changes]);
 
+    // A closed view needs no more loads.
+    useEffect(
+        () => () => {
+            queue.clear();
+            loading.current.clear();
+        },
+        [queue]
+    );
+
     const openByDefault = entries.length <= MAX_OPEN_FILES;
     const isOpen = (entry: Entry) => open[entry.key] ?? openByDefault;
 
     // Load the two versions of each open file. While the search bar shows, load all files, so the search finds
-    // text in the collapsed files too. A file loads again after each new `version`.
+    // text in the collapsed files too. A file loads again after each new version. A new version replaces the load that
+    // waits for the same file, so the number of requests does not increase when an agent changes files quickly.
     useEffect(() => {
-        const todo = entries.filter(
-            entry => (findOpen || (open[entry.key] ?? openByDefault)) && loaded[entry.key]?.version !== version && loading.current.get(entry.key) !== version
-        );
-        if (!todo.length) return;
-        for (const entry of todo) loading.current.set(entry.key, version);
-        let next = 0;
-        const work = async () => {
-            while (next < todo.length) {
-                const entry = todo[next++];
+        for (const entry of entries) {
+            const { key, change } = entry;
+            const wanted = `${version}.${folderVersions[parentPath(change.path)] ?? 0}`;
+            if (!findOpen && !(open[key] ?? openByDefault)) continue;
+            if (loaded[key]?.version === wanted || loading.current.get(key) === wanted) continue;
+            loading.current.set(key, wanted);
+            const load = ++loadCount.current;
+            queue.add(key, async () => {
                 let result: Loaded;
                 try {
-                    result = { contents: await window.shipwarden.git.contents(worktree, entry.change.path, sideOf(entry), entry.change.oldPath), version };
+                    result = { contents: await window.shipwarden.git.contents(worktree, change.path, sideOf(entry), change.oldPath), version: wanted, load };
                 } catch (err) {
-                    result = { error: errorText(err), version };
+                    result = { error: errorText(err), version: wanted, load };
                 }
-                if (loading.current.get(entry.key) === version) loading.current.delete(entry.key);
-                // An error keeps the last good versions on the screen.
-                setLoaded(map => ({ ...map, [entry.key]: { ...result, contents: result.contents ?? map[entry.key]?.contents } }));
-            }
-        };
-        for (let index = 0; index < Math.min(LOAD_CONCURRENCY, todo.length); index += 1) void work();
-    }, [entries, open, openByDefault, findOpen, version, loaded, worktree]);
+                if (loading.current.get(key) === wanted) loading.current.delete(key);
+                setLoaded(map => {
+                    // An old load can end after a newer load of the same file.
+                    if ((map[key]?.load ?? 0) > load) return map;
+                    // An error keeps the last good versions on the screen.
+                    return { ...map, [key]: { ...result, contents: result.contents ?? map[key]?.contents } };
+                });
+            });
+        }
+    }, [entries, open, openByDefault, findOpen, version, folderVersions, loaded, worktree, queue]);
 
     const matches = useMemo((): PatchMatch[] => {
         if (!findOpen || !query) return [];

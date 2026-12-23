@@ -13,8 +13,12 @@ interface FileProps {
     info: FileInfo;
     /** Increases when the file changes on disk. The viewer then loads the file again. */
     version: number;
+    /** True while the host of a remote file is not connected. A load then fails, but the file can be correct. */
+    offline: boolean;
     onError(message: string): void;
 }
+
+const LOADS_LATER = 'The file loads when the host connects.';
 
 function errorText(error: unknown): string {
     return (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -59,16 +63,16 @@ function ViewerBar({ children, details }: { children?: ReactNode; details: React
  * "Fit" makes a large image small enough to show fully. A small image keeps its size.
  * ⌘ and the scroll wheel (or a pinch on the trackpad) change the zoom.
  */
-export function ImageView({ root, path, info, version, onError }: FileProps) {
+export function ImageView({ root, path, info, version, offline, onError, onLoaded }: FileProps & { onLoaded(loaded: boolean): void }) {
     const stageRef = useRef<HTMLDivElement>(null);
     const [mode, setMode] = useState<'fit' | number>('fit');
     const [natural, setNatural] = useState<{ width: number; height: number }>();
     const [box, setBox] = useState({ width: 0, height: 0 });
     const [failed, setFailed] = useState(false);
 
-    // A new version of the file can load when the old version did not.
-    // biome-ignore lint/correctness/useExhaustiveDependencies: A new version clears the old failure.
-    useEffect(() => setFailed(false), [version]);
+    // A new version of the file can load when the old version did not. A file can also load after the host connects.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: A new version or a new connect clears the old failure.
+    useEffect(() => setFailed(false), [version, offline]);
 
     useEffect(() => {
         const stage = stageRef.current;
@@ -135,7 +139,9 @@ export function ImageView({ root, path, info, version, onError }: FileProps) {
             </ViewerBar>
             <div className="viewer-stage image-stage" ref={stageRef}>
                 {failed ? (
-                    <div className="viewer-message">The image did not load. The file can be damaged, or Chromium cannot show this format.</div>
+                    <div className="viewer-message">
+                        {offline ? LOADS_LATER : 'The image did not load. The file can be damaged, or Chromium cannot show this format.'}
+                    </div>
                 ) : (
                     <img
                         className="image-view checkerboard"
@@ -145,9 +151,13 @@ export function ImageView({ root, path, info, version, onError }: FileProps) {
                         style={style}
                         onLoad={event => {
                             setFailed(false);
+                            onLoaded(true);
                             setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
                         }}
-                        onError={() => setFailed(true)}
+                        onError={() => {
+                            setFailed(true);
+                            onLoaded(false);
+                        }}
                     />
                 )}
             </div>
@@ -159,24 +169,35 @@ export function ImageView({ root, path, info, version, onError }: FileProps) {
  * Shows a PDF file in the built-in PDF viewer of Chromium. The frame gets the file from the `shipwarden-file:` protocol.
  * The frame has a different origin than the app, and the preload script does not run in frames.
  */
-export function PdfView({ root, path, info, version, onError }: FileProps) {
+export function PdfView({ root, path, info, version, offline, onError }: FileProps) {
+    // A frame that opens while the host is offline shows only the error of the protocol. An open frame stays.
+    const [ready, setReady] = useState(!offline);
+    useEffect(() => {
+        if (!offline) setReady(true);
+    }, [offline]);
     return (
         <div className="viewer">
             <ViewerBar details={<span>{formatSize(info.size)}</span>}>
                 <FileActions root={root} path={path} onError={onError} canOpen />
             </ViewerBar>
-            <iframe className="viewer-stage pdf-frame" src={fileUrl(root, path, version)} title={baseName(path)} />
+            {ready ? (
+                <iframe className="viewer-stage pdf-frame" src={fileUrl(root, path, version)} title={baseName(path)} />
+            ) : (
+                <div className="viewer-stage media-stage">
+                    <div className="viewer-message">{LOADS_LATER}</div>
+                </div>
+            )}
         </div>
     );
 }
 
 /** Plays an audio or a video file with the controls of Chromium. */
-export function MediaPlayerView({ root, path, info, version, onError }: FileProps) {
+export function MediaPlayerView({ root, path, info, version, offline, onError }: FileProps) {
     const [failed, setFailed] = useState(false);
     const source = fileUrl(root, path, version);
 
-    // biome-ignore lint/correctness/useExhaustiveDependencies: A new version clears the old failure.
-    useEffect(() => setFailed(false), [version]);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: A new version or a new connect clears the old failure.
+    useEffect(() => setFailed(false), [version, offline]);
     return (
         <div className="viewer">
             <ViewerBar details={<span>{formatSize(info.size)}</span>}>
@@ -185,7 +206,11 @@ export function MediaPlayerView({ root, path, info, version, onError }: FileProp
             <div className="viewer-stage media-stage">
                 {failed ? (
                     <div className="viewer-message">
-                        {isRemoteWorkspacePath(root) ? 'Chromium cannot play this file.' : 'Chromium cannot play this file. Open it in the default app.'}
+                        {offline
+                            ? LOADS_LATER
+                            : isRemoteWorkspacePath(root)
+                              ? 'Chromium cannot play this file.'
+                              : 'Chromium cannot play this file. Open it in the default app.'}
                     </div>
                 ) : info.kind === 'audio' ? (
                     <audio controls src={source} onError={() => setFailed(true)} />

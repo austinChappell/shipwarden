@@ -65,12 +65,12 @@ async function run<T>(action: Promise<T>): Promise<T> {
 }
 
 /**
- * Asks the user to approve a change of the files. The key of the approval of an agent is the worktree of the agent. So a
- * change in a different worktree asks at each call: one approval for the worktree of the agent must not let the agent
- * put code into the other worktrees.
+ * Asks the user to approve a change of the files. A change in a worktree that is not the current worktree of
+ * the caller asks at each call. An MCP tool and the CLI use the same saved approvals, so one approval must not let an
+ * agent put code into the other worktrees. The current worktree of the CLI comes from its working folder.
  */
 async function approveChange(call: OpCall, worktree: McpWorktree, summary: string): Promise<void> {
-    const elsewhere = call.context.caller !== undefined && (await call.here())?.path !== worktree.path;
+    const elsewhere = (await call.here())?.path !== worktree.path;
     await call.approve(summary, worktree.path, elsewhere);
 }
 
@@ -174,7 +174,8 @@ export const FILE_OPS: Record<string, OpHandler> = {
         const content = typeof call.input.content === 'string' ? call.input.content : '';
         if (folder && content) throw new CliError('badRequest', 'A folder has no text. Do not give "content" with "folder".');
         await run(files.checkCreate(path));
-        await approveChange(call, worktree, `Create the ${folder ? 'folder' : 'file'} ${path} in ${worktree.path}`);
+        const text = content ? ` with text (${formatSize(Buffer.byteLength(content))})` : '';
+        await approveChange(call, worktree, `Create the ${folder ? 'folder' : 'file'} ${path} in ${worktree.path}${text}`);
         await run(folder ? files.createFolder(path) : files.createFile(path));
         if (content) await run(files.writeFile(path, content));
         return { message: `Created ${path}.`, worktree: worktree.path, path };

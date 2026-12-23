@@ -172,6 +172,12 @@ async function exists(absolute: string): Promise<boolean> {
     );
 }
 
+/** True when both absolute paths give the same entry on disk. The function does not follow a symbolic link. */
+async function isSameEntry(a: string, b: string): Promise<boolean> {
+    const [first, second] = await Promise.all([a, b].map(file => fs.lstat(file, { bigint: true }).catch(() => undefined)));
+    return !!first && !!second && first.dev === second.dev && first.ino === second.ino;
+}
+
 /**
  * Returns the real path of an absolute path. For a path that does not exist, the real path of the nearest parent folder
  * that exists gives the start.
@@ -384,6 +390,8 @@ export class FileService {
         const next = textHash(content);
         if (hash === next) return { status: 'saved', hash: next };
         if (hash !== (expected ?? null)) return { status: 'conflict', hash };
+        // The folder of a deleted file can be gone too.
+        if (hash === null) await fs.mkdir(path.dirname(absolute), { recursive: true });
         await fs.writeFile(absolute, content, 'utf8');
         return { status: 'saved', hash: next };
     }
@@ -444,7 +452,10 @@ export class FileService {
         if (!(await exists(source))) {
             throw new Error(`"${from}" does not exist.`);
         }
-        if (from.toLowerCase() !== to.toLowerCase() && (await exists(target))) {
+        // A disk that ignores case gives the same entry for a change of the case. On other disks, "a.ts" and "A.ts" can be
+        // two files, and the rename would replace the second file.
+        const sameEntry = from.toLowerCase() === to.toLowerCase() && (await isSameEntry(source, target));
+        if (!sameEntry && (await exists(target))) {
             throw new Error(`"${to}" already exists.`);
         }
         const parent = await fs.stat(path.dirname(target)).catch(() => undefined);
