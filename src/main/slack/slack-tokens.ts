@@ -27,6 +27,8 @@ const runSecurity: SecurityRunner = (args, input) =>
         });
         child.on('error', () => resolve(undefined));
         child.on('close', code => resolve(code === 0 ? output : undefined));
+        // The tool can stop before it reads all the input. The close event reports the failure.
+        child.stdin.on('error', () => undefined);
         child.stdin.end(input);
     });
 

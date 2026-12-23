@@ -68,6 +68,8 @@ function run(cwd: string, args: string[], options: RunOptions = {}): Promise<str
                 reject(new Error(`git ${args[0]} failed: ${detail}`));
             }
         });
+        // Git can stop before it reads all the input. The close event reports the failure.
+        child.stdin.on('error', () => undefined);
         if (options.input !== undefined) child.stdin.end(options.input);
         else child.stdin.end();
     });
