@@ -3,6 +3,7 @@ import {
     APPROVAL_DETAIL,
     appOnlyActions,
     checksVariable,
+    runHostPath,
     decideRun,
     LIMIT_DETAIL,
     pendingRemoteRuns,
@@ -119,6 +120,15 @@ describe('checksVariable', () => {
         );
         expect(await checksVariable([], async () => undefined)).toContain('found no failed checks');
     });
+
+    it('gives the end of the log, and no path of this Mac, for an agent on a host', async () => {
+        const checks = [{ id: 1, name: 'build', conclusion: 'failure', isActions: true, url: 'https://ci/1' }] as CheckRun[];
+        const saveLog = async () => '/logs/1.log';
+        const text = await checksVariable(checks, saveLog, async () => 'Error: no such module');
+        expect(text).toContain('Error: no such module');
+        expect(text).not.toContain('/logs/1.log');
+        expect(await checksVariable(checks, saveLog, async () => undefined)).toContain('https://ci/1');
+    });
 });
 
 describe('runHttpAction', () => {
@@ -160,5 +170,17 @@ describe('pendingRemoteRuns', () => {
         expect(pendingRemoteRuns({ runs })).toEqual([
             { id: 'a', automationName: 'Fix CI', label: '#7 Fix login', trigger: 'ci.failed', worktreePath: '/wt', createdAt: NOW - 1000 }
         ]);
+    });
+});
+
+describe('runHostPath', () => {
+    const event = { trigger: 'schedule', key: 'k', target: 't', label: 'l', at: 1 } as const;
+    const remote = 'sw-ssh://build-1/home/me/src/api';
+
+    it('gives the path of the run only when an action needs the host', () => {
+        const binding = { repos: [remote] };
+        expect(runHostPath({ actions: [{ type: 'startAgent', prompt: 'x' }], binding }, event)).toBe(remote);
+        expect(runHostPath({ actions: [{ type: 'notify', title: 'x' }], binding }, event)).toBeUndefined();
+        expect(runHostPath({ actions: [{ type: 'notify', title: '{{checks}}' }], binding }, { ...event, worktreePath: `${remote}-wt` })).toBe(`${remote}-wt`);
     });
 });

@@ -109,6 +109,8 @@ describe('HelperHosts', () => {
         await wait(40);
         expect(opens).toEqual([]);
         expect(helper.hosts.all().map(item => item.id)).toEqual(['local']);
+        // The host is not "connecting", because the helper does not connect to it.
+        expect((await helper.links()).map(item => item.connection)).toEqual(['offline']);
 
         // The user opens the app and permits it.
         helper.setAppConnected(true);
@@ -128,6 +130,24 @@ describe('HelperHosts', () => {
         expect(agentKeys).toEqual([undefined]);
         // The setting of the user does not change.
         expect((await store.list())[0].settings.agentForwarding).toBe(true);
+    });
+
+    it('gives the states of all hosts of hosts.json, also before the connections', async () => {
+        const store = new HostStore(join(userData, 'hosts.json'));
+        for (const config of [host('h1'), host('new', false)]) await store.save(config);
+        const { helper, opens } = make();
+        const states = async () => (await helper.links()).map(item => [item.config.id, item.connection]);
+        expect(await states()).toEqual([
+            ['h1', 'offline'],
+            ['new', 'offline']
+        ]);
+        helper.start();
+        expect(await states()).toEqual([
+            ['h1', 'connecting'],
+            ['new', 'offline']
+        ]);
+        await vi.waitFor(() => expect(opens).toEqual(['h1']));
+        expect((await states())[0]).toEqual(['h1', 'connecting']);
     });
 
     it('closes the connections at once when the app connects, and reads hosts.json again after the app closes', async () => {

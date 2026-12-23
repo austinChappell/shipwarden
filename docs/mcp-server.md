@@ -212,7 +212,9 @@ arguments of each tool are in the tool list of the server, and in `shipwarden <c
 - `chat_send` sends a message to the agent in the chat of a `plan` or a `group`. With `wait`, it returns the answer. Else,
   `chat_get` returns it. The agent does not change files or the plan. When an answer has a proposal, `chat_apply` changes
   the plan. `chat_stop` and `chat_clear` ask the user at each call.
-- `automation_get` returns the JSON of an automation. Change it, and give it to `automation_save`.
+- `automation_get` returns the JSON of an automation. Change it, and give it to `automation_save`. `binding.repos` can have
+  repositories on SSH hosts (`sw-ssh://` paths from `project_list`). See
+  [Repositories on SSH hosts](automations.md#repositories-on-ssh-hosts).
 - `automation_create` makes an automation from a description in natural language. See
   [Create from a description](automations.md#create-from-a-description).
 - `factory_map` shows the stations of each factory and the gaps. `blueprint_apply` with `factory` fills a factory

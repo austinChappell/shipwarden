@@ -937,16 +937,37 @@ describe('the core operations', () => {
         expect(approvals[0]).toMatchObject({ host: 'Build box', once: true });
     });
 
-    it('refuses a repository on a host for automations and factories', async () => {
-        const { run, runFromHost, approvals, prompts } = setup({ remote: true, answers: [] });
-        await expect(runFromHost('automation.create', { description: 'Fix CI', repo: ['/home/me/src/api'] }, REMOTE_WORKTREE)).rejects.toThrow(
-            'Automations and factories use only repositories on this Mac.'
-        );
-        await expect(run('factory.create', { name: 'Remote', repo: [REMOTE_REPO] })).rejects.toThrow('is on an SSH host');
+    it('accepts a repository on a host for automations, factories, and blueprints', async () => {
+        const { run, runFromHost, saved, savedFactories } = setup({ remote: true });
         const value = automation({ id: 'remote', name: 'Remote', binding: { repos: [REMOTE_REPO] } });
-        await expect(run('automation.save', { automation: JSON.stringify(value) })).rejects.toThrow('is on an SSH host');
+        await run('automation.save', { automation: JSON.stringify(value) });
+        expect(saved[0].value).toMatchObject({ binding: { repos: [REMOTE_REPO] } });
+        // A path on the host of the request is the repository of the project on that host.
+        const own = automation({ id: 'own', name: 'Own', binding: { repos: ['/home/me/src/api'], labelRepos: [{ label: 'api', repo: '/home/me/src/api' }] } });
+        await runFromHost('automation.save', { automation: JSON.stringify(own) }, REMOTE_WORKTREE);
+        expect(saved[1].value).toMatchObject({ binding: { repos: [REMOTE_REPO], labelRepos: [{ label: 'api', repo: REMOTE_REPO }] } });
+        await run('factory.create', { name: 'Remote', repo: [REMOTE_REPO] });
+        expect(savedFactories.at(-1)?.[0]).toMatchObject({ repos: [REMOTE_REPO] });
+        await run('blueprint.apply', { blueprint: 'stay-informed', repo: [REMOTE_REPO] });
+        const applied = saved.slice(2).map(item => (item.value as Automation).binding.repos?.[0]);
+        expect(applied).toContain(REMOTE_REPO);
+    });
+
+    it('creates an automation for a repository on a host, also while the host is offline', async () => {
+        const definition = { ...automation({ id: 'remote', name: 'Remote' }), binding: undefined };
+        const { run, saved } = setup({ remote: true, hostState: 'offline', answers: [`\`\`\`json\n${JSON.stringify(definition)}\n\`\`\``] });
+        await run('automation.create', { description: 'Fix CI', repo: [REMOTE_REPO] });
+        expect(saved[0].value).toMatchObject({ binding: { repos: [REMOTE_REPO] } });
+    });
+
+    it('refuses a repository on a host that no project has, before the approval', async () => {
+        const { run, saved, approvals } = setup({ remote: true });
+        for (const repo of ['sw-ssh://build-1/home/me/src/gone', 'sw-ssh://build-1']) {
+            const value = automation({ id: 'remote', name: 'Remote', binding: { repos: [repo] } });
+            await expect(run('automation.save', { automation: JSON.stringify(value) })).rejects.toThrow(`The repositories on SSH hosts are: ${REMOTE_REPO}.`);
+        }
         expect(approvals).toEqual([]);
-        expect(prompts).toEqual([]);
+        expect(saved).toEqual([]);
     });
 
     it('changes only the absolute paths of worktree, repo, and folder without host', () => {

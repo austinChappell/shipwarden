@@ -954,6 +954,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return {
             ...rest,
             ...(session.agentStateAt !== undefined ? { agentStateAt: this.toAppTime(session.agentStateAt) } : {}),
+            ...(session.lastActiveAt !== undefined ? { lastActiveAt: this.toAppTime(session.lastActiveAt) } : {}),
             cwd: uri(session.cwd),
             ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
             ...(transcript ? { agentTranscript: transcript } : {})

@@ -3,6 +3,7 @@ import type { BranchSummary } from './github';
 import type { StatusCategory, Task, TaskLabel } from './tasks';
 import type { TerminalSession } from './terminal';
 import { pluralize } from './format';
+import type { HostWaits } from './host-wait';
 
 /**
  * The task queue: a list of tasks that ShipWarden starts one after the other. At most `maxRunning` agents of the queue
@@ -75,6 +76,11 @@ export interface QueueItem {
     error?: string;
     /** A queued item after a failed start does not start before this time. */
     retryAt?: number;
+    /**
+     * The branch of a start on an SSH host that did not end. The link can drop during the start, and the host can still
+     * make the worktree. The next start then uses the worktree with this branch.
+     */
+    startBranch?: string;
     worktreePath?: string;
     branch?: string;
     sessionId?: string;
@@ -283,8 +289,10 @@ export interface StartPlan {
  * Returns the queued items that can start now. The number of items is at most the free places: `maxRunning` minus the
  * items that start or run. An item that waits after a failed start (`retryAt`) is skipped, and the next item can start.
  * `check` runs for each item in order. When it returns a reason, the queue stops there for this round.
+ * `hostWaits` has the items that wait for their SSH host (`queueHostWaits`). They are skipped too, so an offline host does
+ * not stop the tasks of the other repositories.
  */
-export function nextStarts(state: QueueState, now: number, check: StartCheck = alwaysStart): StartPlan {
+export function nextStarts(state: QueueState, now: number, check: StartCheck = alwaysStart, hostWaits: ReadonlyMap<string, string> = new Map()): StartPlan {
     if (state.settings.paused) return { items: [] };
     const free = state.settings.maxRunning - activeCount(state);
     const items: QueueItem[] = [];
@@ -292,11 +300,26 @@ export function nextStarts(state: QueueState, now: number, check: StartCheck = a
     for (const item of queuedItems(state)) {
         if (items.length >= free) break;
         if (item.retryAt !== undefined && item.retryAt > now) continue;
+        if (hostWaits.has(item.id)) continue;
         const waiting = check(item, state, now);
         if (waiting) return { items, waiting };
         items.push(item);
     }
     return { items };
+}
+
+/**
+ * Returns the queued and the running items whose SSH host is not connected, with the reason. A queued item then does not
+ * start. A running item keeps its place: the process does not know the state of its agent.
+ */
+export async function queueHostWaits(state: QueueState, hosts: Pick<HostWaits, 'wait'>): Promise<Map<string, string>> {
+    const waits = new Map<string, string>();
+    for (const item of state.items) {
+        if (item.status !== 'queued' && item.status !== 'running') continue;
+        const wait = await hosts.wait(item.repoPath, 'task');
+        if (wait) waits.set(item.id, wait);
+    }
+    return waits;
 }
 
 function changeItem(state: QueueState, id: string, change: (item: QueueItem) => QueueItem): QueueState {
@@ -308,11 +331,24 @@ export function markStarting(state: QueueState, id: string, now: number): QueueS
     return changeItem(state, id, item => (item.status === 'queued' ? { ...item, status: 'starting', updatedAt: now } : item));
 }
 
+/** Records the branch of a start on an SSH host, before the host makes the worktree. */
+export function markStartBranch(state: QueueState, id: string, startBranch: string): QueueState {
+    return changeItem(state, id, item => (item.status === 'starting' ? { ...item, startBranch } : item));
+}
+
+/**
+ * Puts a starting item back in its place of the queue, because its SSH host went down during the start. This is not a
+ * failed start. The item keeps its `startBranch` and waits `RETRY_DELAY_MS`.
+ */
+export function markStartWaiting(state: QueueState, id: string, now: number): QueueState {
+    return changeItem(state, id, item => (item.status === 'starting' ? { ...item, status: 'queued', updatedAt: now, retryAt: now + RETRY_DELAY_MS } : item));
+}
+
 /** Marks a starting item as "running", with its worktree and its agent session. */
 export function markStarted(state: QueueState, id: string, started: { worktreePath: string; branch?: string; sessionId: string }, now: number): QueueState {
     return changeItem(state, id, item => {
         if (item.status !== 'starting') return item;
-        const { retryAt: _retryAt, ...rest } = item;
+        const { retryAt: _retryAt, startBranch: _startBranch, ...rest } = item;
         return {
             ...rest,
             status: 'running',
@@ -333,10 +369,12 @@ export function markStartFailed(state: QueueState, id: string, error: string, no
     const item = state.items.find(entry => entry.id === id);
     if (!item || (item.status !== 'starting' && item.status !== 'queued')) return state;
     const attempts = item.attempts + 1;
+    // The host answered. A worktree with this branch is possibly not from this item, so the next start must not use it.
+    const { startBranch: _startBranch, ...rest } = item;
     const failed: QueueItem =
         attempts >= MAX_START_ATTEMPTS
-            ? { ...item, status: 'failed', attempts, error, updatedAt: now, finishedAt: now }
-            : { ...item, status: 'queued', attempts, error, updatedAt: now, retryAt: now + RETRY_DELAY_MS };
+            ? { ...rest, status: 'failed', attempts, error, updatedAt: now, finishedAt: now }
+            : { ...rest, status: 'queued', attempts, error, updatedAt: now, retryAt: now + RETRY_DELAY_MS };
     return pruneFinished({ ...state, items: [...state.items.filter(entry => entry.id !== id), failed] });
 }
 
@@ -508,7 +546,7 @@ function normalizeItem(value: unknown): QueueItem | undefined {
     const status = STATUSES.find(item => item === raw.status);
     const addedAt = time(raw.addedAt);
     if (!id || !connectionId || !pluginId || !repoPath || !task || !status || addedAt === undefined) return undefined;
-    const optionalText = (key: 'agentId' | 'addedBy' | 'error' | 'worktreePath' | 'branch' | 'sessionId' | 'finishReason') =>
+    const optionalText = (key: 'agentId' | 'addedBy' | 'error' | 'startBranch' | 'worktreePath' | 'branch' | 'sessionId' | 'finishReason') =>
         text(raw[key]) ? { [key]: text(raw[key]) } : {};
     const optionalTime = (key: 'retryAt' | 'startedAt' | 'finishedAt') => (time(raw[key]) !== undefined ? { [key]: time(raw[key]) } : {});
     return {
@@ -525,6 +563,7 @@ function normalizeItem(value: unknown): QueueItem | undefined {
         attempts: clamp(raw.attempts, 0, MAX_START_ATTEMPTS, 0),
         ...optionalText('error'),
         ...optionalTime('retryAt'),
+        ...optionalText('startBranch'),
         ...optionalText('worktreePath'),
         ...optionalText('branch'),
         ...optionalText('sessionId'),

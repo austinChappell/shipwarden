@@ -47,10 +47,10 @@ import {
     type PlanTaskTarget,
     type PromptRepo,
     type StepStatus,
-    isHostWait,
     type StepTask
 } from '@shared/plans';
 import { formatAgo, pluralize } from '@shared/format';
+import { isHostWait } from '@shared/host-wait';
 import { BUDGET_WAIT_PREFIX } from '@shared/usage';
 import {
     PROGRESS_GROUPS,

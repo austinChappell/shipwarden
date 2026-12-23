@@ -23,9 +23,9 @@ import {
     reviewText,
     STEP_STATUS_LABELS,
     type Plan,
-    isHostWait,
     type PlanStep
 } from '@shared/plans';
+import { isHostWait } from '@shared/host-wait';
 import { repoLabel, sameRepoRef } from '@shared/github';
 import { projectRepoRef } from './pr-ops';
 import { stepPrKey } from '@shared/plan-group-order';

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState, type HostStatus } from '@shared/hosts';
+import { hostWait, hostWaits, type HostWaitAction } from '@shared/host-wait';
 import { remoteHostOf } from '@shared/workspace-path';
 import { keyRoots, queryClient } from '../query-client';
 
@@ -21,6 +22,9 @@ export function listenForHostChanges(): () => void {
 export function loadHostList(): Promise<HostStatus[]> {
     return queryClient.ensureQueryData({ queryKey: hostListKey, queryFn: () => api.list(), staleTime: Infinity });
 }
+
+/** The checks of the hosts for the plan runner, the automation engine, and the task queue of the page. */
+export const remoteHosts = hostWaits({ hosts: loadHostList, read: repo => window.shipwarden.worktrees.list(repo) });
 
 /** The SSH hosts with their connection states. The list loads one time. Then the main process sends each change. */
 export function useHostStatuses(): HostStatus[] {
@@ -67,6 +71,12 @@ export function saveHostProblem(root: string, file: string): string | undefined 
     if (!status || status.connection === 'connected') return undefined;
     const state = HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase();
     return `The host "${status.config.displayName}" is ${state}. ShipWarden did not save "${file}". Your changes stay in the editor. Save again when the host is connected.`;
+}
+
+/** Returns a function that gives why a path on an SSH host is not available now (`hostWait`). Before the list loads, it gives undefined. */
+export function useHostWaitOf(): (path: string, action: HostWaitAction) => string | undefined {
+    const { data } = useQuery({ queryKey: hostListKey, queryFn: () => api.list(), staleTime: Infinity });
+    return useMemo(() => (path: string, action: HostWaitAction) => (data ? hostWait(path, data, action) : undefined), [data]);
 }
 
 /** The host of a repository or worktree path on an SSH host: its name and its connection state. */

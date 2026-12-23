@@ -20,7 +20,9 @@ import { FACTORIES_FILE, checkFactories, factoryFileText, parseFactoryFile, scop
 import { JsonStore } from '../tasks/json-store';
 
 /** The fields of a run that `updateRun` can change. */
-export type RunChange = Partial<Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>>;
+export type RunChange = Partial<
+    Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>
+>;
 
 /**
  * Keeps the automations and their runs.

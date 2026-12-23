@@ -7,8 +7,10 @@ import { branchNameForTask, taskLinkOf, taskPrompt, type Task, type TaskLink } f
 import type { QueueItem } from '@shared/task-queue';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import { resolveWorktreeSettings, setupCommand, type CopyIgnoredSettings } from '@shared/worktree-settings';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { CreateWorktreeOptions, Worktree } from '@shared/worktrees';
 import type { HeadlessAgents } from '../automations/headless-engine';
+import { remoteSessionCommand } from '../hosts/remote-sessions';
 import { terminalCommand } from '../ipc/args';
 
 /** The time that an agent can take to start before the helper sends it a prompt. The page uses the same time. */
@@ -21,7 +23,7 @@ const AGENT_DIALOG_TIMEOUT_MS = 120_000;
 const SUBMIT_DELAY_MS = 200;
 const SIZE = { cols: 120, rows: 32 };
 
-/** The PTY host functions that the helper uses. `PtyHostClient` has this shape. */
+/** The terminal functions that the helper uses. `helperTerminals` gives them for this Mac and the SSH hosts. */
 export interface HelperTerminals {
     create(options: CreateTerminalOptions, env: NodeJS.ProcessEnv): Promise<TerminalSession>;
     list(): Promise<TerminalSession[]>;
@@ -29,15 +31,18 @@ export interface HelperTerminals {
     write(id: string, data: string): void;
 }
 
-/** The git functions that the helper uses. `GitWorktreeService` has this shape. */
+/** The git functions that the helper uses. `uriWorktrees` gives them for this Mac and the SSH hosts. */
 export interface HelperWorktrees {
     create(options: CreateWorktreeOptions, parentFolder?: string): Promise<Worktree>;
+    list(repoPath: string): Promise<Worktree[]>;
     copyIgnored(repoPath: string, worktreePath: string, copy: CopyIgnoredSettings): Promise<string[]>;
 }
 
 export interface HelperAgentOptions {
     terminals: HelperTerminals;
     worktrees: HelperWorktrees;
+    /** Returns the SSH host of a path, or undefined for a path on this Mac. */
+    host(path: string): Promise<{ name: string; home: string | undefined; connected: boolean } | undefined>;
     settings(): Promise<AppSettings>;
     /** The files that add the hooks to an agent command. The app writes them at its start. */
     hookPaths: HookSettingsPaths;
@@ -74,6 +79,9 @@ export function helperTaskBranch(task: Pick<Task, 'id' | 'key' | 'title'>, templ
  *
  * The agents of the helper get the agent hooks of the app. While the app is closed, the hooks cannot reach it, so
  * the helper sees the state of an agent from its output only. The agents do not get the ShipWarden MCP server.
+ *
+ * A path on an SSH host starts the worktree and the agent on that host. The agent gets the hook files and the environment
+ * of the host. The runtime of the host keeps the hook states, so the helper sees them.
  */
 export class HelperAgents implements HeadlessAgents {
     private readonly options: HelperAgentOptions;
@@ -86,28 +94,33 @@ export class HelperAgents implements HeadlessAgents {
         return this.options.terminals.list();
     }
 
-    /** Makes a worktree on a new branch and sends the prompt to a new agent in it. `model` replaces the model of the agent. */
-    async startInNewWorktree(repoPath: string, branch: string, prompt: string, agentId?: string, mode?: AgentMode, model?: string) {
-        const worktree = await this.createWorktree(repoPath, branch);
+    /** Makes a worktree on a new branch and sends the prompt to a new agent in it. `model` replaces the model of the agent. See `reuse` of `HeadlessAgents`. */
+    async startInNewWorktree(repoPath: string, branch: string, prompt: string, agentId?: string, mode?: AgentMode, model?: string, reuse = false) {
+        const { worktree, running } = await this.makeWorktree(repoPath, branch, reuse);
         const session = await this.promptAgent(worktree.path, prompt, {
             repoPath,
-            newSession: true,
+            ...(running ? { sessionId: running.id } : { newSession: true }),
             ...(agentId ? { agentId } : {}),
-            ...(mode ? { mode } : {}),
+            // An agent that an earlier try started runs in its mode already.
+            ...(mode && !running ? { mode } : {}),
             ...(model ? { model } : {})
         });
         return { worktree, session };
     }
 
+    /** Makes the branch name for an item of the task queue. */
+    async taskBranch(item: QueueItem): Promise<string> {
+        return helperTaskBranch(item.task, (await this.options.settings()).worktrees.branchTemplate, this.options.username);
+    }
+
     /** Starts an item of the task queue: the worktree on the task branch, the task link, and the agent with the task prompt. */
-    async startTask(item: QueueItem): Promise<{ worktree: Worktree; session: TerminalSession }> {
-        const settings = await this.options.settings();
-        const branch = helperTaskBranch(item.task, settings.worktrees.branchTemplate, this.options.username);
-        const worktree = await this.createWorktree(item.repoPath, branch);
+    async startTask(item: QueueItem, branchName?: string, reuse = false): Promise<{ worktree: Worktree; session: TerminalSession }> {
+        const branch = branchName ?? (await this.taskBranch(item));
+        const { worktree, running } = await this.makeWorktree(item.repoPath, branch, reuse);
         await this.options.saveTaskLink(worktree.path, taskLinkOf(item.task, item.connectionId, item.pluginId));
         const session = await this.promptAgent(worktree.path, taskPrompt(item.task, worktree.branch ?? branch), {
             repoPath: item.repoPath,
-            newSession: true,
+            ...(running ? { sessionId: running.id } : { newSession: true }),
             ...(item.agentId ? { agentId: item.agentId } : {})
         });
         return { worktree, session };
@@ -144,28 +157,60 @@ export class HelperAgents implements HeadlessAgents {
             );
         }
         const id = session.id;
+        await this.checkConnected(worktreePath);
         this.options.terminals.write(id, bracketedPaste(prompt));
         await delay(this.options.timeouts?.submit ?? SUBMIT_DELAY_MS);
+        // The link can drop after the paste. Then the host does not get the Enter.
+        await this.checkConnected(worktreePath);
         this.options.terminals.write(id, '\r');
         return session;
+    }
+
+    /**
+     * Throws an error when the path is on an SSH host that is not connected. The host ignores input then, so a prompt goes
+     * nowhere, and no error tells the caller.
+     */
+    private async checkConnected(path: string): Promise<void> {
+        const host = await this.options.host(path);
+        if (host && !host.connected) throw new Error(`The host "${host.name}" is not connected. The agent did not get the prompt.`);
+    }
+
+    /**
+     * Makes a worktree on a new branch. With `reuse`, it first looks for the worktree that an earlier try made, and for the
+     * agent of that worktree.
+     */
+    private async makeWorktree(repoPath: string, branch: string, reuse: boolean): Promise<{ worktree: Worktree; running?: TerminalSession }> {
+        const worktree = reuse ? (await this.options.worktrees.list(repoPath)).find(item => item.branch === branch && !item.isMain) : undefined;
+        if (!worktree) return { worktree: await this.createWorktree(repoPath, branch) };
+        await this.copyIgnored(await this.options.settings(), repoPath, worktree);
+        const running = (await this.options.terminals.list()).find(item => item.worktreePath === worktree.path && item.isAgent && !item.exited);
+        return { worktree, ...(running ? { running } : {}) };
+    }
+
+    /** The worktree settings of a repository: its own settings, else the global settings. */
+    private worktreeSettings(settings: AppSettings, repoPath: string) {
+        return resolveWorktreeSettings(settings.worktrees, settings.repos[repoPath]?.worktrees, repoPath, this.options.worktreesRoot, this.options.home);
+    }
+
+    /** Copies the ignored files of the settings into a new worktree. A failure does not stop the start. */
+    private async copyIgnored(settings: AppSettings, repoPath: string, worktree: Worktree): Promise<void> {
+        const { copyIgnored } = this.worktreeSettings(settings, repoPath);
+        if (!copyIgnored.enabled) return;
+        await this.options.worktrees
+            .copyIgnored(repoPath, worktree.path, copyIgnored)
+            .catch(error => this.options.log?.(`The ignored files were not copied: ${error instanceof Error ? error.message : String(error)}`));
     }
 
     /** Makes the worktree with the worktree settings of the repository, copies the ignored files, and starts the setup script. */
     private async createWorktree(repoPath: string, branch: string): Promise<Worktree> {
         const settings = await this.options.settings();
-        const config = resolveWorktreeSettings(
-            settings.worktrees,
-            settings.repos[repoPath]?.worktrees,
-            repoPath,
-            this.options.worktreesRoot,
-            this.options.home
-        );
-        const worktree = await this.options.worktrees.create({ repoPath, branch }, config.parentFolder);
-        if (config.copyIgnored.enabled) {
-            await this.options.worktrees
-                .copyIgnored(repoPath, worktree.path, config.copyIgnored)
-                .catch(error => this.options.log?.(`The ignored files were not copied: ${error instanceof Error ? error.message : String(error)}`));
-        }
+        const remote = isRemoteWorkspacePath(repoPath);
+        // The parent folder is a folder of this Mac. A host puts the worktree in its own ~/.shipwarden/worktrees.
+        const parentFolder = remote ? undefined : this.worktreeSettings(settings, repoPath).parentFolder;
+        const worktree = await this.options.worktrees.create({ repoPath, branch }, parentFolder);
+        await this.copyIgnored(settings, repoPath, worktree);
+        // The variables of the setup script are paths of this Mac. As in the app, a worktree on a host gets no setup script yet.
+        if (remote) return worktree;
         const script = settings.repos[repoPath]?.worktrees?.setupScript;
         if (script) {
             const command = setupCommand(script, {
@@ -193,13 +238,22 @@ export class HelperAgents implements HeadlessAgents {
         if (!definition) throw new Error(`The agent "${agentId}" is not in Settings › Agents.`);
         // The helper cannot list the models, so it does not check the model. An unknown model stops the agent at its start.
         const withModel = model ? { ...definition, model } : definition;
-        const { command, reportsAgentState } = terminalCommand({ command: agentStartCommand(withModel, mode), isAgent: true }, this.options.hookPaths);
+        const options = { command: agentStartCommand(withModel, mode), isAgent: true };
+        const host = await this.options.host(worktreePath);
+        const { command, reportsAgentState } = host
+            ? remoteSessionCommand(options, { name: host.name, home: host.home, agents: undefined })
+            : terminalCommand(options, this.options.hookPaths);
         const started = Date.now();
         const session = await this.options.terminals.create(
             { cwd: worktreePath, worktreePath, title: definition.name, command, isAgent: true, reportsAgentState, ...SIZE },
-            this.options.env()
+            // The environment of this Mac must not go to a host. The runtime adds the environment of the host.
+            host ? {} : this.options.env()
         );
         await this.waitForQuietOutput(session.id, started);
+        // The helper has no check result of the host, so it does not know which agents the host has.
+        if (host && (await this.options.terminals.list()).find(item => item.id === session.id)?.exited) {
+            throw new Error(`The agent "${definition.name}" stopped at its start on the host "${host.name}". Check that the agent is installed on the host.`);
+        }
         return session;
     }
 

@@ -29,6 +29,11 @@ let sessions: TerminalSession[];
 let started: string[];
 let fail: Set<string>;
 let queue: HeadlessQueue;
+/** True while the SSH hosts are offline. */
+let offline: boolean;
+let starts: { branch?: string; reuse?: boolean }[];
+const REMOTE = 'sw-ssh://build-1/home/me/src/api';
+const hostWait = async (path: string) => (offline && path === REMOTE ? 'Waiting for the host.' : undefined);
 
 beforeEach(async () => {
     folder = await mkdtemp(path.join(os.tmpdir(), 'headless-queue-'));
@@ -37,11 +42,17 @@ beforeEach(async () => {
     sessions = [];
     started = [];
     fail = new Set();
+    offline = false;
+    starts = [];
     queue = new HeadlessQueue({
         store,
         sessions: async () => sessions,
         summaries: () => ({}),
-        startTask: async (item: QueueItem) => {
+        hosts: { wait: hostWait, down: hostWait },
+        taskBranch: async item => `${item.id}-branch`,
+        startTask: async (item: QueueItem, branch, reuse) => {
+            starts.push({ branch, reuse });
+            if (item.repoPath === REMOTE && fail.has(item.id)) offline = true;
             if (fail.has(item.id)) throw new Error('git refused the branch.');
             started.push(item.id);
             const session: TerminalSession = {
@@ -132,5 +143,62 @@ describe('HeadlessQueue', () => {
         expect(await queue.reposToWatch()).toEqual([]);
         await queue.tick();
         expect(await queue.reposToWatch()).toEqual(['/repo']);
+    });
+});
+
+describe('HeadlessQueue on an SSH host', () => {
+    /** The first task is on the host, and the others are on this Mac. */
+    const mixed = (ids: string[], maxRunning: number) => {
+        const state = queueOf(ids, maxRunning);
+        return { ...state, items: state.items.map(item => (item.id === 'a' ? { ...item, repoPath: REMOTE } : item)) };
+    };
+    const itemA = async () => (await store.get()).items.find(item => item.id === 'a');
+
+    it('starts the other tasks while the host is offline, and the task of the host after the connect', async () => {
+        offline = true;
+        await store.save(mixed(['a', 'b'], 2));
+        await queue.start();
+        await queue.tick();
+        expect(started).toEqual(['b']);
+        offline = false;
+        await queue.tick();
+        expect(started).toEqual(['b', 'a']);
+        expect(starts).toEqual([
+            { branch: undefined, reuse: false },
+            { branch: 'a-branch', reuse: false }
+        ]);
+    });
+
+    it('tries again with the same branch when the host goes down during the start', async () => {
+        fail.add('a');
+        await store.save(mixed(['a'], 1));
+        await queue.start();
+        await queue.tick();
+        expect(await itemA()).toMatchObject({ status: 'queued', attempts: 0, startBranch: 'a-branch' });
+        fail.clear();
+        offline = false;
+        now += 10 * 60_000;
+        await queue.tick();
+        expect(starts.at(-1)).toEqual({ branch: 'a-branch', reuse: true });
+        expect((await itemA())?.status).toBe('running');
+    });
+
+    it('does not finish a running task while its host is offline or connected just now', async () => {
+        await store.save(mixed(['a'], 1));
+        await queue.start();
+        await queue.tick();
+        expect((await itemA())?.status).toBe('running');
+        now += 10 * START_GRACE_MS;
+        offline = true;
+        sessions.length = 0;
+        await queue.tick();
+        expect((await itemA())?.status).toBe('running');
+        offline = false;
+        now += 1000;
+        await queue.tick();
+        expect((await itemA())?.status).toBe('running');
+        now += 10 * START_GRACE_MS;
+        await queue.tick();
+        expect(await itemA()).toMatchObject({ status: 'done' });
     });
 });

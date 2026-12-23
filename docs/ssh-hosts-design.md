@@ -730,9 +730,9 @@ after the agent got the error, also when the user approves later.
   different repository fails. `checkHostRepo` applies the same rule to "owner/name" of `pr`, `group create`,
   `group pr add`, `task pr link`, and the pull requests of a plan. A repository without a saved value fails, and the
   user must remove it from all projects and add it again.
-- Automations and factories support only repositories on the Mac until phase 6. The store removes a `sw-ssh://`
-  repository without an error, and an automation without repositories acts on all repositories. So the operations
-  refuse a repository on a host before the approval (`checkLocalRepo`).
+- Automations and factories support repositories on hosts (phase 6). The store removes a `sw-ssh://` path that is not
+  valid without an error, and an automation without repositories acts on all repositories. So `automation.save` refuses
+  a repository on a host that is in no project before the approval (`withBindingRepos`).
 - A host with its own ShipWarden app (for example a Mac host later) is a non-goal. The file name clash is a reason that
   macOS hosts wait.
 
@@ -760,7 +760,7 @@ do:
   the start commit, the commits, the changes, the push, and the rebase go to the host through `uriWorktrees` and
   `host.changes`. The pull request opens from the Mac with the remote URL and the branch that `hostGit` reads on the
   host. A step stacks on the step before it in the same repository key, so a stack stays on one host.
-- The runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). A pending step
+- The runner waits while the host of a step is not connected (`hostWait` in `src/shared/host-wait.ts`). A pending step
   stays pending, and a running step keeps its state. The timer tries again each 30 seconds. So an offline host does
   not make a step fail.
 - The last known state can be "connected" while the link is down, until the ping finds the problem, for example

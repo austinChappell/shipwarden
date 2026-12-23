@@ -1,4 +1,5 @@
 import { AutomationError, actsOnWorktrees, isAutomationId, uniqueId, type Automation } from './automations';
+import { isWorkspacePathKey } from './workspace-path';
 
 /**
  * Factories.
@@ -50,7 +51,7 @@ export function normalizeFactory(value: unknown): Factory {
     const name = cleanName(raw.name);
     if (!isAutomationId(raw.id)) throw new AutomationError(`The factory "${name}" needs an ID of lowercase letters, digits, and hyphens.`);
     const repos = Array.isArray(raw.repos)
-        ? [...new Set(raw.repos.filter((repo): repo is string => typeof repo === 'string' && repo.startsWith('/')).map(repo => repo.replace(/\/+$/, '')))]
+        ? [...new Set(raw.repos.filter((repo): repo is string => typeof repo === 'string' && isWorkspacePathKey(repo)).map(repo => repo.replace(/\/+$/, '')))]
         : [];
     const description = typeof raw.description === 'string' ? raw.description.trim().slice(0, MAX_DESCRIPTION_LENGTH) : '';
     return { id: raw.id, name, ...(description ? { description } : {}), repos };

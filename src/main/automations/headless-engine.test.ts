@@ -50,6 +50,12 @@ let sessions: TerminalSession[];
 let agents: HeadlessAgents & { started: unknown[]; prompts: unknown[] };
 let notes: string[];
 let engine: HeadlessEngine;
+/** The wait text of the SSH hosts, or undefined while they are connected. */
+let hostWait: string | undefined;
+const hosts = {
+    wait: async (path: string) => (path.startsWith('sw-ssh://') ? hostWait : undefined),
+    down: async (path: string) => (path.startsWith('sw-ssh://') ? hostWait : undefined)
+};
 
 beforeEach(async () => {
     folder = await mkdtemp(path.join(os.tmpdir(), 'headless-engine-'));
@@ -58,14 +64,15 @@ beforeEach(async () => {
     settings = { ...DEFAULT_AUTOMATION_SETTINGS };
     sessions = [];
     notes = [];
+    hostWait = undefined;
     const started: unknown[] = [];
     const prompts: unknown[] = [];
     agents = {
         started,
         prompts,
         sessions: async () => sessions,
-        startInNewWorktree: async (repoPath, branch, prompt, agentId) => {
-            started.push({ repoPath, branch, prompt, agentId });
+        startInNewWorktree: async (repoPath, branch, prompt, agentId, _mode, _model, reuse) => {
+            started.push({ repoPath, branch, prompt, agentId, ...(reuse ? { reuse } : {}) });
             const created = session({ id: 'new', worktreePath: `/wt/${branch}` });
             sessions.push(created);
             return { worktree: { path: `/wt/${branch}`, branch }, session: created };
@@ -80,6 +87,7 @@ beforeEach(async () => {
         settings: async () => settings,
         places: async () => [{ repo: '/repo', worktree: { path: '/repo-wt', branch: 'fix-login', isMain: false } }],
         agents,
+        hosts,
         http: async () => ({ status: 200, statusText: 'OK', body: '{"ok":true}', truncated: false }),
         notify: (title, body) => notes.push(`${title}: ${body}`),
         onPending: run => notes.push(`pending ${run.id}`),
@@ -265,6 +273,7 @@ describe('HeadlessEngine start', () => {
             settings: async () => settings,
             places: async () => [],
             agents,
+            hosts,
             http,
             notify: () => undefined,
             now: () => now
@@ -284,6 +293,76 @@ describe('HeadlessEngine start', () => {
         const [run] = (await store.runState()).runs;
         expect(run.status).toBe('done');
         expect(run.detail).not.toContain('hidden');
+    });
+});
+
+describe('HeadlessEngine on an SSH host', () => {
+    const REMOTE = 'sw-ssh://build-1/home/me/src/api';
+    const WAIT = 'Waiting for the host "Build 1" to connect (offline). The run starts when the host is connected.';
+    const nightly = (actions: Automation['actions']) =>
+        automation({ id: 'nightly', trigger: { type: 'schedule', days: [1], time: '09:06' }, actions, binding: { repos: [REMOTE] } });
+    const start: Automation['actions'][number] = { type: 'startAgent', prompt: 'Update {{branch}}', branch: 'deps-{{time}}' };
+    const lastRun = async () => (await store.runState()).runs[0];
+
+    async function begin(actions: Automation['actions']) {
+        await store.save(nightly(actions));
+        await engine.start();
+        now += 2 * 60_000;
+        await engine.tick();
+    }
+
+    it('waits for an offline host with the reason, and starts the agent after the connect', async () => {
+        hostWait = WAIT;
+        await begin([start]);
+        expect(await lastRun()).toMatchObject({ status: 'held', detail: WAIT });
+        expect(agents.started).toEqual([]);
+        hostWait = undefined;
+        now += 30_000;
+        await engine.tick();
+        expect(await lastRun()).toMatchObject({ status: 'done' });
+        expect(agents.started).toEqual([expect.objectContaining({ repoPath: REMOTE })]);
+    });
+
+    it('uses the same branch again when the host went down during the start', async () => {
+        const real = agents.startInNewWorktree;
+        agents.startInNewWorktree = async () => {
+            hostWait = WAIT;
+            throw new Error('The link closed.');
+        };
+        await begin([start]);
+        const held = await lastRun();
+        expect(held).toMatchObject({ status: 'held', detail: WAIT });
+        expect(held.startBranch).toMatch(/^deps-/);
+        agents.startInNewWorktree = real;
+        hostWait = undefined;
+        now += 30_000;
+        await engine.tick();
+        expect(agents.started).toEqual([expect.objectContaining({ branch: held.startBranch, reuse: true })]);
+        expect((await lastRun()).status).toBe('done');
+    });
+
+    it('fails, and does not do a finished action again, when the host goes down after it', async () => {
+        agents.startInNewWorktree = async () => {
+            hostWait = WAIT;
+            throw new Error('The link closed.');
+        };
+        await begin([{ type: 'notify', title: 'Start' }, start]);
+        expect(await lastRun()).toMatchObject({ status: 'failed', detail: expect.stringContaining('The link closed.') });
+    });
+
+    it('runs an automation that does not need the host while the host is offline', async () => {
+        hostWait = WAIT;
+        await begin([{ type: 'notify', title: 'Hello' }]);
+        expect((await lastRun()).status).toBe('done');
+    });
+
+    it('fails with the host as the reason after 12 hours', async () => {
+        hostWait = WAIT;
+        await begin([start]);
+        now += 13 * 3600_000;
+        await engine.tick();
+        const run = (await store.runState()).runs.find(item => item.status === 'failed');
+        expect(run?.detail).toContain('The run waited for its host for more than 12 hours.');
     });
 });
 

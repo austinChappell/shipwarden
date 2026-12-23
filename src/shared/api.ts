@@ -664,7 +664,9 @@ export interface ShipWardenApi {
         claim(run: AutomationRun): Promise<AutomationRun | null>;
         updateRun(
             id: string,
-            change: Partial<Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>>
+            change: Partial<
+                Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>
+            >
         ): Promise<AutomationRun | undefined>;
         /**
          * Counts the tokens of the responses of a Claude Code transcript from `from` to `to` (milliseconds). Input, cache

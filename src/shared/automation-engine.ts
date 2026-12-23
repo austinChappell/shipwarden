@@ -23,9 +23,10 @@ import {
     type AutomationRunState,
     type AutomationSettings,
     type HttpMethod,
-    type RunStatus
+    type RunStatus,
+    usesVariable
 } from './automations';
-import { checkLine } from './agent-text';
+import { checkLine, checkLogLine } from './agent-text';
 import { describeCondition, httpVariables, renderTemplate, type HttpResponse } from './automation-templates';
 import type { CheckRun } from './github';
 import type { RemoteAutomationRun } from './remote';
@@ -33,6 +34,11 @@ import type { ProviderUsage } from './usage';
 
 /** A run that waits for a busy agent fails after this time. */
 export const HOLD_LIMIT_MS = 12 * 3600_000;
+
+/** The text of a run that waited too long. */
+export function holdLimitDetail(onHost: boolean): string {
+    return onHost ? 'The run waited for its host for more than 12 hours.' : 'The run waited for more than 12 hours.';
+}
 
 /** The run history shows at most this much of an answer or an error. */
 export const MAX_DETAIL = 4000;
@@ -61,16 +67,58 @@ export const HEADLESS_ACTIONS: ReadonlySet<ActionType> = new Set(['startAgent', 
 /** The triggers that the background helper watches. The other triggers need the page or the Dashboard data. */
 export const HEADLESS_TRIGGERS: ReadonlySet<Automation['trigger']['type']> = new Set(['schedule', 'ci.failed']);
 
+/** Returns true when the action needs the host of the worktree or the repository. */
+export function actionNeedsHost(type: ActionType): boolean {
+    return HOST_ACTIONS.has(type);
+}
+
+/** The actions that need the host of the worktree or the repository. The other actions run also while an SSH host is offline. */
+const HOST_ACTIONS: ReadonlySet<ActionType> = new Set(['sendToAgent', 'startAgent', 'runHeadless', 'removeWorktree', 'requestReview', 'markReady']);
+
+/**
+ * Returns the path that a run uses, when it needs the host of that path: the worktree, else the repository of the event,
+ * else the first repository of the automation. Returns undefined when no action and no variable needs the host.
+ */
+export function runHostPath(automation: Pick<Automation, 'actions' | 'conditions' | 'binding'>, event: AutomationEvent): string | undefined {
+    const needsHost =
+        flattenActions(automation.actions).some(action => actionNeedsHost(action.type)) ||
+        usesVariable(automation, 'checks') ||
+        usesVariable(automation, 'pr.summary');
+    return needsHost ? (event.worktreePath ?? event.repoPath ?? automation.binding.repos?.[0]) : undefined;
+}
+
+/**
+ * The results of the actions of a run. `actions` counts the finished actions. After one, the run cannot start again from
+ * its first action, because that action would run a second time.
+ */
+export interface RunLog {
+    lines: string[];
+    actions: number;
+}
+
 /** The check conclusions that count as a failure. */
 export const FAILED_CONCLUSIONS: ReadonlySet<string> = new Set(['failure', 'timed_out', 'error', 'action_required']);
 
 /**
  * The value of the {{checks}} variable: one line for each failed check. A GitHub Actions job gives the path of its
  * saved log. `saveLog` returns undefined when the log did not save.
+ * An agent on an SSH host cannot read a file of this Mac. For it, `readLog` gives the text of the log, and the value has
+ * the end of the log.
  */
-export async function checksVariable(checks: readonly CheckRun[], saveLog: (check: CheckRun) => Promise<string | undefined>): Promise<string> {
+export async function checksVariable(
+    checks: readonly CheckRun[],
+    saveLog: (check: CheckRun) => Promise<string | undefined>,
+    readLog?: (check: CheckRun) => Promise<string | undefined>
+): Promise<string> {
     const failed = checks.filter(check => FAILED_CONCLUSIONS.has(check.conclusion ?? ''));
-    const lines = await Promise.all(failed.map(async check => checkLine(check, check.isActions ? await saveLog(check) : undefined)));
+    const lines = await Promise.all(
+        failed.map(async check => {
+            if (!check.isActions) return checkLine(check);
+            if (!readLog) return checkLine(check, await saveLog(check));
+            const log = await readLog(check);
+            return log === undefined ? checkLine(check) : checkLogLine(check, log);
+        })
+    );
     return lines.length > 0 ? lines.join('\n') : '(ShipWarden found no failed checks. Look at the checks of the pull request.)';
 }
 

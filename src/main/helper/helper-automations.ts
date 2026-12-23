@@ -4,6 +4,7 @@ import type { WorktreePlace } from '@shared/automation-events';
 import type { HttpResponse } from '@shared/automation-templates';
 import type { BranchSummary, CheckRun } from '@shared/github';
 import type { AutomationRun } from '@shared/automations';
+import type { HostWaits } from '@shared/host-wait';
 import type { AppSettings } from '@shared/settings';
 import { AutomationStore } from '../automations/automation-store';
 import { EngineLock, EngineLockKeeper, engineLockPath } from '../automations/engine-lock';
@@ -24,11 +25,15 @@ export interface HelperAutomationsOptions {
     /** The worktrees of all projects. */
     places(): Promise<WorktreePlace[]>;
     agents: HelperAgents;
+    /** The checks of the SSH hosts. The runs and the queue items wait for a host that is not connected. */
+    hosts: HostWaits;
     /** The GitHub requests. Only GitHub repositories give CI events in the helper. */
     github: {
         branchSummaries(root: string): Promise<Record<string, BranchSummary>>;
         checks(root: string, sha: string): Promise<CheckRun[]>;
         saveJobLog(root: string, jobId: number): Promise<string>;
+        /** The text of a log for an agent on an SSH host. `repo` is the project repository of the worktree. */
+        jobLog(root: string, repo: string | undefined, jobId: number): Promise<string>;
     };
     http(request: AutomationHttpRequest): Promise<HttpResponse>;
     notify(title: string, body: string): void;
@@ -106,10 +111,12 @@ export class HelperAutomations {
             settings: async () => (await options.settings()).automations,
             places: options.places,
             agents: options.agents,
+            hosts: options.hosts,
             http: options.http,
             checks: {
                 list: (worktree, sha) => options.github.checks(worktree, sha),
-                saveLog: (worktree, jobId) => options.github.saveJobLog(worktree, jobId)
+                saveLog: (worktree, jobId) => options.github.saveJobLog(worktree, jobId),
+                readLog: (worktree, repo, jobId) => options.github.jobLog(worktree, repo, jobId)
             },
             notify: options.notify,
             onPending: options.onPending,
@@ -119,7 +126,9 @@ export class HelperAutomations {
             store: queueStore,
             sessions: () => options.agents.sessions(),
             summaries: () => poller.summaries(),
-            startTask: item => options.agents.startTask(item),
+            hosts: options.hosts,
+            taskBranch: item => options.agents.taskBranch(item),
+            startTask: (item, branch, reuse) => options.agents.startTask(item, branch, reuse),
             log: message => options.log(`[queue] ${message}`)
         });
         const poller = new SummaryPoller({

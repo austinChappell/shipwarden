@@ -1444,7 +1444,13 @@ on a TCP port.
   daemon after a reconnect.
 - `WorkspaceHost.ask` runs `ask_agent` and `ask.run` on the host of the target worktree (`hostAsk` in
   `ssh-workspace-host.ts`).
-- The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). The PR group
+- The automation engine and the task queue use the repositories on hosts, in the app and in the helper. Both use
+  `hostWaits` (`src/shared/host-wait.ts`): a run becomes "held" and a queue item stays "queued" while the host is not
+  connected. Before a start on a host, the run or the item saves `startBranch`. After a drop of the link, the next try
+  finds the worktree of that branch. In the helper, `helperTerminals` and `helperSessionHost`
+  (`src/main/helper/helper-workspaces.ts`) send the sessions to the hosts of `HelperHosts`. The snapshot for the phone and
+  Slack use only the repositories on the Mac.
+- The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/host-wait.ts`). The PR group
   agents look for the head branch in each clone of the repository (`findRepoPaths`).
 
 ## Planned parts

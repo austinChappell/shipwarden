@@ -618,6 +618,7 @@ export function App() {
         actions: {
             promptAgent: agents.promptAgent,
             startTaskQuietly: worktreeActions.startTaskQuietly,
+            suggestTaskBranch: worktreeActions.suggestTaskBranch,
             startInNewWorktree: worktreeActions.startInNewWorktree,
             removeWorktreeQuietly: worktreeActions.removeWorktreeQuietly,
             moveTaskToStatus: worktreeActions.moveTaskToStatus
@@ -647,7 +648,7 @@ export function App() {
         settingsLoaded,
         sessions,
         summaries: project.summaries,
-        actions: { startTaskQuietly: worktreeActions.startTaskQuietly }
+        actions: { startTaskQuietly: worktreeActions.startTaskQuietly, suggestTaskBranch: worktreeActions.suggestTaskBranch }
     });
     // The agent stats log gets the CI state of each worktree pull request from the data that the app loaded already.
     useStatsCi(worktreesByRepo, project.summaries);

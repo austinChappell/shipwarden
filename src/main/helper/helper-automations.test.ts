@@ -30,7 +30,8 @@ beforeEach(async () => {
         settings: async () => settings,
         places: async () => [],
         agents: { sessions: async () => [] } as unknown as HelperAgents,
-        github: { branchSummaries: async () => ({}), checks: async () => [], saveJobLog: async () => '' },
+        github: { branchSummaries: async () => ({}), checks: async () => [], saveJobLog: async () => '', jobLog: async () => '' },
+        hosts: { wait: async () => undefined, down: async () => undefined },
         http: async () => ({ status: 200, statusText: 'OK', body: '', truncated: false }),
         notify: () => undefined,
         log: () => undefined
