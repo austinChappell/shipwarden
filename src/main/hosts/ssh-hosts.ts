@@ -25,6 +25,8 @@ export interface SshHostsOptions {
     /** Called after each connect of a host, also the first, with all sessions of the host. */
     onSessions?(hostId: string, sessions: TerminalSession[]): void;
     replay?(hostId: string, sessionId: string, replay: TerminalReplay): void;
+    /** Handles one MCP message of an agent on the host with the ID (`SshWorkspaceHostOptions.mcp`). */
+    mcp?(hostId: string, token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
     /** Only the tests change these. */
     transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;
@@ -164,18 +166,23 @@ export class SshHosts {
         const agentKey = agentKeyOf(this.options.installId, config.id);
         const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder, agentKey });
         const transport = forgetOnRuntimeError(base, runtime.forget);
+        const mcp = this.options.mcp?.bind(this.options);
         return new SshWorkspaceHost({
             id: config.id,
             name: config.displayName,
             transport,
             ...(config.settings.agentForwarding ? { agentKey } : {}),
+            // Two entries of one app can connect to the same daemon (the same login). So the ID names the entry too, as
+            // the agent key: the relay must send the MCP messages of a token to the entry of its worktree.
+            appId: agentKey,
             events: this.options.events,
             router: this.options.router,
             ...(carryOver ? { carryOver } : {}),
             ...(this.options.timing ? { timing: this.options.timing } : {}),
             onState: (state, error) => this.options.onState?.(config.id, state, error),
             onSessions: sessions => this.options.onSessions?.(config.id, sessions),
-            replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay)
+            replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay),
+            ...(mcp ? { mcp: (token, message, signal) => mcp(config.id, token, message, signal) } : {})
         });
     }
 

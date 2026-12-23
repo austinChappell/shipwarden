@@ -14,6 +14,13 @@ describe('remoteSessionCommand', () => {
         expect(result.command).not.toContain('Library');
     });
 
+    it('gives an agent the stdio MCP server of the host', () => {
+        const command = '/home/me/.shipwarden/host/runtime/0123456789abcdef/bin/swr';
+        const result = remoteSessionCommand({ command: 'claude', isAgent: true }, HOST, { command, configFile: '/home/me/.shipwarden/host/mcp/a.json' });
+        expect(result.command).toContain("--mcp-config '/home/me/.shipwarden/host/mcp/a.json'");
+        expect(remoteSessionCommand({ command: 'codex', isAgent: true }, HOST, { command }).command).toContain('mcp_servers.shipwarden.command');
+    });
+
     it('does not change the command of a shell', () => {
         expect(remoteSessionCommand({ command: 'npm test', isAgent: false }, HOST)).toEqual({ command: 'npm test', reportsAgentState: false });
         expect(remoteSessionCommand({}, { ...HOST, home: undefined })).toEqual({ command: undefined, reportsAgentState: false });

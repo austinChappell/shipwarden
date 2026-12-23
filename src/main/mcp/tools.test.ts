@@ -8,6 +8,7 @@ import {
     workerInput,
     workerWaitMs,
     findWorktree,
+    MAX_LOG_TAIL_CHARS,
     McpTools,
     pullRequestChanges,
     type LinkedTask,
@@ -100,6 +101,7 @@ function fakePullRequests(overrides: Partial<McpPullRequests> = {}): McpPullRequ
         reply: vi.fn(async () => undefined),
         checks: vi.fn(async () => [check(1, 'success'), check(2, 'failure'), check(3, null), check(4, 'failure', false)]),
         saveJobLog: vi.fn(async (_worktree: string, jobId: number) => `/tmp/job-${jobId}.log`),
+        jobLog: vi.fn(async (_worktree: string, jobId: number) => `log of job ${jobId}`),
         changed: vi.fn(),
         ...overrides
     };
@@ -140,6 +142,7 @@ function fakeService(overrides: Partial<McpToolService> = {}) {
         }) as McpToolService['taskRequest'],
         taskChanged: vi.fn(),
         approve: vi.fn(async () => undefined),
+        checkHostRepo: vi.fn(async () => undefined),
         pullRequests: fakePullRequests(),
         browser: fakeBrowser(),
         watches: {
@@ -147,7 +150,7 @@ function fakeService(overrides: Partial<McpToolService> = {}) {
             remove: vi.fn(async () => [])
         },
         workers: {
-            prepare: vi.fn(async () => ({ summary: 'Start Claude Code on worker/a' })),
+            prepare: vi.fn(async () => ({ summary: 'Start Claude Code on worker/a', repoPath: '/repo-a' })),
             launch: vi.fn(async () => ({ worker_id: 'w1', status: 'starting' })),
             list: vi.fn(async () => ({ workers: [] })),
             wait: vi.fn(async () => ({ worker: { worker_id: 'w1', status: 'done' } })),
@@ -267,6 +270,12 @@ describe('McpTools', () => {
         expect(options.timeoutMs).toBe(60_000);
         expect(textOf(result)).toBe('Use the new API.');
         expect(result?.isError).toBeUndefined();
+    });
+
+    it('ask_agent asks at each call when an agent on an SSH host asks an agent outside the host', async () => {
+        const service = fakeService();
+        await new McpTools(service).call('ask_agent', { worktree: 'feature/b', question: 'Which API?' }, context('sw-ssh://h1/home/me/app'));
+        expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'ask_agent', expect.stringContaining('Which API?'), expect.anything(), true);
     });
 
     it('ask_agent refuses this worktree and an unknown worktree, without approval', async () => {
@@ -404,6 +413,41 @@ describe('pull request tools', () => {
         expect(service.pullRequests.checks).toHaveBeenCalledWith('/repo-a', 'abc1234567');
     });
 
+    it('get_checks gives the end of each log in the result for a worktree on an SSH host', async () => {
+        const long = `${'x'.repeat(10)}\n${'line\n'.repeat(MAX_LOG_TAIL_CHARS / 5)}last`;
+        const pullRequests = fakePullRequests({
+            checks: vi.fn(async () => [check(2, 'failure'), check(5, 'failure')]),
+            jobLog: vi.fn(async (_worktree: string, jobId: number) => (jobId === 2 ? 'short log' : long))
+        });
+        const service = fakeService({ pullRequests });
+        const result = await new McpTools(service).call('get_checks', { include_logs: true }, context('sw-ssh://h1/home/me/app'));
+        const checks = (result!.structuredContent as { checks: { id: number; log?: string; logTail?: string; logTruncated?: boolean }[] }).checks;
+        expect(pullRequests.saveJobLog).not.toHaveBeenCalled();
+        expect(checks[0]).toMatchObject({ id: 2, logTail: 'short log' });
+        expect(checks[0]).not.toHaveProperty('logTruncated');
+        expect(checks[1]).toMatchObject({ id: 5, logTruncated: true });
+        expect(checks[1].logTail!.length).toBeLessThanOrEqual(MAX_LOG_TAIL_CHARS);
+        expect(checks[1].logTail!.startsWith('line\n')).toBe(true);
+        expect(checks[1].logTail!.endsWith('last')).toBe(true);
+        expect(checks.some(item => item.log)).toBe(false);
+    });
+
+    it('checks the repository of a worktree on an SSH host before the code host tools use the token of the Mac', async () => {
+        const service = fakeService();
+        vi.mocked(service.checkHostRepo).mockImplementation(async (_worktree, ask) => ask('The "origin" remote is o/r.'));
+        const host = context('sw-ssh://h1/home/me/app');
+        await new McpTools(service).call('get_checks', {}, host);
+        expect(service.checkHostRepo).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', expect.any(Function));
+        expect(service.approve).toHaveBeenCalledWith('sw-ssh://h1/home/me/app', 'get_checks', 'The "origin" remote is o/r.', expect.anything(), true);
+
+        // The user does not approve the repository. The tool then reads nothing from the code host.
+        const denied = fakeService();
+        vi.mocked(denied.checkHostRepo).mockRejectedValue(new Error('The user denied the request.'));
+        const result = await new McpTools(denied).call('get_pull_request', {}, host);
+        expect(result?.isError).toBe(true);
+        expect(denied.pullRequests.status).not.toHaveBeenCalled();
+    });
+
     it('create_pull_request asks for approval, creates the pull request, and gives the page the new state', async () => {
         const created = { ...pr, number: 8, url: 'https://github.com/o/r/pull/8', isDraft: false } as PullRequest;
         const pullRequests = fakePullRequests();
@@ -413,7 +457,7 @@ describe('pull request tools', () => {
         expect(service.approve).toHaveBeenCalledWith(
             '/repo-a',
             'create_pull_request',
-            'Create a pull request "Add login" from feature/a into dev',
+            'Create a pull request "Add login" in o/r from feature/a into dev',
             expect.anything()
         );
         expect(pullRequests.create).toHaveBeenCalledWith('/repo-a', { title: 'Add login', body: 'Body', draft: false, base: 'dev' });
@@ -449,7 +493,7 @@ describe('pull request tools', () => {
         expect(service.approve).toHaveBeenCalledWith(
             '/repo-a',
             'update_pull_request',
-            'Change #7: description, mark as ready for review, base dev',
+            'Change #7 in o/r: description, mark as ready for review, base dev',
             expect.anything()
         );
         expect(vi.mocked(service.pullRequests.change).mock.calls.map(call => call[2])).toEqual([
@@ -476,7 +520,7 @@ describe('pull request tools', () => {
     it('reply_to_comment replies in the thread of the comment and patches the page', async () => {
         const service = fakeService();
         const result = await new McpTools(service).call('reply_to_comment', { comment_id: 101, body: 'Done.' }, context());
-        expect(service.approve).toHaveBeenCalledWith('/repo-a', 'reply_to_comment', 'Reply to bo on src/a.ts: Done.', expect.anything());
+        expect(service.approve).toHaveBeenCalledWith('/repo-a', 'reply_to_comment', 'Reply to bo on src/a.ts of #7 in o/r: Done.', expect.anything());
         expect(service.pullRequests.reply).toHaveBeenCalledWith('/repo-a', 7, 101, 'Done.');
         expect(service.pullRequests.changed).toHaveBeenCalledWith({ kind: 'reply', pr, threadId: 'T1', commentId: 101, body: 'Done.' });
         expect(result?.structuredContent).toEqual({ number: 7, path: 'src/a.ts', replied: true });
@@ -543,6 +587,67 @@ describe('browser tools', () => {
         expect(service.browser.type).toHaveBeenCalledWith('/repo-a', { ref: 3 }, 'Ann', { clear: true, submit: true }, expect.anything());
     });
 
+    it('asks again before a browser tool gives an agent on an SSH host a page of an origin that the user did not approve', async () => {
+        const service = fakeService();
+        const tools = new McpTools(service);
+        const host = context('sw-ssh://h1/home/me/app');
+        const internal = { url: 'http://intranet.local/admin', title: 'Admin' };
+        // The approved page redirects to an internal address of the network of the Mac.
+        vi.mocked(service.browser.open).mockResolvedValueOnce(internal);
+        vi.mocked(service.browser.read).mockResolvedValue({ ...internal, text: 'Secret', truncated: false, elements: [] });
+        await tools.call('open_page', { url: 'https://host-page.example/start' }, host);
+        expect(vi.mocked(service.approve).mock.calls.map(call => [call[1], call[2], call[4]])).toEqual([
+            ['open_page', 'Open https://host-page.example/start', true],
+            [
+                'open_page',
+                'Give the agent on the host the page of http://intranet.local. You did not approve this origin. The browser tab of the worktree shows http://intranet.local/admin.',
+                true
+            ]
+        ]);
+        // The user approved the new origin, so a read does not ask again.
+        await tools.call('read_page', {}, host);
+        expect(service.approve).toHaveBeenCalledTimes(2);
+
+        // A denial gives no content.
+        const denied = fakeService();
+        vi.mocked(denied.approve).mockRejectedValue(new Error('The user denied the request.'));
+        vi.mocked(denied.browser.read).mockResolvedValue({ ...internal, text: 'Secret', truncated: false, elements: [] });
+        const read = await new McpTools(denied).call('read_page', {}, host);
+        expect(read?.isError).toBe(true);
+        expect(JSON.stringify(read)).not.toContain('Secret');
+        const shot = await new McpTools(denied).call('screenshot', {}, host);
+        expect(shot?.isError).toBe(true);
+        expect(denied.approve).toHaveBeenCalledWith(host.worktree, 'screenshot', expect.stringContaining('http://localhost:3000'), expect.anything(), true);
+
+        // A local worktree does not ask for read_page.
+        const local = fakeService();
+        await new McpTools(local).call('read_page', {}, context());
+        expect(local.approve).not.toHaveBeenCalled();
+    });
+
+    it('the browser and pull request write tools ask at each call for an agent on an SSH host', async () => {
+        const service = fakeService();
+        const tools = new McpTools(service);
+        const host = context('sw-ssh://h1/home/me/app');
+        await tools.call('open_page', { url: 'http://localhost:3000' }, host);
+        await tools.call('click', { element: 'Save' }, host);
+        await tools.call('type', { ref: 3, text: 'Ann' }, host);
+        await tools.call('update_pull_request', { title: 'Other title' }, host);
+        await tools.call('reply_to_comment', { comment_id: 101, body: 'Done.' }, host);
+        const calls = vi.mocked(service.approve).mock.calls;
+        expect(calls.map(call => [call[1], call[4]])).toEqual([
+            ['open_page', true],
+            ['click', true],
+            ['type', true],
+            ['update_pull_request', true],
+            ['reply_to_comment', true]
+        ]);
+        expect(calls[3][2]).toBe('Change #7 in o/r: title "Other title"');
+        // A local worktree keeps the saved approvals.
+        await tools.call('open_page', { url: 'http://localhost:3000' }, context());
+        expect(vi.mocked(service.approve).mock.calls.at(-1)).toHaveLength(4);
+    });
+
     it('read_page and screenshot need no approval, and the screenshot is an image', async () => {
         const service = fakeService();
         const tools = new McpTools(service);
@@ -572,7 +677,7 @@ describe('worker tools', () => {
         const order: string[] = [];
         vi.mocked(service.workers.prepare).mockImplementation(async () => {
             order.push('prepare');
-            return { summary: 'Start it' };
+            return { summary: 'Start it', repoPath: '/repo-a' };
         });
         vi.mocked(service.approve).mockImplementation(async () => {
             order.push('approve');
@@ -586,6 +691,17 @@ describe('worker tools', () => {
         expect(order).toEqual(['prepare', 'approve', 'launch']);
         expect(service.workers.prepare).toHaveBeenCalledWith({ worktree: '/repo-a', sessionId: 's1' }, { task: 'Add the login page.', title: 'Login' });
         expect(vi.mocked(service.approve).mock.calls[0].slice(1, 3)).toEqual(['start_worker', 'Start it']);
+    });
+
+    it('start_worker asks at each call when an agent on an SSH host starts a worker outside the host', async () => {
+        const service = fakeService();
+        const caller = 'sw-ssh://h1/home/me/app';
+        vi.mocked(service.workers.prepare).mockResolvedValueOnce({ summary: 'Start it', repoPath: '/repo-a' });
+        await new McpTools(service).call('start_worker', { task: 'Do it' }, context(caller));
+        expect(service.approve).toHaveBeenLastCalledWith(caller, 'start_worker', 'Start it', expect.anything(), true);
+        vi.mocked(service.workers.prepare).mockResolvedValueOnce({ summary: 'Start it', repoPath: 'sw-ssh://h1/home/me/repo' });
+        await new McpTools(service).call('start_worker', { task: 'Do it' }, context(caller));
+        expect(service.approve).toHaveBeenLastCalledWith(caller, 'start_worker', 'Start it', expect.anything());
     });
 
     it('start_worker does not ask when the check fails', async () => {

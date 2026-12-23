@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'crypto';
 import { promises as fs } from 'fs';
 import { join } from 'path';
-import { mcpConfig } from '@shared/mcp';
+import { MCP_TOKEN_MAX_AGE_MS, mcpConfig } from '@shared/mcp';
 import { JsonStore } from '../tasks/json-store';
 
 /** A token stays valid for this time at most. An agent session that runs longer must start again. */
-export const TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const TOKEN_MAX_AGE_MS = MCP_TOKEN_MAX_AGE_MS;
 
 interface TokenEntry {
     worktree: string;
@@ -14,6 +14,8 @@ interface TokenEntry {
     sessionId?: string;
     /** The MCP config file of the session, if the agent gets a file. It has the token, so it goes away with the token. */
     configFile?: string;
+    /** The MCP config file of a session on an SSH host: the ID of the host, and the path of the file on the host. */
+    hostConfig?: { host: string; file: string };
 }
 
 interface TokenFile {
@@ -36,6 +38,29 @@ export interface IssuedToken {
 /** Returns the content of the MCP config file of a session, or undefined for no file. */
 export type McpConfigContent = (url: string, token: string) => unknown;
 
+/**
+ * The stdio form of a token, for an agent on an SSH host (`docs/ssh-hosts-design.md`, section 7). The agent starts
+ * `swr mcp` on the host, and the runtime writes the config file on the host.
+ */
+export interface StdioTokenTarget {
+    /** The ID of the SSH host. */
+    host: string;
+    /** Writes the MCP config file of the session on the host. Returns the path of the file on the host, or undefined for no file. */
+    write(token: string): Promise<string | undefined>;
+}
+
+/** A token of the stdio form. */
+export interface IssuedStdioToken {
+    /** The hash of the token. `bindSession` uses it. */
+    id: string;
+    token: string;
+    /** The MCP config file of the session on the host, or undefined when the agent gets no file. */
+    configFile?: string;
+}
+
+/** Removes the MCP config file of a session on an SSH host. */
+export type RemoveHostConfig = (host: string, file: string) => Promise<void>;
+
 function hashOf(token: string): string {
     return createHash('sha256').update(token).digest('hex');
 }
@@ -51,7 +76,8 @@ export class McpTokens {
     constructor(
         file: string,
         private readonly configFolder: string,
-        private readonly now: () => number = Date.now
+        private readonly now: () => number = Date.now,
+        private readonly removeHostConfig?: RemoveHostConfig
     ) {
         this.store = new JsonStore<TokenFile>(file, () => ({ tokens: {} }));
     }
@@ -74,6 +100,19 @@ export class McpTokens {
         const entry: TokenEntry = { worktree, createdAt: this.now(), ...(configFile ? { configFile } : {}) };
         await this.store.update(file => ({ ...file, tokens: { ...this.tokens(file), [id]: entry } }));
         return { id, token, url, configFile };
+    }
+
+    /**
+     * Makes a token for a worktree on an SSH host. The worktree is the `sw-ssh://` path. The file on this Mac keeps
+     * only the hash of the token. `target.write` writes the config file of the session on the host.
+     */
+    async issueStdio(worktree: string, target: StdioTokenTarget): Promise<IssuedStdioToken> {
+        const token = randomBytes(32).toString('base64url');
+        const id = hashOf(token);
+        const configFile = await target.write(token);
+        const entry: TokenEntry = { worktree, createdAt: this.now(), ...(configFile ? { hostConfig: { host: target.host, file: configFile } } : {}) };
+        await this.store.update(file => ({ ...file, tokens: { ...this.tokens(file), [id]: entry } }));
+        return { id, token, ...(configFile ? { configFile } : {}) };
     }
 
     /** Returns the worktree of a token, or undefined for an unknown or old token. */
@@ -138,6 +177,13 @@ export class McpTokens {
             );
             return removed.length > 0 ? { ...file, tokens: kept } : undefined;
         });
-        await Promise.all(removed.map(entry => (entry.configFile ? fs.rm(entry.configFile, { force: true }).catch(() => undefined) : undefined)));
+        await Promise.all(
+            removed.map(entry => {
+                if (entry.configFile) return fs.rm(entry.configFile, { force: true }).catch(() => undefined);
+                // A host that is not connected keeps the file. The runtime removes it after the maximum age of a token.
+                if (entry.hostConfig) return this.removeHostConfig?.(entry.hostConfig.host, entry.hostConfig.file).catch(() => undefined);
+                return undefined;
+            })
+        );
     }
 }

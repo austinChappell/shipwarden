@@ -6,7 +6,7 @@ import { MAX_GROUP_PULL_REQUESTS } from './pr-groups';
 import { fillPullRequestTemplate, taskLinkText } from './pr-template';
 import type { Project } from './projects';
 import type { TaskLink } from './tasks';
-import { isRemoteWorkspacePath } from './workspace-path';
+import { isRemoteWorkspacePath, isWorkspacePathKey } from './workspace-path';
 
 /**
  * Plans: an idea for a project, broken into steps. An agent reads all repositories of the project and proposes the
@@ -521,7 +521,8 @@ export function normalizePlan(value: unknown): Plan | undefined {
     if (agent) plan.agent = agent;
     const coordinator = record(raw.coordinator);
     const coordinatorWorktree = nonEmpty(coordinator.worktree, 4000);
-    if (coordinatorWorktree?.startsWith('/')) {
+    // The coordinator can be an agent in a worktree on an SSH host (a sw-ssh:// URI).
+    if (coordinatorWorktree && isWorkspacePathKey(coordinatorWorktree)) {
         const depth = typeof coordinator.depth === 'number' && Number.isInteger(coordinator.depth) && coordinator.depth >= 0 ? coordinator.depth : 0;
         const sessionId = nonEmpty(coordinator.sessionId, 200);
         plan.coordinator = { worktree: coordinatorWorktree, depth, ...(sessionId ? { sessionId } : {}) };

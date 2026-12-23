@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { connect } from 'net';
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from '@shared/hosts';
 import type { AgentUpdate } from '@shared/agents';
 import type { TerminalReplay } from '@shared/terminal';
+import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
+import { runMcpShim } from '../host-runtime/mcp-shim';
+import { McpHttpServer } from '../mcp/server';
+import { McpTools, type McpToolService } from '../mcp/tools';
 import { startRuntimeDaemon } from '../host-runtime/daemon';
 import {
     CHANGES_METHODS,
@@ -39,7 +43,8 @@ import {
     worktreeProxy,
     type HostCarryOver,
     type HostPaths,
-    type HostTiming
+    type HostTiming,
+    type SshWorkspaceHostOptions
 } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
 import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees } from './workspace-host';
@@ -493,7 +498,15 @@ describe('SshWorkspaceHost', () => {
     });
 
     /** `reuse` keeps the home and the daemon of the last host, as an app restart does. */
-    function makeHost(timing: Partial<HostTiming> = FAST, router?: TerminalRouter, reuse = false, carryOver?: HostCarryOver, agentKey?: string) {
+    function makeHost(
+        timing: Partial<HostTiming> = FAST,
+        router?: TerminalRouter,
+        reuse = false,
+        carryOver?: HostCarryOver,
+        agentKey?: string,
+        mcp?: SshWorkspaceHostOptions['mcp'],
+        appId?: string
+    ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
         const host = new SshWorkspaceHost({
@@ -503,6 +516,8 @@ describe('SshWorkspaceHost', () => {
             events,
             timing,
             ...(agentKey ? { agentKey } : {}),
+            ...(mcp ? { mcp } : {}),
+            ...(appId ? { appId } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -567,14 +582,14 @@ describe('SshWorkspaceHost', () => {
         expect(link.runs.filter(run => run.command.includes('/bulk/'))).toEqual([]);
     });
 
-    it('answers the relay requests of the agents on the host with the fixed test results while it is connected', async () => {
+    it('answers the relay requests of the agents on the host while it is connected', async () => {
         const { host } = makeHost();
         await host.start();
         const relayPath = relaySocketPath(link.socketPath, BUILD);
         const call = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'report_result' } };
         expect(await relay(relayPath, { relay: 'mcp', token: 't', message: call })).toEqual({
             ok: true,
-            result: { jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'The ShipWarden MCP tools are not available on the host "devbox" yet.' } }
+            result: { jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'The ShipWarden MCP tools are not available on the host "devbox".' } }
         });
         // A notification gets no JSON-RPC answer.
         expect(await relay(relayPath, { relay: 'mcp', token: 't', message: { jsonrpc: '2.0', method: 'notifications/initialized' } })).toEqual({
@@ -596,6 +611,88 @@ describe('SshWorkspaceHost', () => {
             await new Promise(resolve => setTimeout(resolve, 20));
         }
         expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+    });
+
+    it('calls get_task through swr mcp, and fails a call that waits for an approval when the link drops', async () => {
+        const worktree = 'sw-ssh://h1/home/dev/repo';
+        const mcpToken = 'm'.repeat(43);
+        let approval: AbortSignal | undefined;
+        const service = {
+            linkedTask: async (path: string) =>
+                path === worktree
+                    ? {
+                          connectionId: 'clickup',
+                          link: { connectionId: 'clickup', pluginId: 'clickup', taskId: 't1', key: 'ENG-1', title: 'Fix the login' },
+                          capabilities: { update: true, statuses: true, comments: false }
+                      }
+                    : undefined,
+            taskRequest: async (_connection: string, method: string) => {
+                if (method === 'tasks/get') return { id: 't1', key: 'ENG-1', title: 'Fix the login', status: { id: 's1', name: 'To do', category: 'todo' } };
+                if (method === 'tasks/statuses') return [{ id: 's2', name: 'Done', category: 'done' }];
+                throw new Error(`Unexpected ${method}`);
+            },
+            taskChanged: vi.fn(),
+            // The approval waits on the Mac until the signal aborts.
+            approve: (_worktree: string, _tool: string, _summary: string, signal: AbortSignal) =>
+                new Promise<void>((_resolve, reject) => {
+                    approval = signal;
+                    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+                })
+        } as unknown as McpToolService;
+        const server = new McpHttpServer({
+            identify: async token => (token === mcpToken ? { worktree } : undefined),
+            tools: new McpTools(service),
+            info: { name: 'shipwarden', title: 'ShipWarden', version: '1.0.0' }
+        });
+        const { host } = makeHost(FAST, undefined, false, undefined, undefined, (token, message, signal) => server.handleRelayed('h1', token, message, signal));
+        await host.start();
+
+        // The runtime writes the config file of the session with mode 0600 and the full path of swr.
+        const written = await host.writeMcpConfig('claude', mcpToken);
+        expect(written.command).toMatch(/\/bin\/swr$/);
+        expect(written.configFile).toBeDefined();
+        const configFile = written.configFile as string;
+        expect(posix.dirname(configFile)).toBe(runtimePaths(link.home).mcp);
+        expect(statSync(configFile).mode & 0o777).toBe(0o600);
+        expect(JSON.parse(readFileSync(configFile, 'utf8'))).toEqual(mcpStdioConfig(written.command, mcpToken));
+        expect(await host.writeMcpConfig('codex', mcpToken)).toEqual({ command: written.command });
+
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const answers: { id: unknown; result?: { structuredContent?: unknown; content?: { text: string }[] }; error?: { message: string } }[] = [];
+        let rest = '';
+        output.setEncoding('utf8');
+        output.on('data', (chunk: string) => {
+            rest += chunk;
+            const lines = rest.split('\n');
+            rest = lines.pop() ?? '';
+            lines.forEach(line => answers.push(JSON.parse(line)));
+        });
+        const shim = runMcpShim({ input, output, socketPath: relaySocketPath(link.socketPath, BUILD), token: mcpToken });
+        const send = (message: unknown) => input.write(`${JSON.stringify(message)}\n`);
+        send({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } }
+        });
+        send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_task', arguments: {} } });
+        await until(() => answers.length >= 2);
+        expect(answers.find(answer => answer.id === 1)?.result).toMatchObject({ serverInfo: { name: 'shipwarden' } });
+        const task = answers.find(answer => answer.id === 2);
+        expect(task?.result?.content?.[0].text).toContain('Fix the login');
+
+        // A write tool waits for the approval on the Mac. The link drops, so the call fails and the approval stops.
+        send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'set_task_status', arguments: { status: 'Done' } } });
+        await until(() => approval !== undefined);
+        host.stop();
+        await until(() => answers.some(answer => answer.id === 3));
+        expect(answers.find(answer => answer.id === 3)?.error?.message).toBe(RELAY_NOT_CONNECTED);
+        await until(() => approval?.aborted === true);
+        expect(service.taskChanged).not.toHaveBeenCalled();
+        input.end();
+        await shim;
     });
 
     it('reads a large result on a second ssh command, and removes its bulk file', async () => {
@@ -732,6 +829,62 @@ describe('SshWorkspaceHost', () => {
         expect(recorded.exits).toEqual([[session.id, -1]]);
         await until(() => link.stops.some(reason => reason.startsWith(OLD_BUILD)));
         expect((await host.terminals.list()).map(item => item.id)).toEqual([fresh.id]);
+    });
+
+    it('relays an MCP message to the host entry that issued its token, also when another entry of the same login connects later', async () => {
+        const mcpToken = 'e'.repeat(43);
+        const got: string[] = [];
+        const answer = (entry: string) => async (_token: string, message: unknown) => {
+            got.push(entry);
+            return { jsonrpc: '2.0', id: (message as { id: number }).id, result: entry };
+        };
+        const first = makeHost(FAST, undefined, false, undefined, undefined, answer('entry 1'), 'install-1:h1');
+        await first.host.start();
+        await first.host.writeMcpConfig('codex', mcpToken);
+        // A second entry of the same app and login connects to the same daemon after the first.
+        const second = makeHost(FAST, undefined, true, undefined, undefined, answer('entry 2'), 'install-1:h2');
+        await second.host.start();
+        const call = { jsonrpc: '2.0', id: 4, method: 'tools/list' };
+        expect(await relay(relaySocketPath(link.socketPath, BUILD), { relay: 'mcp', token: mcpToken, message: call })).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 4, result: 'entry 1' }
+        });
+        expect(got).toEqual(['entry 1']);
+        second.host.dispose();
+    });
+
+    it('relays an MCP message of an agent on a daemon of an older build to the app that issued its token', async () => {
+        const mcpToken = 'm'.repeat(43);
+        const old = makeHost(FAST, undefined, false, undefined, undefined, undefined, 'install-1:h1');
+        link.build = OLD_BUILD;
+        await old.host.start();
+        // The agent starts on the old daemon: the daemon records the app ID with the token.
+        await old.host.writeMcpConfig('codex', mcpToken);
+        await old.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        old.host.dispose();
+
+        // The app updates. It reaches the old daemon through its link to an outdated daemon.
+        link.build = BUILD;
+        const got: string[] = [];
+        const mcp = async (token: string, message: unknown) => {
+            got.push(token);
+            return { jsonrpc: '2.0', id: (message as { id: number }).id, result: 'from the app' };
+        };
+        const { host, recorded } = makeHost(FAST, undefined, true, undefined, undefined, mcp, 'install-1:h1');
+        await host.start();
+        expect(recorded.sessionLists[0]).toHaveLength(1);
+        const call = { jsonrpc: '2.0', id: 9, method: 'tools/list' };
+        expect(
+            await relay(relaySocketPath(runtimeSocketPath(link.home, process.getuid?.() ?? 0, OLD_BUILD), OLD_BUILD), {
+                relay: 'mcp',
+                token: mcpToken,
+                message: call
+            })
+        ).toEqual({
+            ok: true,
+            result: { jsonrpc: '2.0', id: 9, result: 'from the app' }
+        });
+        expect(got).toEqual([mcpToken]);
     });
 
     it('closes the link to a daemon of an older build without sessions, so the daemon stops after its idle time', async () => {

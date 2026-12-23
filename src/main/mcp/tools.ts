@@ -1,7 +1,8 @@
 import type { BranchStatus, CheckRun, NewPullRequest, PullRequest, PullRequestChange, ReviewThread } from '@shared/github';
-import { WATCH_EVENTS, type AgentPullRequestChange, type McpToolName, type McpWatch, type McpWriteTool } from '@shared/mcp';
+import { WATCH_EVENTS, type AgentPullRequestChange, type McpToolName, type McpWatch } from '@shared/mcp';
 import type { Task, TaskComment, TaskLink, TaskSource, TaskStatus } from '@shared/tasks';
 import type { WorktreeOverlap } from '@shared/worktree-overlap';
+import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import { fillPullRequestTemplate } from '@shared/pr-template';
 import { MAX_PAGE_ELEMENTS, type ElementTarget, type PageRead } from '@shared/agent-page';
 import { OPS, opInputSchema, opOfTool, opToolName, type OpSpec } from '@shared/ops';
@@ -46,6 +47,8 @@ export interface McpPullRequests {
     checks(worktree: string, sha: string): Promise<CheckRun[]>;
     /** Saves the log of a GitHub Actions job in a file. Returns the path of the file. */
     saveJobLog(worktree: string, jobId: number): Promise<string>;
+    /** Returns the log of a CI job. */
+    jobLog(worktree: string, jobId: number): Promise<string>;
     /** Tells the page about a change, so it can patch its cached copies. */
     changed(change: AgentPullRequestChange): void;
 }
@@ -103,7 +106,7 @@ export interface ReportInput {
 /** The coordinator runs: the workers that agents start, and their results. */
 export interface McpWorkers {
     /** Checks a start: the depth limit, the repository, the agent, the usage budget, and the queue limit. */
-    prepare(caller: ToolCaller, input: WorkerInput): Promise<{ summary: string }>;
+    prepare(caller: ToolCaller, input: WorkerInput): Promise<{ summary: string; repoPath: string }>;
     /** Starts a checked worker. `prepared` is the value of `prepare`. */
     launch(prepared: { summary: string }, signal: AbortSignal): Promise<Record<string, unknown>>;
     list(caller: string): Promise<Record<string, unknown>>;
@@ -136,9 +139,14 @@ export interface McpToolService {
     taskChanged(connectionId: string, taskId: string, patch: Partial<Task>): void;
     /**
      * Waits for the approval of a write tool in a worktree. Resolves at once when the user approved the tool for the
-     * worktree before. Rejects when the user denies it, or when no answer comes in time.
+     * worktree before. Rejects when the user denies it, or when no answer comes in time. `once` asks for this call only.
      */
-    approve(caller: string, tool: McpWriteTool, summary: string, signal: AbortSignal): Promise<void>;
+    approve(caller: string, tool: McpToolName, summary: string, signal: AbortSignal, once?: boolean): Promise<void>;
+    /**
+     * Checks the code host repository of a worktree on an SSH host before a tool uses the code host token of the Mac
+     * (`HostRepos.check`). `ask` asks the user when the repository is new or different.
+     */
+    checkHostRepo(worktree: string, ask: (summary: string) => Promise<void>): Promise<void>;
     pullRequests: McpPullRequests;
     browser: McpBrowser;
     watches: McpWatchStore;
@@ -159,6 +167,62 @@ export const MAX_WORKER_WAIT_S = 900;
 
 /** The most failed jobs that get_checks saves a log for. */
 export const MAX_CHECK_LOGS = 5;
+
+/**
+ * Returns the origin of a page address, for example "http://localhost:3000". Returns undefined for the blank page,
+ * which has no content. Returns the full text for an address that is not valid, so the check still asks.
+ */
+export function pageOrigin(url: string): string | undefined {
+    try {
+        const { origin } = new URL(url);
+        return origin === 'null' ? undefined : origin;
+    } catch {
+        return url;
+    }
+}
+
+/**
+ * Returns true when the caller is a worktree on an SSH host. The write tools that act on the Mac, or with the code host
+ * token of the Mac, then ask at each call:
+ * - The browser tools run in the browser of the Mac. It can reach addresses that the host cannot reach.
+ * - The pull request tools find the repository from the "origin" remote on the host. The host can change it, so a saved
+ *   approval of the worktree must not apply to another repository.
+ */
+function onHost(context: ToolContext): boolean {
+    return remoteHostOf(context.worktree) !== undefined;
+}
+
+/** Returns "owner/name" of the repository of a branch status. */
+function repoText(status: BranchStatus): string {
+    return `${status.repo.owner}/${status.repo.name}`;
+}
+
+/**
+ * Returns the open pull request of a branch status.
+ * @throws A `ToolError` when the branch has no open pull request.
+ */
+function openPullRequestOf(status: BranchStatus): PullRequest {
+    const pr = status.pullRequest;
+    if (pr?.state !== 'OPEN') {
+        const state = pr ? ` Pull request #${pr.number} is ${pr.state.toLowerCase()}.` : '';
+        throw new ToolError(`The branch "${status.branch}" has no open pull request.${state} Call create_pull_request to make one.`);
+    }
+    return pr;
+}
+
+/** The most characters of the end of a log in the result of get_checks for a worktree on an SSH host. */
+export const MAX_LOG_TAIL_CHARS = 16_000;
+
+/**
+ * Returns the end of a log: at most `MAX_LOG_TAIL_CHARS` characters, from the start of a line. `truncated` is true when
+ * the log is longer.
+ */
+export function logTail(log: string): { tail: string; truncated: boolean } {
+    if (log.length <= MAX_LOG_TAIL_CHARS) return { tail: log, truncated: false };
+    const end = log.slice(-MAX_LOG_TAIL_CHARS);
+    const lineStart = end.indexOf('\n');
+    return { tail: lineStart >= 0 ? end.slice(lineStart + 1) : end, truncated: true };
+}
 /** The most characters of a text in an approval summary. */
 const MAX_SUMMARY_TEXT = 200;
 
@@ -250,10 +314,10 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     {
         name: 'get_checks',
         title: 'Get the checks of the pull request',
-        description: `Returns the CI checks of the head commit of this worktree: the pull request head, or the local HEAD when the branch has no pull request. Set "include_logs" to true to save the logs of up to ${MAX_CHECK_LOGS} failed GitHub Actions jobs in files. The result then gives the path of each log file.`,
+        description: `Returns the CI checks of the head commit of this worktree: the pull request head, or the local HEAD when the branch has no pull request. Set "include_logs" to true to get the logs of up to ${MAX_CHECK_LOGS} failed GitHub Actions jobs. In a local worktree, ShipWarden saves each log in a file, and "log" gives the path of the file. In a worktree on an SSH host, "logTail" gives the last ${MAX_LOG_TAIL_CHARS} characters of each log, and "logTruncated" is true when the log is longer.`,
         inputSchema: {
             type: 'object',
-            properties: { include_logs: { type: 'boolean', description: 'True saves the logs of the failed GitHub Actions jobs. The default is false.' } },
+            properties: { include_logs: { type: 'boolean', description: 'True gives the logs of the failed GitHub Actions jobs. The default is false.' } },
             additionalProperties: false
         },
         annotations: { ...READ_ONLY, idempotentHint: false, openWorldHint: true }
@@ -724,6 +788,12 @@ export const OP_TOOL_DEFINITIONS: readonly ToolDefinition[] = OPS.filter(spec =>
 /** The tools of the ShipWarden MCP server: the tools of this file, and the tools of the operations. */
 export class McpTools implements ToolHost {
     private ops: McpOps | undefined;
+    /**
+     * The origins that the user approved for the browser tab of each worktree on an SSH host. A page can redirect or
+     * navigate to another origin, for example "localhost" of the Mac. So the browser tools give a page to an agent on a
+     * host only when the user approved its origin.
+     */
+    private readonly approvedOrigins = new Map<string, Set<string>>();
 
     constructor(private readonly service: McpToolService) {}
 
@@ -773,9 +843,9 @@ export class McpTools implements ToolHost {
             case 'set_task_status':
                 return this.setStatus(args, context);
             case 'get_pull_request':
-                return this.getPullRequest(args, worktree);
+                return this.getPullRequest(args, context);
             case 'get_checks':
-                return this.getChecks(args, worktree);
+                return this.getChecks(args, context);
             case 'create_pull_request':
                 return this.createPullRequest(args, context);
             case 'update_pull_request':
@@ -786,15 +856,21 @@ export class McpTools implements ToolHost {
                 return this.watch(args, context);
             case 'open_page': {
                 const url = requiredText(args, 'url');
-                await this.approve('open_page', `Open ${url}`, context);
-                return jsonResult({ ...(await this.service.browser.open(worktree, url, context.signal)) });
+                await this.approve('open_page', `Open ${url}`, context, onHost(context));
+                this.addOrigin(url, context);
+                const page = await this.service.browser.open(worktree, url, context.signal);
+                await this.checkOrigin('open_page', page.url, context);
+                return jsonResult({ ...page });
             }
             case 'read_page': {
                 const selector = optionalText(args, 'selector');
-                return jsonResult({ ...(await this.service.browser.read(worktree, selector)) });
+                const page = await this.service.browser.read(worktree, selector);
+                await this.checkOrigin('read_page', page.url, context);
+                return jsonResult({ ...page });
             }
             case 'screenshot': {
                 const { png, page, note } = await this.service.browser.screenshot(worktree);
+                await this.checkOrigin('screenshot', page.url, context);
                 const text = [`${page.title || 'Untitled'} (${page.url})`, ...(note ? [note] : [])].join('\n\n');
                 return {
                     content: [
@@ -805,8 +881,9 @@ export class McpTools implements ToolHost {
             }
             case 'click': {
                 const target = elementTarget(args);
-                await this.approve('click', `Click ${targetText(target)}`, context);
+                await this.approve('click', `Click ${targetText(target)}`, context, onHost(context));
                 const { element, page } = await this.service.browser.click(worktree, target, context.signal);
+                await this.checkOrigin('click', page.url, context);
                 return jsonResult({ clicked: element, page });
             }
             case 'start_worker': {
@@ -814,7 +891,8 @@ export class McpTools implements ToolHost {
                     { worktree, ...(context.sessionId ? { sessionId: context.sessionId } : {}) },
                     workerInput(args)
                 );
-                await this.approve('start_worker', prepared.summary, context);
+                // An agent on an SSH host must not use its approval to start a worker outside the host.
+                await this.approve('start_worker', prepared.summary, context, outsideCallerHost(context.worktree, prepared.repoPath));
                 return jsonResult(await this.service.workers.launch(prepared, context.signal));
             }
             case 'list_workers':
@@ -836,16 +914,44 @@ export class McpTools implements ToolHost {
                 const target = elementTarget(args);
                 const text = typeof args.text === 'string' ? args.text : '';
                 if (typeof args.text !== 'string') throw new ToolError('The argument "text" must be a text.');
-                await this.approve('type', `Type "${clip(text)}" into ${targetText(target)}`, context);
+                await this.approve('type', `Type "${clip(text)}" into ${targetText(target)}`, context, onHost(context));
                 const options = { clear: args.clear !== false, submit: args.submit === true };
                 const { element, page } = await this.service.browser.type(worktree, target, text, options, context.signal);
+                await this.checkOrigin('type', page.url, context);
                 return jsonResult({ typedInto: element, page });
             }
         }
     }
 
-    private async approve(tool: McpWriteTool, summary: string, context: ToolContext): Promise<void> {
-        await this.service.approve(context.worktree, tool, summary, context.signal);
+    /** Keeps the origin of an address that the user approved for the browser tab of a worktree on an SSH host. */
+    private addOrigin(url: string, context: ToolContext): void {
+        const origin = pageOrigin(url);
+        if (!onHost(context) || !origin) return;
+        const origins = this.approvedOrigins.get(context.worktree) ?? new Set<string>();
+        origins.add(origin);
+        this.approvedOrigins.set(context.worktree, origins);
+    }
+
+    /**
+     * Asks the user before a browser tool gives a page of an origin that the user did not approve to an agent on an SSH
+     * host. The dialog shows the origin. An approval keeps the origin for the tab of the worktree.
+     * @throws The error of the approval when the user does not approve.
+     */
+    private async checkOrigin(tool: McpToolName, url: string, context: ToolContext): Promise<void> {
+        const origin = pageOrigin(url);
+        if (!onHost(context) || !origin || this.approvedOrigins.get(context.worktree)?.has(origin)) return;
+        await this.approve(
+            tool,
+            `Give the agent on the host the page of ${origin}. You did not approve this origin. The browser tab of the worktree shows ${url}.`,
+            context,
+            true
+        );
+        this.addOrigin(url, context);
+    }
+
+    private async approve(tool: McpToolName, summary: string, context: ToolContext, once = false): Promise<void> {
+        if (once) await this.service.approve(context.worktree, tool, summary, context.signal, true);
+        else await this.service.approve(context.worktree, tool, summary, context.signal);
     }
 
     private async ask(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
@@ -855,7 +961,8 @@ export class McpTools implements ToolHost {
         const target = findWorktree(list, wanted);
         if (!target) throw new ToolError(`No worktree has the path, branch, or name "${wanted}". Call list_worktrees to get the worktrees.`);
         if (target.path === context.worktree) throw new ToolError('The worktree is this worktree. Ask the agent of a different worktree.');
-        await this.approve('ask_agent', `Ask the agent of "${target.name}": ${question}`, context);
+        // An agent on an SSH host must not use its approval to ask an agent outside the host.
+        await this.approve('ask_agent', `Ask the agent of "${target.name}": ${question}`, context, outsideCallerHost(context.worktree, target.path));
         const caller = list.find(item => item.path === context.worktree);
         const result = await this.service.ask(target.path, askPromptFor(caller, context.worktree, target, question), {
             timeoutMs: askTimeoutMs(args.timeout_seconds),
@@ -864,8 +971,14 @@ export class McpTools implements ToolHost {
         return { content: [{ type: 'text', text: result.answer }], structuredContent: { worktree: target.path, agent: result.agent, answer: result.answer } };
     }
 
-    /** Returns the state of the worktree branch. Fails when the worktree has no remote of a review provider. */
-    private async branchStatus(worktree: string): Promise<BranchStatus> {
+    /**
+     * Returns the state of the worktree branch. Fails when the worktree has no remote of a review provider. For a worktree
+     * on an SSH host, the user approves the repository of its "origin" remote first (`checkHostRepo`), because the host
+     * can change the remote. `tool` names the tool in the dialog.
+     */
+    private async branchStatus(tool: McpToolName, context: ToolContext): Promise<BranchStatus> {
+        const { worktree } = context;
+        await this.service.checkHostRepo(worktree, summary => this.approve(tool, summary, context, true));
         const status = await this.service.pullRequests.status(worktree);
         if (!status)
             throw new ToolError('The "origin" remote of this worktree is not on a code host of ShipWarden. Add the code host in Settings › Code review.');
@@ -873,32 +986,38 @@ export class McpTools implements ToolHost {
     }
 
     /** Returns the open pull request of the worktree branch. */
-    private async openPullRequest(worktree: string): Promise<PullRequest> {
-        const status = await this.branchStatus(worktree);
-        const pr = status.pullRequest;
-        if (pr?.state !== 'OPEN') {
-            const state = pr ? ` Pull request #${pr.number} is ${pr.state.toLowerCase()}.` : '';
-            throw new ToolError(`The branch "${status.branch}" has no open pull request.${state} Call create_pull_request to make one.`);
-        }
-        return pr as PullRequest;
+    private async openPullRequest(tool: McpToolName, context: ToolContext): Promise<PullRequest> {
+        return openPullRequestOf(await this.branchStatus(tool, context));
     }
 
-    private async getPullRequest(args: Record<string, unknown>, worktree: string): Promise<ToolResult> {
-        const status = await this.branchStatus(worktree);
+    private async getPullRequest(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+        const status = await this.branchStatus('get_pull_request', context);
         if (!status.pullRequest) {
             return jsonResult({ branch: status.branch, pullRequest: null, ...(status.pushed === false ? { pushed: false } : {}) });
         }
         return jsonResult({ branch: status.branch, pullRequest: pullRequestSummary(status.pullRequest, args.include_resolved === true) });
     }
 
-    private async getChecks(args: Record<string, unknown>, worktree: string): Promise<ToolResult> {
-        const status = await this.branchStatus(worktree);
+    private async getChecks(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
+        const { worktree } = context;
+        const status = await this.branchStatus('get_checks', context);
         const checks = await this.service.pullRequests.checks(worktree, status.sha);
         const failed = (check: CheckRun) => check.status === 'completed' && FAILED_CONCLUSIONS.has(check.conclusion ?? '');
-        const logs = new Map<number, string>();
+        const logs = new Map<number, Record<string, unknown>>();
         if (args.include_logs === true) {
+            // The agent on an SSH host cannot read a file on the Mac. So it gets the end of the log in the result.
+            const remote = isRemoteWorkspacePath(worktree);
             for (const check of checks.filter(item => failed(item) && item.isActions).slice(0, MAX_CHECK_LOGS)) {
-                logs.set(check.id, await this.service.pullRequests.saveJobLog(worktree, check.id).catch(error => `The log did not load: ${errorText(error)}`));
+                try {
+                    if (remote) {
+                        const { tail, truncated } = logTail(await this.service.pullRequests.jobLog(worktree, check.id));
+                        logs.set(check.id, { logTail: tail, ...(truncated ? { logTruncated: true } : {}) });
+                    } else {
+                        logs.set(check.id, { log: await this.service.pullRequests.saveJobLog(worktree, check.id) });
+                    }
+                } catch (error) {
+                    logs.set(check.id, { [remote ? 'logTail' : 'log']: `The log did not load: ${errorText(error)}` });
+                }
             }
         }
         const count = (match: (check: CheckRun) => boolean) => checks.filter(match).length;
@@ -917,7 +1036,7 @@ export class McpTools implements ToolHost {
                 status: check.status,
                 conclusion: check.conclusion,
                 ...(check.url ? { url: check.url } : {}),
-                ...(logs.has(check.id) ? { log: logs.get(check.id) } : {})
+                ...logs.get(check.id)
             }))
         });
     }
@@ -927,7 +1046,7 @@ export class McpTools implements ToolHost {
         const given = typeof args.body === 'string' ? args.body : '';
         const base = optionalText(args, 'base');
         const draft = args.draft === true;
-        const status = await this.branchStatus(context.worktree);
+        const status = await this.branchStatus('create_pull_request', context);
         if (status.pullRequest?.state === 'OPEN') {
             throw new ToolError(
                 `The branch "${status.branch}" has the open pull request #${status.pullRequest.number} already. Call update_pull_request to change it.`
@@ -936,8 +1055,9 @@ export class McpTools implements ToolHost {
         if (status.pushed === false) throw new ToolError(`The remote has no copy of the branch. Push it first: git push -u origin ${status.branch}`);
         await this.approve(
             'create_pull_request',
-            `${draft ? 'Create a draft pull request' : 'Create a pull request'} "${clip(title)}" from ${status.branch}${base ? ` into ${base}` : ''}`,
-            context
+            `${draft ? 'Create a draft pull request' : 'Create a pull request'} "${clip(title)}" in ${repoText(status)} from ${status.branch}${base ? ` into ${base}` : ''}`,
+            context,
+            onHost(context)
         );
         const body = given.trim() ? given : await this.templateBody(context.worktree);
         const number = await this.service.pullRequests.create(context.worktree, { title, body, draft, ...(base ? { base } : {}) });
@@ -957,13 +1077,18 @@ export class McpTools implements ToolHost {
     }
 
     private async updatePullRequest(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
-        const status = await this.branchStatus(context.worktree);
+        const status = await this.branchStatus('update_pull_request', context);
         const pr = status.pullRequest;
         // A closed pull request can open again, so this tool does not need an open pull request.
         if (!pr || pr.state === 'MERGED') throw new ToolError(`The branch "${status.branch}" has no open pull request. Call create_pull_request to make one.`);
         const changes = pullRequestChanges(pr, args);
         if (changes.length === 0) return jsonResult({ number: pr.number, changed: [] });
-        await this.approve('update_pull_request', `Change #${pr.number}: ${changes.map(changeText).join(', ')}`, context);
+        await this.approve(
+            'update_pull_request',
+            `Change #${pr.number} in ${repoText(status)}: ${changes.map(changeText).join(', ')}`,
+            context,
+            onHost(context)
+        );
         let current = pr;
         for (const change of changes) {
             await this.service.pullRequests.change(context.worktree, pr.number, change);
@@ -978,7 +1103,8 @@ export class McpTools implements ToolHost {
         if (typeof commentId !== 'number' || !Number.isInteger(commentId))
             throw new ToolError('The argument "comment_id" must be the number "id" of a comment.');
         const body = requiredText(args, 'body');
-        const pr = await this.openPullRequest(context.worktree);
+        const status = await this.branchStatus('reply_to_comment', context);
+        const pr = openPullRequestOf(status);
         const thread = threadOf(pr, commentId);
         if (!thread) {
             throw new ToolError(
@@ -986,7 +1112,12 @@ export class McpTools implements ToolHost {
             );
         }
         const first = thread.comments[0];
-        await this.approve('reply_to_comment', `Reply to ${first?.author?.login ?? 'a comment'} on ${thread.path}: ${clip(body)}`, context);
+        await this.approve(
+            'reply_to_comment',
+            `Reply to ${first?.author?.login ?? 'a comment'} on ${thread.path} of #${pr.number} in ${repoText(status)}: ${clip(body)}`,
+            context,
+            onHost(context)
+        );
         await this.service.pullRequests.reply(context.worktree, pr.number, commentId, body);
         this.service.pullRequests.changed({ kind: 'reply', pr, threadId: thread.id, commentId, body });
         return jsonResult({ number: pr.number, path: thread.path, replied: true });
@@ -1003,7 +1134,7 @@ export class McpTools implements ToolHost {
         }
         if (args.events !== undefined && !Array.isArray(args.events)) throw new ToolError('The argument "events" must be a list.');
         const events = watchEventsOf(args.events);
-        const pr = await this.openPullRequest(worktree);
+        const pr = await this.openPullRequest('watch_pull_request', context);
         await this.service.watches.add({ worktree, sessionId, number: pr.number, events });
         return jsonResult({
             watching: true,

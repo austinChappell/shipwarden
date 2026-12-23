@@ -515,7 +515,7 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
     entry without forwarding never gets the agent of another entry, and its connect does not remove the agent of
     another entry.
 - An agent command gets the hook settings files in `~/.shipwarden/host/agents/` on the host (`remoteSessionCommand` in
-  `src/main/hosts/remote-sessions.ts`). The agent gets no MCP config until phase 5.
+  `src/main/hosts/remote-sessions.ts`). It also gets the stdio MCP server (see "MCP" below).
 - The "+" menu of a remote worktree shows only the agents that the last preflight check found on the host, and the
   agents that the check does not know. Without a check result, it shows all agents. The app refuses to start an agent
   that the check did not find, and the error gives the agents on the host.
@@ -544,13 +544,86 @@ So the agent gets a **stdio MCP server** in place of the HTTP URL:
 2. The runtime sends a `relay/mcp` request to the connected app.
 3. The app gives the message to `McpHttpServer` with the token, as for an HTTP request, and sends the answer back.
 
-Claude Code, Codex, Gemini CLI, and opencode all support stdio MCP servers. `McpTokens.issue` gets a `content`
-function for the stdio form, and the runtime writes the session config file on the host (mode 0600). The token file on
-the Mac keeps only the hash, as today. The worktree key of a token is the remote worktree ID (section 8).
+Claude Code, Codex, Gemini CLI, and opencode all support stdio MCP servers. `McpTokens.issueStdio` is the stdio form
+of `issue`. The token file on the Mac keeps only the hash, as today. The worktree key of a token is the `sw-ssh://`
+worktree path (section 8).
+
+Before an agent starts in a remote worktree, the app calls `mcp/writeConfig` of the runtime with the agent and the
+token (`McpConfigFiles` in `src/main/host-runtime/mcp-config.ts`):
+
+- Claude Code gets a config file for `--mcp-config`. Gemini CLI gets a copy of the hook settings file of the host with
+  the server. Each file is in `~/.shipwarden/host/mcp/` (mode 0700), with mode 0600 and the full path of `swr`.
+- Codex and opencode get no file. They give `SHIPWARDEN_MCP_TOKEN` from the environment of the session to `swr mcp`
+  (`env_vars` of Codex, `{env:...}` of opencode). So the token is not in the command line.
+- The app calls `mcp/removeConfig` when the agent exits. The runtime removes the files that are older than the maximum
+  age of a token (30 days), for example when the host was not connected at the exit.
+
+A token is valid only in the app that issued it, because `McpTokens` keeps the hashes in the data folder of that
+app. Two Macs can connect to the same daemon. So the relay must send each message to the app that issued its token:
+
+- Each host entry of an app sends `<install ID>:<entry ID>` as `appId` in `hello`. Two entries of one app can connect
+  to the same daemon (the same login), so the ID names the entry too. The ID stays the same after a reconnect and after
+  a restart of the app. The link to an outdated daemon sends the same ID, so the agents of an older daemon keep their
+  tools after an update of the app.
+- `mcp/writeConfig` records the SHA-256 hash of the token with the `appId` of the app that sent the request. The record
+  file `~/.shipwarden/host/mcp/token-apps.json` has mode 0600, so the record stays after a restart of the daemon. The
+  daemon removes the records that are older than the maximum age of a token.
+- The relay sends a `relay: "mcp"` line to the entry of the token (`PtyHostServer.appById`). When that app is not
+  connected, the agent gets the "not connected" error, not a token error of another app. A token without a record, for
+  example from an older app, goes to the newest app.
+- A `relay/cli` request goes to the newest app, because the daemon checks the CLI token itself.
+
+The app gives each relayed message to `McpHttpServer.handleRelayed` with the host ID of the link and the token. The
+worktree of the token must be on that host. So the token of a local session or of another host is not valid through
+the relay. The tools then act on the `sw-ssh://` worktree of the token. When the agent goes away, the runtime cancels
+the request, and the tool stops. This also applies when the agent crashes and only its stdin closes: at the end of
+stdin, `swr mcp` closes its open relay connections, so a tool that is waiting for an approval makes no change.
+
+The MCP tools use the same approval rule as the `shipwarden` command of the host. The key of an approval is the
+`sw-ssh://` worktree of the agent. The dialog shows at each call in these cases:
+
+- An app tool acts on a worktree that is not on the host of the agent, for example `agent_send` to a local agent.
+- An app tool has no worktree, for example `automation_save` or `plan_run`. Such a tool changes the data of the app on
+  the Mac.
+- `ask_agent` asks an agent outside the host, or `start_worker` starts a worker in a repository outside the host.
+- `open_page`, `click`, or `type` acts in the browser of the Mac. The browser can reach addresses that the host cannot
+  reach, for example `localhost` of the Mac.
+- `create_pull_request`, `update_pull_request`, or `reply_to_comment` uses the code host token of the Mac. The app
+  finds the repository from the `origin` remote on the host, and the host can change it. So the dialog names the
+  repository (`owner/name`).
+
+Before a tool uses the code host token of the Mac for a worktree on a host, the app checks the repository of the
+`origin` remote (`HostRepos` in `src/main/hosts/host-repos.ts`). This applies to the read tools too: `get_pull_request`,
+`get_checks`, and `watch_pull_request`, and to the pull request write tools. The app keeps the expected `owner/name` of
+each repository on a host in `host-repos.json` in the data folder of the app (mode 0600). The key is the project
+repository of the worktree, so a new worktree and a restart of the app do not ask again. When no repository is
+expected, or when the remote is different, the tool shows a dialog that names the repository. **Allow** makes it the
+expected repository. **Deny** stops the tool before it reads from the code host. The check and the provider services
+use one read of the remote: for a worktree on a host, `ReviewProviders` gives each service the cached remote of
+`remoteOf`. So the host cannot change the remote between the check and the call. The `pr.*` operations of #371 use the
+same check.
+
+`read_page` and `screenshot` need no approval for a page of an approved origin. A page can redirect or navigate to
+another origin, for example `localhost` of the Mac or a page of the internal network. So for an agent on a host, the
+app keeps the origins that the user approved for the tab of the worktree: the origin of each `open_page` address, and
+each origin that the user approved later. When a browser tool (`open_page`, `click`, `type`, `read_page`, or
+`screenshot`) gets a page of another origin, it asks before it gives the page to the agent. The dialog shows the new
+origin and the full address. **Deny** gives the agent no content. The blank page has no origin and needs no approval.
+
+So an approval in a worktree on a host never applies to work on the Mac.
+
+**Merge rule:** do not release a build that has this change without #371. Until #371, an agent on a host can use the read
+app tools without approval, and `automation_get` gives the values of the automation secrets. #371 adds the mask of the
+secrets and the limit of the `pr.*` operations to the repositories of the projects for a request from a host.
+
+`get_checks` with `include_logs` cannot give the path of a log file on the Mac to an agent on a host. For a `sw-ssh://`
+worktree, `logTail` in the result gives the last 16,000 characters of each log, and `logTruncated` is true when the
+log is longer.
 
 When no app is connected, `swr mcp` answers each tool call with the error "ShipWarden is not connected to this host.
 Try again later." A write tool that waits for an approval waits on the Mac, so the link must stay up during the wait.
-If the link drops, the call fails with the same error.
+If the link drops, the call fails with the same error. The app then stops the tool call, so the change does not occur
+after the agent got the error, also when the user approves later.
 
 ### The `shipwarden` CLI
 

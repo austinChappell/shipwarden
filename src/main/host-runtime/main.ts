@@ -5,6 +5,8 @@
  * - `swr daemon [socket]`: the long-lived process. It is the PTY host server with the worktree methods.
  * - `swr connect [socket]`: copies bytes between the daemon socket and stdin and stdout. It starts the daemon first
  *   when no daemon listens. The app runs this command through SSH.
+ * - `swr mcp [socket]`: the stdio MCP server of an agent session. It sends the messages of the agent with the token in
+ *   `SHIPWARDEN_MCP_TOKEN` to the relay socket of the daemon (section 7).
  *
  * Without a socket, the runtime uses the socket of its build in the socket folder of the user.
  */
@@ -15,10 +17,12 @@ import { dirname, join } from 'path';
 import { runBridge } from './bridge';
 import { startRuntimeDaemon } from './daemon';
 import { currentUid } from './files';
+import { MCP_TOKEN_ENV } from '@shared/mcp';
 import { daemonEnv, launchDaemon } from './launch';
-import { AGENT_KEY_ENV, RUNTIME_BUILD_ID_LENGTH, runtimeLogPath, runtimeSocketPath } from './protocol';
+import { runMcpShim } from './mcp-shim';
+import { AGENT_KEY_ENV, relaySocketPath, RUNTIME_BUILD_ID_LENGTH, runtimeLogPath, runtimeSocketPath } from './protocol';
 
-const USAGE = 'Usage: swr daemon [socket] | swr connect [socket]';
+const USAGE = 'Usage: swr daemon [socket] | swr connect [socket] | swr mcp [socket]';
 
 function log(message: string): void {
     console.log(`${new Date().toISOString()} [runtime] ${message}`);
@@ -55,6 +59,8 @@ if (command === 'daemon') {
     runDaemon();
 } else if (command === 'connect') {
     runConnect();
+} else if (command === 'mcp') {
+    runMcp();
 } else {
     console.error(USAGE);
     process.exit(2);
@@ -88,6 +94,7 @@ function runDaemon(): void {
         buildId,
         home,
         uid,
+        swrPath: join(dirname(script), 'bin', 'swr'),
         onIdle: reason => {
             log(`${reason} The daemon stops.`);
             exit(0);
@@ -128,6 +135,23 @@ function runConnect(): void {
         error => {
             // The app reads stderr of the SSH command and shows this message.
             process.stderr.write(`[runtime] ${error instanceof Error ? error.message : String(error)} Log: ${logPath}\n`);
+            process.exit(1);
+        }
+    );
+}
+
+function runMcp(): void {
+    // The agent reads only JSON-RPC on stdout. A write to a closed pipe must not stop the shim with an error.
+    process.stdout.on('error', () => process.exit(0));
+    runMcpShim({
+        input: process.stdin,
+        output: process.stdout,
+        socketPath: relaySocketPath(socketPath, buildId),
+        token: process.env[MCP_TOKEN_ENV] || undefined
+    }).then(
+        () => process.stdout.write('', () => process.exit(0)),
+        error => {
+            process.stderr.write(`[runtime] ${error instanceof Error ? error.message : String(error)}\n`);
             process.exit(1);
         }
     );

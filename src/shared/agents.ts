@@ -1,5 +1,5 @@
 import { promptText } from './prompt-text';
-import { MCP_SERVER_NAME, MCP_TOKEN_ENV, opencodeMcpServers } from './mcp';
+import { MCP_SERVER_NAME, MCP_STDIO_ARGS, MCP_TOKEN_ENV, opencodeMcpServers, opencodeStdioMcpServers } from './mcp';
 
 /**
  * The state of an agent in a terminal session.
@@ -416,11 +416,13 @@ export function shellQuote(value: string): string {
  * Returns the inline opencode config (the OPENCODE_CONFIG_CONTENT variable) that loads ShipWarden's plugin.
  * opencode adds the plugins of all config files together, so the user's own plugins and settings stay the same.
  * `pluginPath` is the absolute path of the plugin file.
- * With `mcpUrl`, the config also adds the ShipWarden MCP server. opencode merges `mcp` of all config files by the
+ * With `mcp` (the URL, or the server of the session), the config also adds the ShipWarden MCP server. opencode merges `mcp` of all config files by the
  * server name, so the user's own MCP servers stay.
  */
-export function opencodeHookConfig(pluginPath: string, mcpUrl?: string): string {
-    return JSON.stringify({ plugin: [`file://${encodeURI(pluginPath)}`], ...(mcpUrl ? { mcp: opencodeMcpServers(mcpUrl) } : {}) });
+export function opencodeHookConfig(pluginPath: string, mcp?: string | AgentMcpServer): string {
+    const server = typeof mcp === 'string' ? { url: mcp } : mcp;
+    const servers = server ? ('command' in server ? opencodeStdioMcpServers(server.command) : opencodeMcpServers(server.url)) : undefined;
+    return JSON.stringify({ plugin: [`file://${encodeURI(pluginPath)}`], ...(servers ? { mcp: servers } : {}) });
 }
 
 /**
@@ -478,6 +480,24 @@ export function codexMcpArgs(url: string): string {
 }
 
 /**
+ * Returns the Codex options that add the stdio ShipWarden MCP server of an SSH host, quoted for a POSIX shell. `command`
+ * is the full path of `swr` on the host. Codex gives the server only the variables of `env_vars`, so the token goes from
+ * the environment of the session to the server. The token is not in the command line.
+ */
+export function codexStdioMcpArgs(command: string): string {
+    const prefix = `mcp_servers.${MCP_SERVER_NAME}`;
+    const list = (values: readonly string[]) => `[${values.map(tomlString).join(',')}]`;
+    return [`${prefix}.command=${tomlString(command)}`, `${prefix}.args=${list(MCP_STDIO_ARGS)}`, `${prefix}.env_vars=${list([MCP_TOKEN_ENV])}`]
+        .map(value => `-c ${shellQuote(value)}`)
+        .join(' ');
+}
+
+/** Returns the Codex options of the ShipWarden MCP server of a session. */
+function codexServerArgs(mcp: AgentMcpServer): string {
+    return 'command' in mcp ? codexStdioMcpArgs(mcp.command) : codexMcpArgs(mcp.url);
+}
+
+/**
  * Returns the agent that wrote a transcript ("transcript_path" of the hooks), from the file name.
  * Codex names its session files `rollout-<time>-<id>.jsonl`. Claude Code names its files `<session ID>.jsonl`.
  * The chat reads both kinds. Only a Claude Code transcript has the pins and the resume of a session.
@@ -512,17 +532,19 @@ export interface HookSettingsPaths {
     opencode: string;
 }
 
-/** The ShipWarden MCP server of an agent session. */
-export interface AgentMcpServer {
-    /** The URL of the MCP endpoint. */
-    url: string;
+/**
+ * The ShipWarden MCP server of an agent session. A local agent gets the URL of the HTTP server. An agent on an SSH host
+ * gets `command`: the full path of `swr` on the host. It starts `swr mcp`, a stdio server that sends the messages to
+ * the app (`docs/ssh-hosts-design.md`, section 7).
+ */
+export type AgentMcpServer = ({ url: string } | { command: string }) & {
     /**
      * The private config file of the session. Claude Code gets it with --mcp-config. Gemini CLI gets it as its system
      * defaults file, in place of the hook settings file. Codex and opencode get no file. They read the token from the
-     * environment of the session (MCP_TOKEN_ENV).
+     * environment of the session (MCP_TOKEN_ENV). The file of an agent on an SSH host is on the host.
      */
     configFile?: string;
-}
+};
 
 /**
  * Adds ShipWarden's hook settings to an agent command when the agent is Claude Code, Codex, Gemini CLI or opencode.
@@ -538,12 +560,12 @@ export function withAgentHooks(command: string, paths: HookSettingsPaths, mcp?: 
             return `${command.trim()} --settings ${shellQuote(paths.claude)}${mcpConfig}`;
         }
         case 'codex':
-            return `${command.trim()} ${codexHookArgs(paths.codex)}${mcp ? ` ${codexMcpArgs(mcp.url)}` : ''}`;
+            return `${command.trim()} ${codexHookArgs(paths.codex)}${mcp ? ` ${codexServerArgs(mcp)}` : ''}`;
         case 'gemini':
             return `GEMINI_CLI_SYSTEM_DEFAULTS_PATH=${shellQuote(mcp?.configFile ?? paths.gemini)} ${command.trim()}`;
         case 'opencode': {
             const standalone = opencodeStandalone && !/(^|\s)--(standalone|server)(\s|=|$)/.test(command) ? ' --standalone' : '';
-            return `OPENCODE_CONFIG_CONTENT=${shellQuote(opencodeHookConfig(paths.opencode, mcp?.url))} ${command.trim()}${standalone}`;
+            return `OPENCODE_CONFIG_CONTENT=${shellQuote(opencodeHookConfig(paths.opencode, mcp))} ${command.trim()}${standalone}`;
         }
         default:
             return command;

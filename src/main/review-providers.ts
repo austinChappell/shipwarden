@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { azureRepoOf, azureRepoRef, parseAzureRemote } from '@shared/azure-devops';
 import { bitbucketRepoOf, bitbucketRepoRef, parseBitbucketRemote } from '@shared/bitbucket';
 import type { DashboardPullRequests, PipelineApprovalItem, PipelineApprovalTarget, PullRequestCommentItem } from '@shared/dashboard';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { giteaHostOf, giteaRepoOf, giteaRepoRef, normalizeGiteaUrl, parseGiteaRemote, parseServerVersion, remoteServerGuess } from '@shared/gitea';
 import { gitlabHostOf, gitlabRepoOf, gitlabRepoRef, normalizeGitLabUrl, parseGitLabRemote, topGroupOf } from '@shared/gitlab';
 import {
@@ -154,6 +155,16 @@ export class ReviewProviders {
     private readonly remotes = new Map<string, Promise<string>>();
     /** Runs git on the host of a worktree. */
     private readonly git: RunGit;
+    /**
+     * The git of the provider services. For a worktree on an SSH host, it reads the "origin" remote from the cache of
+     * `remoteOf`, and runs the other commands with `git`. A process on the host can change the remote. So all services and
+     * the check of the repository (`HostRepos`) must use the same read, else a tool can use a repository that the user did
+     * not approve.
+     */
+    private readonly serviceGit: RunGit = (root, args) =>
+        isRemoteWorkspacePath(root) && args.length === 3 && args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin'
+            ? this.remoteOf(root)
+            : this.git(root, args);
     /** The GitHub CLI account of each GitHub provider, for the token of its client. */
     private readonly accounts = new Map<string, string | undefined>();
     /** The username of each Bitbucket provider, for the Basic auth of its client. */
@@ -723,7 +734,7 @@ export class ReviewProviders {
             // The client reads the account at each new token, so a change of the account applies after `reset`.
             this.accounts.set(id, provider.cliAccount);
             const client = new GitHubClient({ ready: this.options.ready, savedToken, cliAccount: () => this.accounts.get(id) });
-            const service = new GitHubService(client, this.git);
+            const service = new GitHubService(client, this.serviceGit);
             const repoOf = async (target: RepoTarget): Promise<RepoRef> => {
                 if (typeof target === 'object' && target && typeof target.owner === 'string' && typeof target.name === 'string') {
                     return { owner: target.owner, name: target.name };
@@ -738,19 +749,23 @@ export class ReviewProviders {
         } else if (provider.kind === 'gitlab') {
             const baseUrl = provider.baseUrl;
             const client = new GitLabClient({ ready: this.options.ready, savedToken, baseUrl: () => baseUrl });
-            runtime = { kind: 'gitlab', client, host: new GitLabService(client, root => this.remoteOf(root), this.git) };
+            runtime = { kind: 'gitlab', client, host: new GitLabService(client, root => this.remoteOf(root), this.serviceGit) };
         } else if (provider.kind === 'gitea') {
             const baseUrl = provider.baseUrl;
             const client = new GiteaClient({ ready: this.options.ready, savedToken, baseUrl: () => baseUrl });
-            runtime = { kind: 'gitea', client, host: new GiteaService(client, root => this.remoteOf(root), this.git) };
+            runtime = { kind: 'gitea', client, host: new GiteaService(client, root => this.remoteOf(root), this.serviceGit) };
         } else if (provider.kind === 'bitbucket') {
             // The client reads the username at each new token, so a change of the username applies after `reset`.
             this.usernames.set(id, provider.username);
             const client = new BitbucketClient({ ready: this.options.ready, savedToken, username: () => this.usernames.get(id) });
-            runtime = { kind: 'bitbucket', client, host: new BitbucketService(client, root => this.remoteOf(root), this.git) };
+            runtime = { kind: 'bitbucket', client, host: new BitbucketService(client, root => this.remoteOf(root), this.serviceGit) };
         } else {
             const client = new AzureDevOpsClient({ ready: this.options.ready, savedToken });
-            runtime = { kind: 'azure', client, host: new AzureDevOpsService(client, root => this.git(root, ['remote', 'get-url', 'origin']), this.git) };
+            runtime = {
+                kind: 'azure',
+                client,
+                host: new AzureDevOpsService(client, root => this.serviceGit(root, ['remote', 'get-url', 'origin']), this.serviceGit)
+            };
         }
         this.runtimes.set(id, runtime);
         return runtime;

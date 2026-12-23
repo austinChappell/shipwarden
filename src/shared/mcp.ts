@@ -1,5 +1,6 @@
 import type { BranchStatus, PullRequest, PullRequestChange, RepoRef, ReviewEvent } from './github';
 import { isOpApproval, opApprovalTitle } from './ops';
+import { isRemoteWorkspacePath } from './workspace-path';
 
 /**
  * The ShipWarden MCP server: the tools that agents can call, and the approvals of the write tools.
@@ -83,7 +84,8 @@ export function normalizeApprovals(value: unknown): McpApprovals {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
     const result: McpApprovals = {};
     for (const [worktree, tools] of Object.entries(value as Record<string, unknown>)) {
-        if (!worktree.startsWith('/') || !Array.isArray(tools)) continue;
+        // A worktree on an SSH host has a sw-ssh:// path.
+        if (!(worktree.startsWith('/') || isRemoteWorkspacePath(worktree)) || !Array.isArray(tools)) continue;
         const valid = [...new Set(tools.filter((tool): tool is ApprovalTool => typeof tool === 'string' && isApprovalTool(tool)))];
         if (valid.length > 0) result[worktree] = valid.sort();
     }
@@ -139,6 +141,26 @@ export interface McpWatch {
  */
 export const MCP_TOKEN_ENV = 'SHIPWARDEN_MCP_TOKEN';
 
+/** A token stays valid for this time at most. An agent session that runs longer must start again. */
+export const MCP_TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The arguments of the stdio MCP server of an agent on an SSH host (`docs/ssh-hosts-design.md`, section 7). The agent
+ * starts `swr mcp`. It reads JSON-RPC lines on stdin and sends each message with the token to the app.
+ */
+export const MCP_STDIO_ARGS = ['mcp'] as const;
+
+/**
+ * Returns the MCP config that Claude Code gets with --mcp-config on an SSH host. `command` is the full path of `swr` on
+ * the host. The token is in the environment of the server.
+ */
+export function mcpStdioConfig(
+    command: string,
+    token: string
+): { mcpServers: Record<string, { type: 'stdio'; command: string; args: string[]; env: Record<string, string> }> } {
+    return { mcpServers: { [MCP_SERVER_NAME]: { type: 'stdio', command, args: [...MCP_STDIO_ARGS], env: { [MCP_TOKEN_ENV]: token } } } };
+}
+
 /**
  * Returns the MCP config that Claude Code gets with --mcp-config. The server uses the Streamable HTTP transport.
  * The token in the header identifies the session and its worktree.
@@ -155,10 +177,23 @@ export function mcpConfig(url: string, token: string): { mcpServers: Record<stri
  * `httpUrl` selects the Streamable HTTP transport.
  */
 export function geminiMcpSettings(hookSettings: unknown, url: string, token: string): Record<string, unknown> {
+    return withGeminiServer(hookSettings, { httpUrl: url, headers: { Authorization: `Bearer ${token}` } });
+}
+
+/**
+ * Returns the Gemini CLI settings of an agent session on an SSH host: the hook settings and the stdio MCP server.
+ * `command` is the full path of `swr` on the host. The token is in the environment of the server.
+ */
+export function geminiStdioMcpSettings(hookSettings: unknown, command: string, token: string): Record<string, unknown> {
+    return withGeminiServer(hookSettings, { command, args: [...MCP_STDIO_ARGS], env: { [MCP_TOKEN_ENV]: token } });
+}
+
+/** Adds the ShipWarden MCP server to a copy of the Gemini CLI settings. */
+function withGeminiServer(hookSettings: unknown, server: Record<string, unknown>): Record<string, unknown> {
     const settings: Record<string, unknown> =
         hookSettings && typeof hookSettings === 'object' && !Array.isArray(hookSettings) ? { ...(hookSettings as Record<string, unknown>) } : {};
     const servers = settings.mcpServers && typeof settings.mcpServers === 'object' && !Array.isArray(settings.mcpServers) ? settings.mcpServers : {};
-    settings.mcpServers = { ...servers, [MCP_SERVER_NAME]: { httpUrl: url, headers: { Authorization: `Bearer ${token}` } } };
+    settings.mcpServers = { ...servers, [MCP_SERVER_NAME]: server };
     return settings;
 }
 
@@ -168,6 +203,16 @@ export function geminiMcpSettings(hookSettings: unknown, url: string, token: str
  */
 export function opencodeMcpServers(url: string): Record<string, unknown> {
     return { [MCP_SERVER_NAME]: { type: 'remote', url, enabled: true, headers: { Authorization: `Bearer {env:${MCP_TOKEN_ENV}}` } } };
+}
+
+/**
+ * Returns the `mcp` value of the inline opencode config on an SSH host. opencode starts `swr mcp` (`command` is the
+ * full path of `swr`), and gives it the token from the environment of the session.
+ */
+export function opencodeStdioMcpServers(command: string): Record<string, unknown> {
+    return {
+        [MCP_SERVER_NAME]: { type: 'local', command: [command, ...MCP_STDIO_ARGS], enabled: true, environment: { [MCP_TOKEN_ENV]: `{env:${MCP_TOKEN_ENV}}` } }
+    };
 }
 
 /**

@@ -1,5 +1,13 @@
 import { posix } from 'path';
-import { createMessageConnection, ParameterStructures, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
+import {
+    createMessageConnection,
+    ParameterStructures,
+    StreamMessageReader,
+    StreamMessageWriter,
+    type CancellationToken,
+    type MessageConnection
+} from 'vscode-jsonrpc/node';
+import type { HookAgent } from '@shared/agents';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
 import type { Checkpoint, CheckpointMeta } from '@shared/checkpoints';
 import type { CliResponse } from '@shared/cli';
@@ -17,13 +25,15 @@ import {
     checkpointMethod,
     MAX_RESULT_BYTES,
     maxSocketPathBytes,
+    McpConfigMethods,
     RelayMethods,
     runtimeSocketFolder,
     WORKTREE_METHODS,
     worktreeMethod,
     type RelayCliParams,
     type RelayMcpParams,
-    type RuntimeHello
+    type RuntimeHello,
+    type RuntimeMcpConfig
 } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
@@ -113,12 +123,22 @@ export interface SshWorkspaceHostOptions {
      * agent. Undefined when agent forwarding is off: the sessions then get no agent.
      */
     agentKey?: string;
+    /**
+     * The stable ID of the app and the host entry (`<install ID>:<entry ID>`). Each `hello` sends it, also the `hello`
+     * of an outdated daemon. So the runtime sends the MCP messages of a token to the entry that issued the token.
+     */
+    appId?: string;
     /** Records the host of each session. */
     router?: TerminalRouter;
     /** The state of the old host that this host replaces. */
     carryOver?: HostCarryOver;
     /** Only the tests change it. */
     timing?: Partial<HostTiming>;
+    /**
+     * Handles one MCP message of an agent on the host (`McpHost.relay`). Returns the JSON-RPC answer, or undefined for a
+     * notification. The signal aborts when the agent goes away or when the link drops.
+     */
+    mcp?(token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
 }
 
 /** Rejects when the promise does not settle in time. */
@@ -683,6 +703,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     buildId: socket.buildId,
                     channel,
                     token,
+                    ...(this.options.appId ? { appId: this.options.appId } : {}),
                     events: this.hostEvents,
                     relay: connection => this.listenRelay(connection),
                     onClosed: closed => this.outdated.delete(closed)
@@ -835,12 +856,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
-     * The params of each `hello`: the token, and the agent key when agent forwarding is on. With the key, git on the host
-     * uses the forwarded SSH agent, for example for `git push`.
+     * The params of each `hello`: the token, the app ID, and the agent key when agent forwarding is on. With the key, git
+     * on the host uses the forwarded SSH agent, for example for `git push`.
      */
     private helloParams(): PtyHostHelloParams {
-        const { agentKey } = this.options;
-        return agentKey ? { token: this.token, agentKey } : { token: this.token };
+        const { agentKey, appId } = this.options;
+        return { token: this.token, ...(appId ? { appId } : {}), ...(agentKey ? { agentKey } : {}) };
     }
 
     /**
@@ -849,19 +870,54 @@ export class SshWorkspaceHost implements WorkspaceHost {
      * The client of the connection calls `listen` later.
      */
     private listenRelay(connection: MessageConnection): void {
-        connection.onRequest(RelayMethods.mcp, (params: RelayMcpParams) => this.relayMcp(params));
+        connection.onRequest(RelayMethods.mcp, (params: RelayMcpParams, cancel: CancellationToken) => this.relayMcp(params, cancel, connection));
         connection.onRequest(RelayMethods.cli, (params: RelayCliParams): unknown => this.relayCli(params));
     }
 
     /**
-     * Answers a `relay/mcp` request with a fixed test result: a JSON-RPC error. The MCP server of the app gets the
-     * message in a later change. A notification (a message without an ID) gets no answer.
+     * Gives a `relay/mcp` request to the MCP server of the app, with the token of the session. A notification gets null.
+     * When the agent goes away, the runtime cancels the request, and the tool stops its work. When the link drops, the
+     * tool stops too, for example a write tool that waits for an approval. The runtime then gives the agent the "not
+     * connected" error, so the change must not occur after an approval.
      */
-    private relayMcp(params: RelayMcpParams): unknown {
+    private async relayMcp(params: RelayMcpParams, cancel: CancellationToken, connection: MessageConnection): Promise<unknown> {
         const message = params?.message;
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        const listeners = [cancel.onCancellationRequested(abort), connection.onClose(abort), connection.onDispose(abort)];
+        if (cancel.isCancellationRequested) abort();
+        try {
+            const answer = this.options.mcp
+                ? await this.options.mcp(typeof params?.token === 'string' ? params.token : '', message, controller.signal)
+                : this.mcpUnavailable(message);
+            return answer ?? null;
+        } finally {
+            listeners.forEach(listener => listener.dispose());
+        }
+    }
+
+    /** The answer to an MCP message when the app has no MCP server for the host. A notification gets no answer. */
+    private mcpUnavailable(message: unknown): unknown {
         const id = message && typeof message === 'object' && 'id' in message ? (message as { id: unknown }).id : undefined;
-        if (id === undefined || id === null) return null;
-        return { jsonrpc: '2.0', id, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${this.options.name}" yet.` } };
+        if (id === undefined || id === null) return undefined;
+        return { jsonrpc: '2.0', id, error: { code: -32601, message: `The ShipWarden MCP tools are not available on the host "${this.options.name}".` } };
+    }
+
+    /**
+     * Writes the MCP config file of a new agent session on the host (`docs/ssh-hosts-design.md`, section 7). The file has
+     * mode 0600 and the full path of `swr`.
+     * @throws An `Error` when the host is not connected.
+     */
+    async writeMcpConfig(agent: HookAgent, token: string): Promise<RuntimeMcpConfig> {
+        return (await this.request(McpConfigMethods.write, [{ agent, token }])) as RuntimeMcpConfig;
+    }
+
+    /**
+     * Removes the MCP config file of a session on the host.
+     * @throws An `Error` when the host is not connected.
+     */
+    async removeMcpConfig(configFile: string): Promise<void> {
+        await this.request(McpConfigMethods.remove, [configFile]);
     }
 
     /** Answers a `relay/cli` request with a fixed test result. The CLI server of the app gets the request in a later change. */

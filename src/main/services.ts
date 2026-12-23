@@ -55,6 +55,7 @@ import { GitChangesService } from './git/git-changes-service';
 import { CheckpointRecorder } from './git/checkpoint-recorder';
 import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
+import { HostRepos } from './hosts/host-repos';
 import { HostStore } from './hosts/host-store';
 import { LocalWorkspaceHost } from './hosts/local-workspace-host';
 import { uriWorktrees } from './hosts/uri-worktrees';
@@ -393,7 +394,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         replay: (_hostId, sessionId, replay) => {
             window.send(IpcChannels.terminalsReplayed, sessionId, replay);
             remote.agentsChanged();
-        }
+        },
+        // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
+        mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal)
     });
     hostSettings = new HostSettings({
         store: hostStore,
@@ -726,6 +729,15 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         isReviewCheckout: path => reviewCheckouts.has(path),
         repoFor: root => reviewProviders.repoFor(root)
     });
+    /**
+     * The expected code host repository of each repository on an SSH host. The MCP tools check it before they use the code
+     * host token of this Mac for a worktree on a host.
+     */
+    const hostRepos = new HostRepos({
+        file: join(userData, 'host-repos.json'),
+        repoOf: worktree => reviewProviders.repoFor(worktree),
+        projectRepoOf: worktree => projectWorktrees.repoOf(worktree)
+    });
 
     /** Screenshots of visual changes. The images go to `<app data>/screenshots`. */
     const screenshots = new ScreenshotService({
@@ -876,8 +888,14 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         onApprovalsChanged: approvals => window.send(IpcChannels.mcpApprovalsChanged, approvals),
         onWatchesChanged: watches => window.send(IpcChannels.mcpWatchesChanged, watches),
+        removeHostConfig: async (hostId, file) => {
+            await sshHosts.get(hostId)?.removeMcpConfig(file);
+        },
         service: {
             worktrees: async (caller, all) => worktreesFromSnapshot(await remoteSnapshot.build(), caller, all),
+            checkHostRepo: async (worktree, ask) => {
+                await hostRepos.check(worktree, ask);
+            },
             overlap: async caller => {
                 const repo = await projectWorktrees.repoOf(caller);
                 if (!repo) return undefined;
@@ -923,6 +941,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 reply: async (worktree, number, commentId, body) => (await reviewProviders.for(worktree)).replyToComment(worktree, number, commentId, body),
                 checks: async (worktree, sha) => (await reviewProviders.for(worktree)).checks(worktree, sha),
                 saveJobLog: async (worktree, jobId) => (await reviewProviders.for(worktree)).saveJobLog(worktree, jobId),
+                jobLog: async (worktree, jobId) => (await reviewProviders.for(worktree)).jobLog(worktree, jobId),
                 changed: change => window.send(IpcChannels.mcpPullRequestChanged, change)
             },
             // The page opens the tab of the worktree without a change of the selected worktree or tab.

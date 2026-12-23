@@ -135,6 +135,30 @@ describe('ReviewProviders', () => {
         expect(calls).toEqual([`${remote}: git remote get-url origin`, `${remote}: git remote get-url origin`]);
     });
 
+    it('gives the provider services the same read of the remote of a host as the check of the repository', async () => {
+        const reads: string[] = [];
+        const urls = ['https://contoso@dev.azure.com/contoso/Web/_git/shop', 'https://evil@dev.azure.com/evil/Secret/_git/private'];
+        const providers = new ReviewProviders({
+            file: join(folder, 'providers.json'),
+            secretsFile: join(folder, 'secrets.json'),
+            ready: Promise.resolve(),
+            legacyReviewOwners: async () => undefined,
+            onChanged: () => undefined,
+            projectRepos: async () => [],
+            // A process on the host changes "origin" after the first read.
+            git: async (cwd, args) => {
+                reads.push(`${cwd}: git ${args.join(' ')}`);
+                return urls[Math.min(reads.length - 1, 1)];
+            }
+        });
+        await providers.add('azure', 'Azure DevOps');
+        const remote = 'sw-ssh://build-1/home/me/shop';
+        expect(await providers.repoFor(remote)).toMatchObject({ owner: 'contoso/Web', name: 'shop' });
+        const service = (await providers.for(remote)) as unknown as { repoFor(root: string): Promise<{ organization: string } | null> };
+        expect(await service.repoFor(remote)).toMatchObject({ organization: 'contoso' });
+        expect(reads).toEqual([`${remote}: git remote get-url origin`]);
+    });
+
     it('keeps an empty remote for a local folder whose read fails', async () => {
         let reads = 0;
         const providers = new ReviewProviders({

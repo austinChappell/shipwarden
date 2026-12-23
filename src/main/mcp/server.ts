@@ -1,9 +1,16 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import { MCP_PATH } from '@shared/mcp';
-import { handleMessage, isNotification, RpcError, SUPPORTED_PROTOCOL_VERSIONS, type ServerInfo, type ToolHost } from './protocol';
+import { remoteHostOf } from '@shared/workspace-path';
+import { handleMessage, isNotification, RpcError, SUPPORTED_PROTOCOL_VERSIONS, type RpcResponse, type ServerInfo, type ToolHost } from './protocol';
 
 const MAX_BODY_BYTES = 1024 * 1024;
+
+/** The error of a token that is not valid. */
+export const INVALID_TOKEN = 'The token is not valid. Start the agent again in ShipWarden.';
+
+/** The JSON-RPC error code of a token that is not valid, in the answer to a relayed message. */
+export const INVALID_TOKEN_CODE = -32001;
 
 export interface McpServerOptions {
     /** Returns the worktree and the session of a token, or undefined for a token that is not valid. */
@@ -114,12 +121,7 @@ export class McpHttpServer {
         const token = bearerToken(request.headers.authorization);
         const identity = token ? await this.options.identify(token) : undefined;
         if (!identity) {
-            sendJson(
-                response,
-                401,
-                { error: token ? 'The token is not valid. Start the agent again in ShipWarden.' : 'The request has no bearer token.' },
-                { 'WWW-Authenticate': 'Bearer realm="shipwarden"' }
-            );
+            sendJson(response, 401, { error: token ? INVALID_TOKEN : 'The request has no bearer token.' }, { 'WWW-Authenticate': 'Bearer realm="shipwarden"' });
             return;
         }
         if (request.method !== 'POST') {
@@ -150,24 +152,50 @@ export class McpHttpServer {
             sendJson(response, 400, { jsonrpc: '2.0', id: null, error: { code: RpcError.parse, message: 'The body is not valid JSON.' } });
             return;
         }
-        if (isNotification(message)) {
-            this.notification(token, message as { method: string; params?: { requestId?: unknown } });
-        }
-        const id = (message as { id?: unknown } | null)?.id;
-        const key = `${token}\0${String(id)}`;
         const controller = new AbortController();
         // A client that closes the connection does not want the answer. The tool stops its work.
         response.on('close', () => {
             if (!response.writableFinished) controller.abort();
         });
+        const answer = await this.run(token, identity, message, controller);
+        if (!answer) {
+            response.writeHead(202).end();
+            return;
+        }
+        sendJson(response, answer.error && answer.id === null ? 400 : 200, answer);
+    }
+
+    /**
+     * Handles one message that `swr mcp` on an SSH host sent through the relay of the runtime
+     * (`docs/ssh-hosts-design.md`, section 7). The token identifies the session, as the bearer token of an HTTP request.
+     * The worktree of the token must be on the host that relayed the message. So the token of a local session or of
+     * another host is not valid here. Returns the answer, or undefined for a notification. The signal stops the tool
+     * when the agent goes away.
+     */
+    async handleRelayed(hostId: string, token: string, message: unknown, signal?: AbortSignal): Promise<RpcResponse | undefined> {
+        const found = token ? await this.options.identify(token) : undefined;
+        const identity = found && remoteHostOf(found.worktree) === hostId ? found : undefined;
+        if (!identity) {
+            const id = (message as { id?: unknown } | null)?.id;
+            if (typeof id !== 'string' && typeof id !== 'number') return undefined;
+            return { jsonrpc: '2.0', id, error: { code: INVALID_TOKEN_CODE, message: token ? INVALID_TOKEN : 'The message has no MCP token.' } };
+        }
+        const controller = new AbortController();
+        if (signal?.aborted) controller.abort();
+        signal?.addEventListener('abort', () => controller.abort(), { once: true });
+        return this.run(token, identity, message, controller);
+    }
+
+    /** Runs one message of a client with a valid token. A "notifications/cancelled" stops a call of the same token. */
+    private async run(token: string, identity: TokenIdentity, message: unknown, controller: AbortController): Promise<RpcResponse | undefined> {
+        if (isNotification(message)) {
+            this.notification(token, message as { method: string; params?: { requestId?: unknown } });
+        }
+        const id = (message as { id?: unknown } | null)?.id;
+        const key = `${token}\0${String(id)}`;
         if (id !== undefined) this.running.set(key, controller);
         try {
-            const answer = await handleMessage(message, { ...identity, signal: controller.signal }, this.options.tools, this.options.info);
-            if (!answer) {
-                response.writeHead(202).end();
-                return;
-            }
-            sendJson(response, answer.error && answer.id === null ? 400 : 200, answer);
+            return await handleMessage(message, { ...identity, signal: controller.signal }, this.options.tools, this.options.info);
         } finally {
             if (this.running.get(key) === controller) this.running.delete(key);
         }

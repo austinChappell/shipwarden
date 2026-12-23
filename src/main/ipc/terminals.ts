@@ -11,7 +11,7 @@ import { onlyStrings, terminalCommand } from './args';
 import { ScreenMirror } from '../remote/screen-mirror';
 import { chatTranscriptRoots, readTranscript } from '../agents/transcript-reader';
 import { TranscriptWatcher } from '../agents/transcript-watcher';
-import { remoteSessionCommand } from '../hosts/remote-sessions';
+import { checkRemoteAgent, remoteSessionCommand } from '../hosts/remote-sessions';
 
 type TerminalIpcDependencies = Pick<
     Services,
@@ -54,10 +54,28 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
         const { host, path } = hosts.resolve(options.cwd);
         if (host.id !== LOCAL_HOST) {
             // A session on an SSH host gets the hook files of the host. The runtime adds the environment of the host, so
-            // the environment of this Mac does not go to the host. The MCP server comes in phase 5.
+            // the environment of this Mac does not go to the host. Only the MCP token of the session goes to the host.
             const facts = await deps.hostAgents(host.id);
-            const { command, reportsAgentState } = remoteSessionCommand(options, { name: facts?.name ?? host.id, home: host.home, agents: facts?.agents });
-            const session = await host.terminals.create({ ...options, command, reportsAgentState }, {});
+            const sessionHost = { name: facts?.name ?? host.id, home: host.home, agents: facts?.agents };
+            checkRemoteAgent(options, sessionHost);
+            const ssh = deps.sshHosts.get(host.id);
+            // An agent tab gets the stdio MCP server, with a token for its sw-ssh:// worktree. The runtime writes the
+            // config file on the host. A failure only leaves out the server.
+            const issued =
+                options.isAgent && ssh
+                    ? await deps.mcp
+                          .issueStdio(options.command, options.worktreePath, { id: host.id, writeConfig: (agent, token) => ssh.writeMcpConfig(agent, token) })
+                          .catch(error => {
+                              console.warn(
+                                  `[mcp] No MCP config for the new agent on "${sessionHost.name}": ${error instanceof Error ? error.message : String(error)}`
+                              );
+                              return undefined;
+                          })
+                    : undefined;
+            const { command, reportsAgentState } = remoteSessionCommand(options, sessionHost, issued?.mcp);
+            // Codex and opencode give the token from the environment to `swr mcp`, so the token is not in the command line.
+            const session = await host.terminals.create({ ...options, command, reportsAgentState }, issued ? { [MCP_TOKEN_ENV]: issued.token } : {});
+            if (issued) void deps.mcp.bindSession(issued.id, session.id).catch(() => undefined);
             terminalSizes.set(session.id, { cols: options.cols, rows: options.rows });
             remote.agentsChanged();
             return session;

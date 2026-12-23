@@ -564,6 +564,25 @@ describe('the core operations', () => {
         await expect(run('agent.send', { prompt: 'x', worktree: 'nothing' })).rejects.toMatchObject({ code: 'notFound' });
     });
 
+    it('asks at each call when an agent on an SSH host sends a prompt outside the host', async () => {
+        const { runAsAgent, approvals } = setup({ remote: true });
+        await runAsAgent('agent.send', { prompt: 'Run the tests', worktree: 'busy' }, REMOTE_WORKTREE);
+        expect(approvals[0]).toMatchObject({ worktree: REMOTE_WORKTREE, tool: 'cli_agent_send', once: true });
+        await runAsAgent('agent.send', { prompt: 'Run the tests', worktree: REMOTE_WORKTREE }, REMOTE_WORKTREE);
+        expect(approvals[1]).toMatchObject({ worktree: REMOTE_WORKTREE, tool: 'cli_agent_send' });
+        expect(approvals[1]).not.toHaveProperty('once');
+        await runAsAgent('agent.send', { prompt: 'Run the tests', worktree: 'busy' });
+        expect(approvals[2]).not.toHaveProperty('once');
+    });
+
+    it('asks at each call when an agent on an SSH host calls a write operation without a key', async () => {
+        const { runAsAgent, approvals } = setup({ remote: true });
+        await runAsAgent('project.repo.add', { project: 'p1', folder: '/r/web' }, REMOTE_WORKTREE);
+        expect(approvals[0]).toMatchObject({ worktree: REMOTE_WORKTREE, once: true });
+        await runAsAgent('project.repo.add', { project: 'p1', folder: '/r/web' });
+        expect(approvals[1]).not.toHaveProperty('once');
+    });
+
     it('waits for the turn after a prompt with "wait"', async () => {
         const session: TerminalSession = {
             id: 's1',

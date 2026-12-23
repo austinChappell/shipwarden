@@ -175,10 +175,12 @@ describe('HostRuntimeStore', () => {
     it('reads only the checked manifest at the next start of the app', async () => {
         const { archive, manifest } = makePackage();
         const first = await store(fakeGitHub(archive, manifest.buildId).fetch).get('x64');
-        // Damage the package, but keep its size and its time. A full read would fail and download again.
+        // Damage the package, but keep its size and an older time. A full read would fail and download again. The time is
+        // 1 second earlier: a Date has only milliseconds, so the old time can come back newer than the trust record.
         const { mtime, size } = statSync(first.path);
         writeFileSync(first.path, Buffer.alloc(size, 'x'));
-        utimesSync(first.path, mtime, mtime);
+        const older = new Date(mtime.getTime() - 1000);
+        utimesSync(first.path, older, older);
         const noDownload = (async () => {
             throw new Error('The store must not download.');
         }) as typeof fetch;

@@ -7,8 +7,12 @@ import { MAX_RELAY_LINE_BYTES, RELAY_NOT_CONNECTED, RelayMethods, type RelayCliP
 export interface RelayServerOptions {
     /** The relay socket (`relaySocketPath`). Its folder must have mode 0700. */
     socketPath: string;
-    /** Returns the connection of the app that gets the relay requests, or undefined when no app is connected. */
-    app(): MessageConnection | undefined;
+    /**
+     * Returns the connection of the app that gets a relay request, or undefined when that app is not connected. A
+     * `relay/mcp` request gives the MCP token: only the app that issued the token can check it. A `relay/cli` request
+     * gives no token.
+     */
+    app(mcpToken?: string): MessageConnection | undefined;
 }
 
 /** The errors of vscode-jsonrpc when the link to the app drops before the answer. */
@@ -27,8 +31,9 @@ function messageOf(error: unknown): string {
  * The relay socket of the runtime (`docs/ssh-hosts-design.md`, sections 7 and 10). The agents on the host use it to
  * reach the MCP server and the CLI server of the app. Each connection carries one request line and one answer line,
  * both JSON, as the CLI server of the app:
- * - A line with `relay: "mcp"` (`RelayMcpLine`) goes to the app as `relay/mcp`. The answer is a `RelayMcpAnswer`.
- * - Each other line goes to the app as `relay/cli`. The answer is the `CliResponse` of the app.
+ * - A line with `relay: "mcp"` (`RelayMcpLine`) goes to the app that issued its token, as `relay/mcp`. The answer is a
+ *   `RelayMcpAnswer`.
+ * - Each other line goes to the newest app as `relay/cli`. The answer is the `CliResponse` of the app.
  *
  * The socket listens only on a Unix socket with mode 0600 in a folder with mode 0700. It opens no TCP port. The app
  * checks the tokens.
@@ -120,7 +125,7 @@ export class RelayServer {
         if (record.relay === 'mcp') {
             const params: RelayMcpParams = { token: typeof record.token === 'string' ? record.token : '', message: record.message ?? null };
             try {
-                const result = await this.send(RelayMethods.mcp, params, cancel);
+                const result = await this.send(RelayMethods.mcp, params, cancel, params.token);
                 return { ok: true, result: result ?? null };
             } catch (error) {
                 return {
@@ -142,8 +147,8 @@ export class RelayServer {
      * Sends a request to the app.
      * @throws An `Error` when no app is connected or when the link drops. A `ResponseError` when the app answers with an error.
      */
-    private async send(method: string, params: unknown, cancel: CancellationTokenSource): Promise<unknown> {
-        const app = this.options.app();
+    private async send(method: string, params: unknown, cancel: CancellationTokenSource, mcpToken?: string): Promise<unknown> {
+        const app = this.options.app(mcpToken);
         if (!app) throw new Error(RELAY_NOT_CONNECTED);
         return app.sendRequest(method, params, cancel.token);
     }

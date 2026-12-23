@@ -1,22 +1,28 @@
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 import { WORKER_WAIT_NOTICE_MS } from '@shared/coordinator';
 import type { Plan } from '@shared/plans';
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/settings';
 import { DEFAULT_QUEUE_SETTINGS, type QueueState } from '@shared/task-queue';
 import type { TerminalSession } from '@shared/terminal';
+import { PlanStore } from '../plans/plan-store';
 import { Coordinators, findAgent, findRepo, type CoordinatorSources } from './coordinators';
 
 const START = 1_000_000_000;
 
 /** Fake sources with a plan list in memory. Each test changes the parts that it needs. */
-function setup(options: { settings?: Partial<AppSettings>; queue?: QueueState; usage?: CoordinatorSources['usage'] } = {}) {
+function setup(
+    options: { settings?: Partial<AppSettings>; queue?: QueueState; usage?: CoordinatorSources['usage']; store?: CoordinatorSources['plans'] } = {}
+) {
     let plans: Plan[] = [];
     let sessions: TerminalSession[] = [];
     let now = START;
     let counter = 0;
     const sent: { sessionId: string; message: string }[] = [];
     const sources: CoordinatorSources = {
-        plans: {
+        plans: options.store ?? {
             list: async () => plans,
             change: async (id, change) => {
                 const next = change(plans.find(plan => plan.id === id));
@@ -102,6 +108,26 @@ describe('Coordinators', () => {
         const list = await test.coordinators.list('/repo');
         expect(list.workers).toEqual([expect.objectContaining({ worker_id: id, status: 'working', agentState: 'working' })]);
         expect(await test.coordinators.list('/other')).toEqual({ workers: [] });
+    });
+
+    it('saves a coordinator on an SSH host in the plan store', async () => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shipwarden-coordinators-'));
+        try {
+            const caller = 'sw-ssh://h1/home/me/wt';
+            const store = new PlanStore(path.join(dir, 'plans.json'));
+            const test = setup({ store, settings: { workerMaxDepth: 1 } });
+            const id = await test.startWorker(caller);
+            const [plan] = await new PlanStore(path.join(dir, 'plans.json')).list();
+            expect(plan.coordinator).toEqual({ worktree: caller, depth: 0, sessionId: 'coord' });
+            expect((await test.coordinators.list(caller)).workers).toEqual([expect.objectContaining({ worker_id: id })]);
+            // The worker counts for the depth limit.
+            await expect(test.coordinators.prepare({ worktree: '/repo-1' }, { task: 'More' })).rejects.toThrow('the limit is 1');
+            await test.coordinators.report('/repo-1', { summary: 'Done.', failed: false });
+            const [saved] = await store.list();
+            expect(saved.steps[0].status).toBe('done');
+        } finally {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
     });
 
     it('lets a worker start workers up to the depth limit', async () => {
