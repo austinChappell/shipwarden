@@ -1,6 +1,7 @@
 import type { CliResponse } from '@shared/cli';
 import type { CliRelayHost } from '../cli/cli-server';
 import type { HostConfig, HostConnectionState } from '@shared/hosts';
+import type { FilesChangedEvent } from '@shared/files';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import type { SshTarget } from './ssh-args';
@@ -31,6 +32,8 @@ export interface SshHostsOptions {
     mcp?(hostId: string, token: string, message: unknown, signal: AbortSignal): Promise<unknown>;
     /** Runs one request of the `shipwarden` command on a host (`SshWorkspaceHostOptions.cli`). */
     cli?(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse>;
+    /** Called when files change in a watched worktree of a host (`SshWorkspaceHostOptions.onFilesChanged`). */
+    onFilesChanged?(event: FilesChangedEvent): void;
     /** Only the tests change these. */
     transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
     watch?: typeof watchNetwork;
@@ -187,7 +190,8 @@ export class SshHosts {
             onSessions: sessions => this.options.onSessions?.(config.id, sessions),
             replay: (sessionId, replay) => this.options.replay?.(config.id, sessionId, replay),
             ...(mcp ? { mcp: (token, message, signal) => mcp(config.id, token, message, signal) } : {}),
-            ...(this.options.cli ? { cli: this.options.cli } : {})
+            ...(this.options.cli ? { cli: this.options.cli } : {}),
+            onFilesChanged: event => this.options.onFilesChanged?.(event)
         });
     }
 

@@ -28,6 +28,11 @@ export interface FilesChangedEvent {
     root: string;
     /** The folders that changed, relative to the root. An empty string is the root. */
     directories: string[];
+    /**
+     * A problem of the watch that the user can correct, for example the inotify limit of a Linux host. The watch then
+     * checks only the open folders at an interval.
+     */
+    warning?: string;
 }
 
 /** Sorts entries like Orca: folders first, then by name. The comparison ignores case. Dot files sort first. */

@@ -4,6 +4,7 @@ import { promisify } from 'util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AgentUpdate } from '@shared/agents';
 import type { HostConnectionState } from '@shared/hosts';
+import type { FilesChangedEvent } from '@shared/files';
 import type { TerminalReplay } from '@shared/terminal';
 import { runPreflight } from '../../src/main/hosts/preflight';
 import { installRuntime } from '../../src/main/hosts/runtime-install';
@@ -28,8 +29,8 @@ import { loadPackage } from './runtime-package';
 /**
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
- * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, the shipwarden command, and the
- * transcript readers on the host. It needs the runtime package (see
+ * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, the shipwarden command, the files of
+ * a worktree, and the transcript readers on the host. It needs the runtime package (see
  * runtime-install.test.ts).
  */
 
@@ -65,6 +66,7 @@ describe('SshWorkspaceHost on the plain test host', () => {
     const exits: [string, number][] = [];
     const replays: [string, TerminalReplay][] = [];
     const hostStates: HostConnectionState[] = [];
+    const filesChanged: ((event: FilesChangedEvent) => void)[] = [];
 
     // The CLI handler of the app, with one worktree: the home folder of the test user.
     const home: McpWorktree = { path: 'sw-ssh://docker/home/tester', name: 'tester', repo: 'sw-ssh://docker/home/tester', isMain: true, agents: [] };
@@ -123,7 +125,8 @@ describe('SshWorkspaceHost on the plain test host', () => {
             timing: { retryDelaysMs: [5000, 1000] },
             replay: (id, replay) => replays.push([id, replay]),
             onState: state => hostStates.push(state),
-            cli: (request, origin, signal) => cli.relay(request, origin, signal)
+            cli: (request, origin, signal) => cli.relay(request, origin, signal),
+            onFilesChanged: event => filesChanged.forEach(listener => listener(event))
         });
     });
 
@@ -416,6 +419,50 @@ describe('SshWorkspaceHost on the plain test host', () => {
         expect(missing.stderr).toContain(RELAY_NOT_CONNECTED);
         await host.start();
     }, 180_000);
+    it('reads, writes, searches, and watches the files of a worktree on the host, and refuses a path outside the root', async () => {
+        if (host.state !== 'connected') await host.start();
+        const changes: FilesChangedEvent[] = [];
+        filesChanged.push(event => changes.push(event));
+        const setup = await bulk.run(
+            `sh -c ${shellQuote(
+                [
+                    'set -e',
+                    'rm -rf /home/tester/files',
+                    'mkdir -p /home/tester/files/src',
+                    'cd /home/tester/files',
+                    'git init -q -b main',
+                    "printf 'export const needle = 1;\\n' > src/a.ts",
+                    // A file larger than the limit of the main channel. Its contents come on a second ssh command.
+                    "head -c 400000 /dev/zero | tr '\\0' y > big.txt"
+                ].join('; ')
+            )}`
+        );
+        expect(setup.code).toBe(0);
+        const uri = 'sw-ssh://docker/home/tester/files';
+
+        expect((await host.files.listDirectory(uri, '')).map(entry => entry.path)).toEqual(['src', 'big.txt']);
+        expect(await host.files.readFile(uri, 'src/a.ts')).toBe('export const needle = 1;\n');
+        await host.files.writeFile(uri, 'src/b.ts', 'export const other = 2;\n');
+        expect((await bulk.run('cat /home/tester/files/src/b.ts')).stdout).toBe('export const other = 2;\n');
+        expect((await host.files.searchContents(uri, 'NEEDLE')).matches).toEqual([{ path: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
+        expect((await host.files.readRange(uri, 'src/a.ts', 7, 5)).toString('utf8')).toBe('const');
+        expect(await host.files.readFile(uri, 'big.txt')).toBe('y'.repeat(400_000));
+        // The command removed the bulk file after the read.
+        expect((await bulk.run('ls -A /home/tester/.shipwarden/host/bulk')).stdout.trim()).toBe('');
+
+        // The watch of the runtime sends a change of an agent on the host, with the sw-ssh root of the worktree.
+        await host.files.watch(uri);
+        expect((await bulk.run('mkdir -p /home/tester/files/src/new && echo c > /home/tester/files/src/new/c.ts')).code).toBe(0);
+        await until(() => changes.some(event => event.root === uri && event.directories.includes('src')));
+        await until(() => changes.some(event => event.root === uri && event.directories.includes('src/new')));
+        await host.files.unwatch(uri);
+
+        // A path outside the worktree root fails on the host.
+        await expect(host.files.readFile(uri, '../.shipwarden/host/token')).rejects.toThrow('outside the worktree');
+        await expect(host.files.writeFile(uri, '../evil.txt', 'x')).rejects.toThrow('outside the worktree');
+        expect((await bulk.run('test -e /home/tester/evil.txt')).code).not.toBe(0);
+    }, 180_000);
+
     it('reads, watches, and resumes a transcript of an agent on the host', async () => {
         if (host.state !== 'connected') await host.start();
         const session = '1c9b47cc-a11d-4e49-a0f7-78590b290474';

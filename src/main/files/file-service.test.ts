@@ -3,7 +3,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FileService, parseGitGrep, resolveInside } from './file-service';
+import { FileService, MAX_RANGE_BYTES, parseGitGrep, resolveInside } from './file-service';
 
 describe('FileService', () => {
     let root: string;
@@ -83,6 +83,21 @@ describe('FileService', () => {
 
     it('does not open binary files', async () => {
         await expect(service.readFile(root, 'image.bin')).rejects.toThrow('binary');
+    });
+
+    it('reads a range of bytes, and refuses a range that is not valid or a link out of the worktree', async () => {
+        expect((await service.readRange(root, 'README.md', 2, 4)).toString('utf8')).toBe('Demo');
+        // A read after the end of the file gives fewer bytes.
+        expect((await service.readRange(root, 'image.bin', 2, 100)).toString('hex')).toBe('0200');
+        await expect(service.readRange(root, 'README.md', -1, 4)).rejects.toThrow('integers that are 0 or more');
+        await expect(service.readRange(root, 'README.md', 0, MAX_RANGE_BYTES + 1)).rejects.toThrow('at most');
+        await expect(service.readRange(root, '../secret', 0, 4)).rejects.toThrow('outside the worktree');
+        await expect(service.readRange(root, 'src', 0, 4)).rejects.toThrow('not a file');
+        const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'shipwarden-outside-'));
+        await fs.writeFile(path.join(outside, 'secret.txt'), 'secret');
+        await fs.symlink(path.join(outside, 'secret.txt'), path.join(root, 'link.txt'));
+        await expect(service.readRange(root, 'link.txt', 0, 4)).rejects.toThrow('outside the worktree');
+        await fs.rm(outside, { recursive: true, force: true });
     });
 
     it('does not read or write outside the worktree', async () => {

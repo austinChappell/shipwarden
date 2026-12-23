@@ -3,7 +3,7 @@ import { randomBytes } from 'crypto';
 import { mkdirSync } from 'fs';
 import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { userInfo } from 'os';
-import { basename, dirname, join } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { hookSettingsPaths, writeAgentHookFiles } from '../agents/hook-files';
 import { shellIntegrationEnv, type ShellIntegration } from '../agents/shell-integration';
 import type { PtyHostHello } from '../pty-host/protocol';
@@ -11,6 +11,8 @@ import { PtyHostServer } from '../pty-host/pty-host-server';
 import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService, gitAgentSocket } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
+import { FileService } from '../files/file-service';
+import { FileWatchService } from './file-watch';
 import { cliConfigPath } from '../cli/paths';
 import { HostCliConfig } from './cli-config';
 import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
@@ -29,6 +31,10 @@ import {
     changesMethod,
     CHECKPOINT_METHODS,
     checkpointMethod,
+    FILE_METHODS,
+    fileMethod,
+    FileWatchMethods,
+    type FileMethodName,
     MAX_INLINE_RESULT_BYTES,
     McpConfigMethods,
     MAX_RESULT_BYTES,
@@ -218,6 +224,32 @@ export function startCleanupTimer(bulk: BulkStore, trash: string, intervalMs = B
     return () => clearInterval(timer);
 }
 
+/**
+ * Returns the file methods of the runtime (`FILE_METHODS`) for the file service of the host. Each method checks that the
+ * root is an absolute path. `FileService` then keeps each path in the root (`resolveInside`). `readRange` gives the bytes
+ * as base64, because JSON has no bytes. `listDirectory` records the folder as an open folder of the explorer, so the poll
+ * of the file watch can check it (`FileWatchService.listed`).
+ */
+export function hostFileTarget(service: FileService, watches: Pick<FileWatchService, 'listed'>): Record<FileMethodName, (...params: never[]) => unknown> {
+    const target = {} as Record<FileMethodName, (...params: unknown[]) => unknown>;
+    for (const name of FILE_METHODS) {
+        const method = service[name] as (...params: unknown[]) => unknown;
+        target[name] = (root, ...rest) => {
+            if (typeof root !== 'string' || !isAbsolute(root)) throw new Error('The root must be an absolute path on the host.');
+            return method.call(service, root, ...rest);
+        };
+    }
+    const listDirectory = target.listDirectory;
+    target.listDirectory = async (root, directory) => {
+        const entries = await listDirectory(root, directory);
+        watches.listed(root as string, typeof directory === 'string' ? directory : '');
+        return entries;
+    };
+    const readRange = target.readRange;
+    target.readRange = async (...params) => ((await readRange(...params)) as Buffer).toString('base64');
+    return target;
+}
+
 /** Returns the login shell of the user, or undefined when the system does not tell it. */
 function loginShell(): string | undefined {
     try {
@@ -266,8 +298,8 @@ export function remoteSessionEnv(
 
 /**
  * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
- * the checkpoint methods, the agent files, the MCP config files, the relay socket, and the config of the `shipwarden` command
- * (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`. The
+ * the checkpoint methods, the files of the worktrees and their watches, the agent files, the MCP config files, the relay
+ * socket, and the config of the `shipwarden` command (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`. The
  * relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
  * file is missing or not safe.
@@ -313,6 +345,9 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     // from the login shell, where the agents start.
     const envs = options.env ? [options.env] : [process.env, await (options.loginEnv ?? readLoginAgentEnv)().catch(() => ({}))];
     const agentFiles = new AgentFilesService(mergeAgentRoots(...envs.map(env => agentDataRoots(options.home, env))));
+    // A file that the explorer deletes goes to the trash of the host, as a file of `git/discard`.
+    const fileWatches = new FileWatchService();
+    const fileTarget = hostFileTarget(new FileService(hostTrash(paths.trash)), fileWatches);
     const writeCli = () => void cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
     // At each hello of a current app, also a ping, the daemon takes the file again when the file is missing or when the
     // daemon in the file has no app, for example after the daemon of a different build stopped.
@@ -373,11 +408,14 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             [AgentFileMethods.stat]: file => agentFiles.stat(file),
             [AgentFileMethods.readRange]: async (file, start, length) => bulk.wrap(await agentFiles.readRange(file, start, length), AgentFileMethods.readRange),
             [AgentFileMethods.list]: async folder => bulk.wrap(await agentFiles.list(folder), AgentFileMethods.list),
-            [AgentFileMethods.copy]: (source, target) => agentFiles.copy(source, target)
+            [AgentFileMethods.copy]: (source, target) => agentFiles.copy(source, target),
+            ...resultHandlers(FILE_METHODS, fileMethod, fileTarget, bulk)
         },
         appMethods: {
             [AgentFileMethods.watch]: (app, file) => agentFiles.watch(app, file),
-            [AgentFileMethods.unwatch]: (app, file) => agentFiles.unwatch(app, file)
+            [AgentFileMethods.unwatch]: (app, file) => agentFiles.unwatch(app, file),
+            [FileWatchMethods.watch]: (app, root) => fileWatches.watch(app, root),
+            [FileWatchMethods.unwatch]: (app, root) => fileWatches.unwatch(app, root)
         }
     });
     await server.start();
@@ -411,6 +449,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         stopCleanup();
         clearInterval(pruneTimer);
         agentFiles.dispose();
+        fileWatches.dispose();
         relay.stop();
         cli.remove();
         stopServer();

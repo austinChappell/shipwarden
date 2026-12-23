@@ -32,6 +32,7 @@ import type { PtyHostServer } from '../pty-host/pty-host-server';
 import { checkpointApi } from '../git/checkpoints';
 import { GitChangesService } from '../git/git-changes-service';
 import { GitWorktreeService } from '../worktrees/git-worktree-service';
+import { FileService } from '../files/file-service';
 import { connectToDaemon, runBridge, updateAgentLink } from './bridge';
 import { CLI_PROTOCOL, parseCliConfig } from '@shared/cli';
 import { cliScript } from './cli-config';
@@ -46,6 +47,10 @@ import {
     changesMethod,
     CHECKPOINT_METHODS,
     checkpointMethod,
+    FILE_METHODS,
+    fileMethod,
+    FILES_CHANGED,
+    FileWatchMethods,
     McpConfigMethods,
     RELAY_NOT_CONNECTED,
     relaySocketPath,
@@ -54,12 +59,27 @@ import {
     runtimeSocketPath,
     WORKTREE_METHODS,
     worktreeMethod,
+    type FilesChangedParams,
     type RemoteResult,
     type RuntimeHello
 } from './protocol';
 
 const TOKEN = 'a'.repeat(48);
 const SHELL_ENV = { SHELL: '/bin/sh', PATH: '/usr/bin:/bin', HOME: tmpdir() };
+
+/**
+ * Writes a file again each 200 ms until the test is true. On macOS, FSEvents can miss a change just after a watch
+ * starts, mostly on a busy machine. Linux hosts use inotify, which does not have this delay.
+ */
+async function writeUntil(file: string, test: () => boolean, timeout = 10_000): Promise<void> {
+    const deadline = Date.now() + timeout;
+    for (let index = 0; !test(); index++) {
+        if (Date.now() > deadline) throw new Error(`No change of ${file} came in time.`);
+        writeFileSync(file, `change ${index}\n`);
+        const next = Date.now() + 200;
+        while (!test() && Date.now() < next) await new Promise(resolve => setTimeout(resolve, 20));
+    }
+}
 
 /** Sends one line to a relay socket, as `swr mcp` and the CLI do. Returns the answer line as JSON. */
 function relay(socketPath: string, line: unknown): Promise<unknown> {
@@ -134,10 +154,16 @@ describe('the allow lists of the method groups', () => {
         expect([...CHECKPOINT_METHODS].sort()).toEqual(Object.keys(checkpointApi).sort());
     });
 
+    it('has each public method of FileService, except readExternal and copyIn', () => {
+        const methods = publicMethods(FileService.prototype, '../files/file-service.ts').filter(name => name !== 'readExternal' && name !== 'copyIn');
+        expect([...FILE_METHODS].sort()).toEqual(methods);
+    });
+
     it('gives each method the prefix of its group', () => {
         expect(worktreeMethod('list')).toBe('worktrees/list');
         expect(changesMethod('status')).toBe('git/status');
         expect(checkpointMethod('rewind')).toBe('checkpoints/rewind');
+        expect(fileMethod('readFile')).toBe('files/readFile');
     });
 });
 
@@ -589,6 +615,47 @@ describe('the daemon and the bridge', () => {
         // The daemon makes the private folders of the bulk files and the trash.
         expect(statSync(runtimePaths(home).bulk).mode & 0o777).toBe(0o700);
         expect(statSync(runtimePaths(home).trash).mode & 0o777).toBe(0o700);
+    });
+
+    it('runs the file methods in the worktree root, sends the watch events, and refuses a path outside the root', async () => {
+        const { starts } = setup();
+        const root = join(home, 'repo');
+        mkdirSync(join(root, 'src'), { recursive: true });
+        execFileSync('git', ['init', '-q', '-b', 'main', root]);
+        writeFileSync(join(root, 'src', 'a.ts'), 'export const needle = 1;\n');
+        const app = bridge(starts);
+        const changes: FilesChangedParams[] = [];
+        app.connection.onNotification(FILES_CHANGED, (params: FilesChangedParams) => {
+            changes.push(params);
+        });
+        await app.connection.sendRequest('hello', { token: TOKEN });
+
+        const listed = await app.connection.sendRequest<RemoteResult>(fileMethod('listDirectory'), root, '');
+        expect(listed).toEqual({ value: [{ name: 'src', path: 'src', isDirectory: true, ignored: false }] });
+        expect(await app.connection.sendRequest(fileMethod('readFile'), root, 'src/a.ts')).toEqual({ value: 'export const needle = 1;\n' });
+        expect(await app.connection.sendRequest(fileMethod('writeFile'), root, 'src/b.ts', 'two\n')).toEqual({});
+        expect(readFileSync(join(root, 'src', 'b.ts'), 'utf8')).toBe('two\n');
+        // null is the default value: the search ignores case.
+        expect(await app.connection.sendRequest(fileMethod('searchContents'), root, 'NEEDLE', null)).toMatchObject({
+            value: { matches: [{ path: 'src/a.ts', line: 1 }], truncated: false }
+        });
+        expect(await app.connection.sendRequest(fileMethod('readRange'), root, 'src/b.ts', 0, 3)).toEqual({ value: Buffer.from('two').toString('base64') });
+        // A deleted file goes to the trash of the host.
+        expect(await app.connection.sendRequest(fileMethod('delete'), root, ['src/b.ts'])).toEqual({});
+        expect(existsSync(join(root, 'src', 'b.ts'))).toBe(false);
+        expect(readdirSync(runtimePaths(home).trash)).toHaveLength(1);
+
+        // A path outside the root and a relative root fail. readExternal and copyIn are not in the allow list.
+        await expect(app.connection.sendRequest(fileMethod('readFile'), root, '../.shipwarden/host/token')).rejects.toThrow('outside the worktree');
+        await expect(app.connection.sendRequest(fileMethod('readFile'), 'repo', 'src/a.ts')).rejects.toThrow('absolute path');
+        await expect(app.connection.sendRequest('files/readExternal', join(home, '.shipwarden/host/token'))).rejects.toThrow();
+        await expect(app.connection.sendRequest('files/copyIn', root, ['/etc/hosts'], '')).rejects.toThrow();
+
+        // The watch sends the changed folder of the root.
+        await app.connection.sendRequest(FileWatchMethods.watch, root);
+        await writeUntil(join(root, 'src', 'c.ts'), () => changes.some(change => change.root === root && change.directories.includes('src')));
+        await app.connection.sendRequest(FileWatchMethods.unwatch, root);
+        await expect(app.connection.sendRequest(FileWatchMethods.watch, join(home, 'missing'))).rejects.toThrow('is not a folder');
     });
 
     it('runs terminals with the hook server of the daemon', async () => {

@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { posix } from 'path';
-import type { HostChanges, HostCheckpoints, HostWorktrees } from '../hosts/workspace-host';
+import type { HostChanges, HostCheckpoints, HostFiles, HostWorktrees } from '../hosts/workspace-host';
 import type { HookAgent } from '@shared/agents';
 import type { ShellIntegration } from '../agents/shell-integration';
 import type { PtyHostHello } from '../pty-host/protocol';
@@ -126,6 +126,68 @@ export function checkpointMethod(name: keyof HostCheckpoints): string {
     return `${CHECKPOINT_METHOD_PREFIX}${name}`;
 }
 
+/** The prefix of the methods of the files group (`docs/ssh-hosts-design.md`, section 5). */
+export const FILE_METHOD_PREFIX = 'files/';
+
+/**
+ * The methods of `FileService` that the runtime runs. The type makes the list complete: a new public method of the
+ * class gives a type error here until the list or the exclusions have it. The runtime does not run these methods:
+ * - `readExternal`: it reads a file outside the worktree root.
+ * - `copyIn`: its sources are files on the Mac.
+ * - `watch` and `unwatch`: they are in `FileWatchMethods`, because each app has its own watches.
+ */
+const FILE_METHOD_SET: Record<Exclude<keyof HostFiles, 'readExternal' | 'copyIn' | 'watch' | 'unwatch'>, true> = {
+    listDirectory: true,
+    listFiles: true,
+    searchContents: true,
+    info: true,
+    readFile: true,
+    readRange: true,
+    writeFile: true,
+    createFile: true,
+    createFolder: true,
+    move: true,
+    delete: true
+};
+
+/** A file method that the runtime runs. */
+export type FileMethodName = keyof typeof FILE_METHOD_SET;
+
+/**
+ * The allow list of the file methods that the runtime runs. The app and the runtime use the same list. The first
+ * argument of each method is the worktree root: an absolute path on the host. The runtime keeps the `resolveInside`
+ * checks of `FileService`, so a call cannot leave the root. The result is a `RemoteResult`. `readRange` sends the bytes
+ * as base64.
+ */
+export const FILE_METHODS = Object.keys(FILE_METHOD_SET) as readonly FileMethodName[];
+
+/** Returns the protocol name of a file method, for example `files/readFile`. */
+export function fileMethod(name: FileMethodName): string {
+    return `${FILE_METHOD_PREFIX}${name}`;
+}
+
+/**
+ * The watch methods of the files group. The param is the worktree root on the host. The app then gets a `files/changed`
+ * notification for each change in the tree. The watches of an app stop when its connection closes.
+ */
+export const FileWatchMethods = {
+    watch: 'files/watch',
+    unwatch: 'files/unwatch'
+} as const;
+
+/** The notification of the runtime when files in a watched tree change. The params are `FilesChangedParams`. */
+export const FILES_CHANGED = 'files/changed';
+
+/** The params of `files/changed`. */
+export interface FilesChangedParams {
+    /** The root on the host, as the app gave it to `files/watch`. */
+    root: string;
+    /** The folders that changed, relative to the root. An empty string is the root. */
+    directories: string[];
+    /** A problem of the watch that the user can correct, for example the inotify limit. */
+    warning?: string;
+}
+
 /**
  * The largest result in bytes of JSON that the daemon sends on the main channel. A larger result (a big diff or the
  * contents of a big file) goes in a bulk file, and the app reads it with a second `ssh` command. So a large result does
@@ -143,7 +205,7 @@ export const BULK_FILE_MAX_AGE_MS = 10 * 60 * 1000;
 export const BULK_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
- * The result of a method of the `git/` and `checkpoints/` groups:
+ * The result of a method of the `git/`, `checkpoints/`, and `files/` groups:
  * - `{ value }`: the result. A method without a result sends `{}`. So `undefined` and `null` stay different.
  * - `{ bulk }`: the result is in the bulk file `<bulk folder>/<id>.json`, with `bytes` bytes of JSON.
  */
