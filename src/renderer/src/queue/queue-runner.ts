@@ -74,6 +74,8 @@ export class QueueRunner {
     private startedAt = 0;
     /** The running items whose host connected a moment ago. */
     private readonly hostSettle = new HostSettle();
+    /** The running items that do not use a place now, because their SSH host is away for a long time. The Queue page reads it. */
+    released: ReadonlySet<string> = new Set();
     private ticking = false;
     /** True when a new round must follow the round that runs now. */
     private again = false;
@@ -168,7 +170,8 @@ export class QueueRunner {
     private async startItems(context: QueueRunnerContext): Promise<void> {
         await queryClient.ensureQueryData(queueQuery);
         const hostWaits = await queueHostWaits(cachedQueue(), remoteHosts);
-        const plan = nextStarts(cachedQueue(), Date.now(), this.canStart, hostWaits);
+        this.released = this.hostSettle.releases(hostWaits.keys(), Date.now());
+        const plan = nextStarts(cachedQueue(), Date.now(), this.canStart, hostWaits, this.released);
         // The starts run one after the other. Two git worktree commands at the same time can fail on the same repository.
         for (const item of plan.items) {
             await changeQueue(state => markStarting(state, item.id, Date.now()));

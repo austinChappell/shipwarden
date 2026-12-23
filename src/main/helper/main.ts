@@ -50,6 +50,7 @@ import { HostRuntimeStore } from '../hosts/runtime-store';
 import { worktreesRoot } from '../worktrees/git-worktree-service';
 import { HelperAgents } from './headless-agents';
 import { HelperAutomations } from './helper-automations';
+import { helperGitHub } from './helper-github';
 import { HelperHosts, helperLocalHost } from './helper-hosts';
 import { HelperPlaces, helperSessionHost, helperTerminals } from './helper-workspaces';
 import { HelperServer } from './helper-server';
@@ -274,24 +275,7 @@ const automations = new HelperAutomations({
     },
     agents: helperAgents,
     hosts: hostWaits({ hosts: () => helperHosts.links(), read: repo => allWorktrees.list(repo) }),
-    github: {
-        branchSummaries: root => github.branchSummaries(root),
-        checks: async (root, sha) => {
-            const repo = await github.repoFor(root);
-            return repo ? github.checks(repo, sha) : [];
-        },
-        saveJobLog: async (root, jobId) => {
-            const repo = await github.repoFor(root);
-            if (!repo) throw new Error('The worktree has no GitHub repository.');
-            return github.saveJobLog(repo, jobId);
-        },
-        // The log goes to an SSH host. A process on the host can change the "origin" remote, so only the saved repository counts.
-        jobLog: async (root, projectRepo, jobId) => {
-            const repo = (await readHostRepoRefs().check(root, projectRepo)) ?? (await github.repoFor(root));
-            if (!repo) throw new Error('The worktree has no GitHub repository.');
-            return github.jobLog(repo, jobId);
-        }
-    },
+    github: helperGitHub(github, readHostRepoRefs),
     http: request => sendHttpRequest(request, networkReady),
     notify,
     onPending: run => void push.send(approvalMessage(run)).catch(() => undefined),

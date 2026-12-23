@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { addToQueue, changeQueueSettings, EMPTY_QUEUE, START_GRACE_MS, type QueueItem, type QueueState } from '@shared/task-queue';
 import type { Task } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
+import { HOST_PLACE_MS } from '@shared/host-wait';
 import { HeadlessQueue } from './headless-queue';
 import { QueueStore } from './queue-store';
 
@@ -180,6 +181,31 @@ describe('HeadlessQueue on an SSH host', () => {
         now += 10 * 60_000;
         await queue.tick();
         expect(starts.at(-1)).toEqual({ branch: 'a-branch', reuse: true });
+        expect((await itemA())?.status).toBe('running');
+    });
+
+    it('uses the worktree of a start that the last process did not end', async () => {
+        const state = mixed(['a'], 1);
+        await store.save({ ...state, items: state.items.map(item => ({ ...item, status: 'starting' as const, startBranch: 'a-branch' })) });
+        await queue.start();
+        now += 10 * 60_000;
+        await queue.tick();
+        expect(starts).toEqual([{ branch: 'a-branch', reuse: true }]);
+        expect((await itemA())?.status).toBe('running');
+    });
+
+    it('starts a task of this Mac when the host of a running task is away for a long time', async () => {
+        await store.save(mixed(['a', 'b'], 1));
+        await queue.start();
+        await queue.tick();
+        offline = true;
+        await queue.tick();
+        expect(started).toEqual(['a']);
+        for (let waited = 0; waited < HOST_PLACE_MS; waited += 30_000) {
+            now += 30_000;
+            await queue.tick();
+        }
+        expect(started).toEqual(['a', 'b']);
         expect((await itemA())?.status).toBe('running');
     });
 

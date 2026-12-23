@@ -6,11 +6,17 @@ import { isRemoteWorkspacePath, remoteHostOf } from './workspace-path';
  * functions, in the app and in the background helper.
  */
 
-/** What occurs when the host is connected again: the next action of a plan step, an automation run, or a queued task. */
-export type HostWaitAction = 'start' | 'prompt' | 'check' | 'rebase' | 'run' | 'task';
+/** What occurs when the host is connected again: the next action of a plan step, an automation run, or a task of the queue. */
+export type HostWaitAction = 'start' | 'prompt' | 'check' | 'rebase' | 'run' | 'task' | 'agent';
 
 /** The parts of a host that the wait functions need. `HostStatus` has them. The background helper gives only these parts. */
-export type HostLink = Pick<HostStatus, 'config' | 'connection'>;
+export type HostLink = Pick<HostStatus, 'config' | 'connection'> & {
+    /**
+     * True when the background helper cannot connect to the host, because the app is open and has the connections. The
+     * helper does the work only while no window is open, so the app then has no window.
+     */
+    appWithoutWindow?: boolean;
+};
 
 /** Each text of a step that waits for its host contains this. The timer checks these steps again. */
 const HOST_WAIT_START = 'Waiting for the host "';
@@ -24,7 +30,8 @@ const HOST_WAIT_NEXT: Record<HostWaitAction, string> = {
     check: 'ShipWarden checks the step',
     rebase: 'ShipWarden rebases the branch',
     run: 'The run starts',
-    task: 'The task starts'
+    task: 'The task starts',
+    agent: 'ShipWarden checks the agent'
 };
 
 /** What the user can do instead of a new host. */
@@ -34,14 +41,16 @@ const HOST_WAIT_SKIP: Record<HostWaitAction, string> = {
     check: 'skip the step',
     rebase: 'skip the step',
     run: 'skip the run',
-    task: 'remove the task from the queue'
+    task: 'remove the task from the queue',
+    agent: 'remove the task from the queue'
 };
 
 /**
  * Returns why the runner cannot use a repository or worktree on an SSH host now, or undefined. A local path and a path
  * of a connected host give undefined. `hosts` is the host list of Settings › Hosts. `action` tells what occurs after the
  * connect: "start" starts the step, "prompt" sends the prompt to the agent, "check" checks the commits of the step,
- * "rebase" rebases its branch, "run" starts an automation run, and "task" starts a task of the queue.
+ * "rebase" rebases its branch, "run" starts an automation run, "task" starts a task of the queue, and "agent" checks the
+ * agent of a running task.
  */
 export function hostWait(path: string, hosts: readonly HostLink[], action: HostWaitAction): string | undefined {
     const id = remoteHostOf(path);
@@ -49,6 +58,9 @@ export function hostWait(path: string, hosts: readonly HostLink[], action: HostW
     const status = hosts.find(item => item.config.id === id);
     if (!status) return `The host "${id}${HOST_MISSING}, or ${HOST_WAIT_SKIP[action]}. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
     if (status.connection === 'connected') return undefined;
+    if (status.appWithoutWindow) {
+        return `${HOST_WAIT_START}${status.config.displayName}" to connect. ShipWarden is open without a window. Open its window or quit it. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
+    }
     return `${HOST_WAIT_START}${status.config.displayName}" to connect (${HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase()}). ${HOST_WAIT_NEXT[action]} when the host is connected.`;
 }
 
@@ -79,15 +91,30 @@ export function isPromptHostWait(detail: string | undefined): boolean {
 export const HOST_SETTLE_MS = 60_000;
 
 /**
+ * A running task of the queue keeps its place for this time while its host is not connected. A short problem of the link,
+ * or a restart of the app, must not start more agents than the limit. After it, the other tasks can use the place.
+ */
+export const HOST_PLACE_MS = 5 * 60_000;
+
+/**
  * Remembers which items (a queue item or a run) waited for their host a moment ago. A host is "connected" before its
  * sessions are in the list. An agent that is not in the list at that time did not exit.
  */
 export class HostSettle {
     private readonly waitedAt = new Map<string, number>();
+    /** The start of the wait of each item. */
+    private readonly since = new Map<string, number>();
 
-    /** Records that the item waits for its host now. */
+    /** Records that the item waits for its host now. Each round of the caller records it again. */
     waits(id: string, now: number): void {
+        const last = this.waitedAt.get(id);
+        if (last === undefined || now - last >= HOST_SETTLE_MS) this.since.set(id, now);
         this.waitedAt.set(id, now);
+    }
+
+    /** Returns the items of `waiting` that wait for their host for `HOST_PLACE_MS` or longer. They do not use a place of the queue. */
+    releases(waiting: Iterable<string>, now: number): Set<string> {
+        return new Set([...waiting].filter(id => now - (this.since.get(id) ?? now) >= HOST_PLACE_MS));
     }
 
     /** Returns true for `HOST_SETTLE_MS` after the last wait of the item. */
@@ -96,6 +123,7 @@ export class HostSettle {
         if (at === undefined) return false;
         if (now - at < HOST_SETTLE_MS) return true;
         this.waitedAt.delete(id);
+        this.since.delete(id);
         return false;
     }
 }

@@ -594,7 +594,15 @@ export function triggerVariables(trigger: Trigger): VariableInfo[] {
 
 /** The variables of the prompts, for each trigger. The editor shows them. A manual trigger uses `triggerVariables`. */
 export const TRIGGER_VARIABLES: Record<Exclude<TriggerType, 'manual'>, VariableInfo[]> = {
-    'ci.failed': [{ name: 'checks', description: 'One line for each failed check, with the path of its saved log' }, ...prVariables(), ...worktreeVariables()],
+    'ci.failed': [
+        {
+            name: 'checks',
+            description:
+                'One line for each failed check, with the path of its saved log. For a repository on an SSH host, a prompt gets the end of the log, and the other actions get the link of the check'
+        },
+        ...prVariables(),
+        ...worktreeVariables()
+    ],
     'pr.comment': [
         { name: 'comment.author', description: 'The author of the comment' },
         { name: 'comment.body', description: 'The text of the comment' },

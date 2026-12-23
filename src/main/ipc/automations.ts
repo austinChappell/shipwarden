@@ -136,7 +136,7 @@ export function runChangeOf(value: unknown): RunChange {
     const change: RunChange = {};
     const statuses = ['pending', 'held', 'running', 'done', 'failed', 'skipped', 'dry-run'];
     if (typeof raw.status === 'string' && statuses.includes(raw.status)) change.status = raw.status as RunChange['status'];
-    for (const key of ['detail', 'worktreePath', 'sessionId', 'noteName'] as const) {
+    for (const key of ['detail', 'worktreePath', 'sessionId', 'startBranch', 'noteName'] as const) {
         if (typeof raw[key] === 'string') change[key] = raw[key];
     }
     for (const key of ['tokens', 'cacheReads'] as const) {

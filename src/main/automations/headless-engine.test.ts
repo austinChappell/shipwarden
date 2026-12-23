@@ -4,7 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WAIT_FOR_APP_PREFIX } from '@shared/automation-engine';
 import { DEFAULT_AUTOMATION_SETTINGS, type Automation, type AutomationSettings } from '@shared/automations';
-import type { BranchSummary } from '@shared/github';
+import type { BranchSummary, CheckRun } from '@shared/github';
 import type { TerminalSession } from '@shared/terminal';
 import { AutomationStore } from './automation-store';
 import { HeadlessEngine, sessionBusy, type HeadlessAgents } from './headless-engine';
@@ -363,6 +363,49 @@ describe('HeadlessEngine on an SSH host', () => {
         await engine.tick();
         const run = (await store.runState()).runs.find(item => item.status === 'failed');
         expect(run?.detail).toContain('The run waited for its host for more than 12 hours.');
+    });
+});
+
+describe('HeadlessEngine checks of a host', () => {
+    it('gives the log to the agent, and not to an HTTP request', async () => {
+        const REPO = 'sw-ssh://build-1/home/me/src/api';
+        const WORKTREE = 'sw-ssh://build-1/home/me/wt/fix';
+        const bodies: (string | undefined)[] = [];
+        const list = vi.fn(async () => [{ id: 1, name: 'build', conclusion: 'failure', isActions: true, url: 'https://ci/1' }] as CheckRun[]);
+        const watcher = new HeadlessEngine({
+            store,
+            settings: async () => settings,
+            places: async () => [{ repo: REPO, worktree: { path: WORKTREE, branch: 'fix-login', isMain: false } }],
+            agents,
+            hosts,
+            http: async request => {
+                bodies.push(request.body);
+                return { status: 200, statusText: 'OK', body: '', truncated: false };
+            },
+            checks: { list, saveLog: async () => '/logs/1.log', readLog: async () => 'secret-host.internal refused' },
+            notify: (title, body) => notes.push(`${title}: ${body}`),
+            now: () => now
+        });
+        await store.save(
+            automation({
+                id: 'fix-ci',
+                trigger: { type: 'ci.failed' },
+                binding: { repos: [REPO] },
+                actions: [
+                    { type: 'sendToAgent', prompt: '{{checks}}' },
+                    { type: 'http', method: 'POST', url: 'https://example.com', body: '{{checks}}' },
+                    { type: 'notify', title: 'CI', body: '{{checks}}' }
+                ]
+            })
+        );
+        await watcher.start();
+        await watcher.onSummaries({ [REPO]: { 'fix-login': summary('PENDING') } });
+        await watcher.onSummaries({ [REPO]: { 'fix-login': summary('FAILURE') } });
+        await watcher.stop();
+        expect(list).toHaveBeenCalledWith(WORKTREE, REPO, 'abc');
+        expect(agents.prompts).toEqual([expect.objectContaining({ prompt: expect.stringContaining('secret-host.internal') })]);
+        expect(bodies).toEqual(['- "build": the details are at https://ci/1']);
+        expect(notes).toEqual(['CI: - "build": the details are at https://ci/1']);
     });
 });
 

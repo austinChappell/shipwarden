@@ -647,8 +647,12 @@ The command `shipwarden project list` shows the path.
   made. When an earlier action of the run finished already, the run fails, because a new try would do that action again.
 - A task of the queue on an offline host keeps its place and shows the reason. The queue starts the tasks of the other
   repositories. The wait does not count as a failed start.
-- `{{checks}}` has the end of the log of each failed GitHub Actions job. An agent on the host cannot read a log file on
-  this Mac.
+- A running task of the queue keeps its place for 5 minutes after its host disconnects. Then the other tasks can use the
+  place. When the host connects again, more agents than the limit can work for a time.
+- In a prompt, `{{checks}}` has the end of the log of each failed GitHub Actions job. An agent on the host cannot read a
+  log file on this Mac. The other actions, for example an HTTP request, get the link of each check and no log text.
+- ShipWarden reads the pull requests and the checks only when the "origin" remote on the host is the repository that
+  ShipWarden saved. When the remote is different, a CI failure starts no run.
 - `shipwarden automation save` refuses a repository on a host that is in no project.
 
 ## While ShipWarden is closed
@@ -670,6 +674,8 @@ when ShipWarden is closed" on.
   server. While the app is closed, the helper sees only the output of an agent, not its hook state.
 - For a repository on an SSH host, the helper connects to the host and starts the agent there. The host keeps the hook
   states of its agents, so the helper sees them. The phone does not show the agents on hosts yet.
+- The helper cannot use the hosts while ShipWarden is open without a window, because the app has the connections. The
+  runs and the tasks on hosts then wait. Open the window or quit ShipWarden.
 - A run that asks for approval waits. You can approve or skip it on the iPhone, in the Agents tab. The phone shows
   the runs that are waiting for approval also while the app is open.
 - The helper reads GitHub with `GITHUB_TOKEN` or the GitHub CLI (`gh auth login`). It cannot read a token that you

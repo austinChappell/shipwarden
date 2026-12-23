@@ -28,6 +28,7 @@ import {
 import { conditionHolds, describeCondition } from '@shared/automation-templates';
 import {
     channelLabel,
+    checksRunVariables,
     checksVariable,
     clipDetail,
     decideRun,
@@ -40,6 +41,7 @@ import {
     runHttpAction,
     StopRun,
     type RunLog,
+    type RunVariables,
     OPEN_RUN_STATES,
     scheduleEvent
 } from '@shared/automation-engine';
@@ -779,9 +781,10 @@ export class AutomationEngine {
             if (run.status !== 'running') await this.update(run.id, { status: 'running', detail: '' });
             // Load the task lists before the actions, so a task lookup reads the cache and the Tasks view has the same data.
             if (looksUpTask(automation, run.event)) await this.hydrateTaskLists(context, automation, run.event);
-            const values = eventVariables(run.event, await this.extraVariables(context, automation, run.event));
+            const extra = await this.extraVariables(context, automation, run.event);
+            const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {
-                await this.runActions(context, automation, run, automation.actions, values, log);
+                await this.runActions(context, automation, run, automation.actions, variables, log);
             } catch (error) {
                 if (!(error instanceof StopRun)) throw error;
                 log.lines.push(error.detail);
@@ -871,13 +874,13 @@ export class AutomationEngine {
      * details of the task of a worktree, and the summary of a pull request. They load only when a text of the
      * automation uses them.
      */
-    private async extraVariables(context: EngineContext, automation: Automation, event: AutomationEvent): Promise<Record<string, string | undefined>> {
+    private async extraVariables(context: EngineContext, automation: Automation, event: AutomationEvent): Promise<RunVariables> {
         const [task, checks, summary] = await Promise.all([
             this.linkedTaskVariables(context, automation, event),
             this.checkVariables(automation, event),
             this.summaryVariables(automation, event)
         ]);
-        return { ...task, ...checks, ...summary };
+        return { values: { ...task, ...checks.values, ...summary }, agentValues: checks.agentValues };
     }
 
     /**
@@ -915,25 +918,29 @@ export class AutomationEngine {
         }
     }
 
-    private async checkVariables(automation: Automation, event: AutomationEvent): Promise<Record<string, string>> {
+    private async checkVariables(automation: Automation, event: AutomationEvent): Promise<RunVariables> {
         const canHaveChecks = event.trigger === 'ci.failed' || event.trigger === 'manual';
-        if (!canHaveChecks || !usesVariable(automation, 'checks') || !event.worktreePath || !event.pr?.headSha) return {};
+        if (!canHaveChecks || !usesVariable(automation, 'checks') || !event.worktreePath || !event.pr?.headSha) {
+            return { values: {}, agentValues: {} };
+        }
         const target = event.worktreePath;
         const sha = event.pr.headSha;
+        // The names of the checks and the logs can go to the SSH host. A process on the host can change the "origin" remote,
+        // so the check compares the remote with the saved repository before each read. When they are different, the run fails.
+        if (isRemoteWorkspacePath(target)) await api.github.checkHostRepo(target);
         const checks = await queryClient.fetchQuery({ queryKey: ciKeys.checks(target, sha), queryFn: () => api.github.checks(target, sha), staleTime: 0 });
-        // The log goes to an SSH host. A process on the host can change the "origin" remote, so the check compares the remote
-        // with the saved repository first. Without a log, the line has the link of the check.
+        // Without a log, the line has the link of the check.
         const readLog = async (check: CheckRun) => {
             await api.github.checkHostRepo(target);
             return api.github.jobLog(target, check.id);
         };
-        return {
-            checks: await checksVariable(
+        return checksRunVariables(
+            await checksVariable(
                 checks,
                 check => api.github.saveJobLog(target, check.id).catch(() => undefined),
                 isRemoteWorkspacePath(target) ? check => readLog(check).catch(() => undefined) : undefined
             )
-        };
+        );
     }
 
     /** Runs a list of actions in order. An "If" action runs one of its lists. A "Stop" action throws `StopRun`. */
@@ -942,14 +949,15 @@ export class AutomationEngine {
         automation: Automation,
         run: AutomationRun,
         actions: readonly AutomationAction[],
-        values: Record<string, string | undefined>,
+        variables: RunVariables,
         log: RunLog
     ): Promise<void> {
+        const { values } = variables;
         for (const action of actions) {
             if (action.type === 'if') {
                 const agrees = conditionHolds(action.condition, values);
                 log.lines.push(`If ${describeCondition(action.condition)}: ${agrees ? 'yes' : 'no'}.`);
-                await this.runActions(context, automation, run, agrees ? action.then : (action.else ?? []), values, log);
+                await this.runActions(context, automation, run, agrees ? action.then : (action.else ?? []), variables, log);
                 continue;
             }
             if (action.type === 'stop') {
@@ -957,7 +965,7 @@ export class AutomationEngine {
                 if (action.fail) throw new Error(reason ?? 'A "Stop" action failed the run.');
                 throw new StopRun(reason ?? 'A "Stop" action stopped the run.');
             }
-            log.lines.push(await this.runAction(context, automation, run, action, values, log.actions === 0));
+            log.lines.push(await this.runAction(context, automation, run, action, variables, log.actions === 0));
             log.actions += 1;
         }
     }
@@ -967,15 +975,16 @@ export class AutomationEngine {
         automation: Automation,
         run: AutomationRun,
         action: AutomationAction,
-        values: Record<string, string | undefined>,
+        variables: RunVariables,
         first: boolean
     ): Promise<string> {
+        const { values, agentValues } = variables;
         const event = run.event;
         const place = await this.placeOf(context, event, actionNeedsHost(action.type));
         switch (action.type) {
             case 'sendToAgent': {
                 if (!place) throw new Error('The worktree does not exist anymore.');
-                const session = await context.actions.promptAgent(place.worktree, renderTemplate(action.prompt, values), {
+                const session = await context.actions.promptAgent(place.worktree, renderTemplate(action.prompt, { ...values, ...agentValues }), {
                     ...(event.trigger === 'agent.done' && event.sessionId ? { sessionId: event.sessionId } : {}),
                     repoPath: place.repo,
                     ...(action.mode ? { mode: action.mode } : {})
@@ -1002,14 +1011,14 @@ export class AutomationEngine {
                               event.connectionId,
                               event.pluginId,
                               repoPath,
-                              branch => renderTemplate(action.prompt, { ...values, branch }),
+                              branch => renderTemplate(action.prompt, { ...values, ...agentValues, branch }),
                               action.agentId,
                               action.mode,
                               undefined,
                               taskBranch,
                               !!earlier
                           )
-                        : await this.startScheduled(context, automation, run, action, repoPath, values, earlier);
+                        : await this.startScheduled(context, automation, run, action, repoPath, variables, earlier);
                 await this.update(run.id, {
                     sessionId: started.session.id,
                     worktreePath: started.worktree.path,
@@ -1038,7 +1047,7 @@ export class AutomationEngine {
                 const result = await api.ask.run({
                     id: `automation-${run.id}`,
                     worktree: folder,
-                    prompt: renderTemplate(action.prompt, values),
+                    prompt: renderTemplate(action.prompt, { ...values, ...agentValues }),
                     withTokens: true
                 });
                 if (result.tokens !== undefined) {
@@ -1110,7 +1119,7 @@ export class AutomationEngine {
         run: AutomationRun,
         action: Extract<AutomationAction, { type: 'startAgent' }>,
         repoPath: string,
-        values: Record<string, string | undefined>,
+        { values, agentValues }: RunVariables,
         earlier: string | undefined
     ) {
         const template = action.branch ?? `automation/${automation.id}-{{date}}-{{time}}`;
@@ -1119,7 +1128,7 @@ export class AutomationEngine {
         return context.actions.startInNewWorktree(
             repoPath,
             branch,
-            renderTemplate(action.prompt, { ...values, branch }),
+            renderTemplate(action.prompt, { ...values, ...agentValues, branch }),
             action.agentId,
             action.mode,
             undefined,

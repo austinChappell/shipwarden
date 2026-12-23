@@ -148,6 +148,9 @@ describe('HelperHosts', () => {
         ]);
         await vi.waitFor(() => expect(opens).toEqual(['h1']));
         expect((await states())[0]).toEqual(['h1', 'connecting']);
+        expect((await helper.links())[0].appWithoutWindow).toBeUndefined();
+        helper.setAppConnected(true);
+        expect((await helper.links())[0]).toMatchObject({ connection: 'offline', appWithoutWindow: true });
     });
 
     it('closes the connections at once when the app connects, and reads hosts.json again after the app closes', async () => {

@@ -155,14 +155,16 @@ function actionDetail(action: AutomationAction): string {
 }
 
 /**
- * Returns the text of an automation for the approval of a request from an SSH host: the trigger, the repositories, and
- * all actions, also the actions in "If" actions. The user must see what the host wants to save.
+ * Returns the text of an automation for the approval of a request from an SSH host: the trigger, the repositories, the
+ * label rules, and all actions, also the actions in "If" actions. A label rule has priority over the repositories. The user must see what the host wants to save.
  */
 export function automationDetails(automation: Automation): string {
     const trigger = TRIGGER_TYPES.find(item => item.type === automation.trigger.type)?.label ?? automation.trigger.type;
     const repos = automation.binding.repos?.length ? automation.binding.repos.join(', ') : 'all repositories';
+    const rules = (automation.binding.labelRepos ?? []).map(rule => `Label "${clip(rule.label, 80)}": ${rule.repo}`);
+    const labels = rules.length > 0 ? ` ${rules.join('; ')}.` : '';
     const actions = flattenActions(automation.actions).map(actionDetail);
-    return `When: ${trigger}. Repositories: ${repos}. Actions: ${actions.join('; ') || 'none'}.`;
+    return `When: ${trigger}. Repositories: ${repos}.${labels} Actions: ${actions.join('; ') || 'none'}.`;
 }
 
 /** Saves an automation. The store checks it and gives an error with the reason for a wrong value. */

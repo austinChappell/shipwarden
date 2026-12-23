@@ -1447,7 +1447,9 @@ on a TCP port.
 - The automation engine and the task queue use the repositories on hosts, in the app and in the helper. Both use
   `hostWaits` (`src/shared/host-wait.ts`): a run becomes "held" and a queue item stays "queued" while the host is not
   connected. Before a start on a host, the run or the item saves `startBranch`. After a drop of the link, the next try
-  finds the worktree of that branch. In the helper, `helperTerminals` and `helperSessionHost`
+  finds the worktree of that branch. `HostSettle.releases` gives the place of a running queue item to other tasks after its
+  host is away for `HOST_PLACE_MS`. While the app is open without a window, it has the hosts, and the helper has the
+  automation lock. The runs on hosts then wait with their own reason (`HostLink.appWithoutWindow`). In the helper, `helperTerminals` and `helperSessionHost`
   (`src/main/helper/helper-workspaces.ts`) send the sessions to the hosts of `HelperHosts`. The snapshot for the phone and
   Slack use only the repositories on the Mac.
 - The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/host-wait.ts`). The PR group

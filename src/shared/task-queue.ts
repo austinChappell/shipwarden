@@ -291,10 +291,17 @@ export interface StartPlan {
  * `check` runs for each item in order. When it returns a reason, the queue stops there for this round.
  * `hostWaits` has the items that wait for their SSH host (`queueHostWaits`). They are skipped too, so an offline host does
  * not stop the tasks of the other repositories.
+ * `released` has the running items that do not use a place now, because their SSH host is away (`HostSettle.releases`).
  */
-export function nextStarts(state: QueueState, now: number, check: StartCheck = alwaysStart, hostWaits: ReadonlyMap<string, string> = new Map()): StartPlan {
+export function nextStarts(
+    state: QueueState,
+    now: number,
+    check: StartCheck = alwaysStart,
+    hostWaits: ReadonlyMap<string, string> = new Map(),
+    released: ReadonlySet<string> = new Set()
+): StartPlan {
     if (state.settings.paused) return { items: [] };
-    const free = state.settings.maxRunning - activeCount(state);
+    const free = state.settings.maxRunning - state.items.filter(item => isActive(item) && !released.has(item.id)).length;
     const items: QueueItem[] = [];
     if (free <= 0) return { items };
     for (const item of queuedItems(state)) {
@@ -310,13 +317,14 @@ export function nextStarts(state: QueueState, now: number, check: StartCheck = a
 
 /**
  * Returns the queued and the running items whose SSH host is not connected, with the reason. A queued item then does not
- * start. A running item keeps its place: the process does not know the state of its agent.
+ * start. A running item stays "running": the process does not know the state of its agent. It keeps its place for
+ * `HOST_PLACE_MS` (`HostSettle.releases`).
  */
 export async function queueHostWaits(state: QueueState, hosts: Pick<HostWaits, 'wait'>): Promise<Map<string, string>> {
     const waits = new Map<string, string>();
     for (const item of state.items) {
         if (item.status !== 'queued' && item.status !== 'running') continue;
-        const wait = await hosts.wait(item.repoPath, 'task');
+        const wait = await hosts.wait(item.repoPath, item.status === 'running' ? 'agent' : 'task');
         if (wait) waits.set(item.id, wait);
     }
     return waits;
@@ -364,13 +372,16 @@ export function markStarted(state: QueueState, id: string, started: { worktreePa
 /**
  * Records a failed start. The item goes to the end of the queue with its error, and waits `RETRY_DELAY_MS`. After
  * `MAX_START_ATTEMPTS` failed starts, the item gets the status "failed" and stays there.
+ * The item loses its `startBranch`, because the host answered with an error. With `keepBranch`, the item keeps it: the
+ * process does not know if the host made the worktree.
  */
-export function markStartFailed(state: QueueState, id: string, error: string, now: number): QueueState {
+export function markStartFailed(state: QueueState, id: string, error: string, now: number, keepBranch = false): QueueState {
     const item = state.items.find(entry => entry.id === id);
     if (!item || (item.status !== 'starting' && item.status !== 'queued')) return state;
     const attempts = item.attempts + 1;
-    // The host answered. A worktree with this branch is possibly not from this item, so the next start must not use it.
-    const { startBranch: _startBranch, ...rest } = item;
+    // After an answer of the host, a worktree with this branch is possibly not from this item. The next start must not use it.
+    const { startBranch, ...others } = item;
+    const rest: QueueItem = keepBranch && startBranch !== undefined ? { ...others, startBranch } : others;
     const failed: QueueItem =
         attempts >= MAX_START_ATTEMPTS
             ? { ...rest, status: 'failed', attempts, error, updatedAt: now, finishedAt: now }
@@ -457,11 +468,12 @@ export function finishReason(item: QueueItem, seen: AgentObservation, settings: 
  * Prepares a queue that the app read at its start. A start that did not end (the app stopped during it) counts as a
  * failed start, so the item goes to the end of the queue. Running items stay running: their agents keep working
  * after a restart of the app, and `finishReason` finds the agents that stopped.
+ * The item keeps its `startBranch`: the SSH host possibly made the worktree before the process stopped.
  */
 export function recoverQueue(state: QueueState, now: number): QueueState {
     let next = state;
     for (const item of state.items.filter(entry => entry.status === 'starting')) {
-        next = markStartFailed(next, item.id, 'ShipWarden stopped during the start.', now);
+        next = markStartFailed(next, item.id, 'ShipWarden stopped during the start.', now, true);
     }
     return next;
 }

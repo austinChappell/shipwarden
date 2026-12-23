@@ -1,6 +1,7 @@
 import type { AgentMode } from '@shared/agent-modes';
 import {
     appOnlyActions,
+    checksRunVariables,
     checksVariable,
     clipDetail,
     decideRun,
@@ -14,7 +15,8 @@ import {
     WAIT_FOR_APP_PREFIX,
     waitForAppDetail,
     type AutomationHttpRequest,
-    type RunLog
+    type RunLog,
+    type RunVariables
 } from '@shared/automation-engine';
 import { ciFailedEvents, type WorktreePlace } from '@shared/automation-events';
 import { conditionHolds, describeCondition, renderTemplate, type HttpResponse } from '@shared/automation-templates';
@@ -90,7 +92,7 @@ export interface HeadlessEngineOptions {
     http(request: AutomationHttpRequest): Promise<HttpResponse>;
     /** The checks of a commit, and the saved log of an Actions job. Without them, the {{checks}} variable needs the app. */
     checks?: {
-        list(worktreePath: string, sha: string): Promise<CheckRun[]>;
+        list(worktreePath: string, repoPath: string | undefined, sha: string): Promise<CheckRun[]>;
         saveLog(worktreePath: string, jobId: number): Promise<string>;
         /** The text of the log for an agent on an SSH host. It cannot read a file of this Mac. */
         readLog(worktreePath: string, repoPath: string | undefined, jobId: number): Promise<string>;
@@ -325,9 +327,10 @@ export class HeadlessEngine {
                 return;
             }
             if (run.status !== 'running') await store.updateRun(run.id, { status: 'running', detail: '' });
-            const values = eventVariables(run.event, await this.checkVariables(automation, run.event));
+            const extra = await this.checkVariables(automation, run.event);
+            const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {
-                await this.runActions(automation, run, automation.actions, values, log);
+                await this.runActions(automation, run, automation.actions, variables, log);
             } catch (error) {
                 if (!(error instanceof StopRun)) throw error;
                 log.lines.push(error.detail);
@@ -370,19 +373,21 @@ export class HeadlessEngine {
         return undefined;
     }
 
-    private async checkVariables(automation: Automation, event: AutomationEvent): Promise<Record<string, string>> {
+    private async checkVariables(automation: Automation, event: AutomationEvent): Promise<RunVariables> {
         const checks = this.options.checks;
         const canHaveChecks = event.trigger === 'ci.failed' || event.trigger === 'manual';
-        if (!checks || !canHaveChecks || !usesVariable(automation, 'checks') || !event.worktreePath || !event.pr?.headSha) return {};
+        if (!checks || !canHaveChecks || !usesVariable(automation, 'checks') || !event.worktreePath || !event.pr?.headSha) {
+            return { values: {}, agentValues: {} };
+        }
         const target = event.worktreePath;
-        const list = await checks.list(target, event.pr.headSha);
-        return {
-            checks: await checksVariable(
+        const list = await checks.list(target, event.repoPath, event.pr.headSha);
+        return checksRunVariables(
+            await checksVariable(
                 list,
                 check => checks.saveLog(target, check.id).catch(() => undefined),
                 isRemoteWorkspacePath(target) ? check => checks.readLog(target, event.repoPath, check.id).catch(() => undefined) : undefined
             )
-        };
+        );
     }
 
     /** Runs a list of actions in order. An "If" action runs one of its lists. A "Stop" action throws `StopRun`. */
@@ -390,14 +395,15 @@ export class HeadlessEngine {
         automation: Automation,
         run: AutomationRun,
         actions: readonly AutomationAction[],
-        values: Record<string, string | undefined>,
+        variables: RunVariables,
         log: RunLog
     ): Promise<void> {
+        const { values } = variables;
         for (const action of actions) {
             if (action.type === 'if') {
                 const agrees = conditionHolds(action.condition, values);
                 log.lines.push(`If ${describeCondition(action.condition)}: ${agrees ? 'yes' : 'no'}.`);
-                await this.runActions(automation, run, agrees ? action.then : (action.else ?? []), values, log);
+                await this.runActions(automation, run, agrees ? action.then : (action.else ?? []), variables, log);
                 continue;
             }
             if (action.type === 'stop') {
@@ -405,7 +411,7 @@ export class HeadlessEngine {
                 if (action.fail) throw new Error(reason ?? 'A "Stop" action failed the run.');
                 throw new StopRun(reason ?? 'A "Stop" action stopped the run.');
             }
-            log.lines.push(await this.runAction(automation, run, action, values, log.actions === 0));
+            log.lines.push(await this.runAction(automation, run, action, variables, log.actions === 0));
             log.actions += 1;
         }
     }
@@ -414,7 +420,7 @@ export class HeadlessEngine {
         automation: Automation,
         run: AutomationRun,
         action: AutomationAction,
-        values: Record<string, string | undefined>,
+        { values, agentValues }: RunVariables,
         first: boolean
     ): Promise<string> {
         const { store, agents } = this.options;
@@ -422,7 +428,7 @@ export class HeadlessEngine {
         switch (action.type) {
             case 'sendToAgent': {
                 if (!event.worktreePath) throw new Error('The worktree does not exist anymore.');
-                const session = await agents.promptAgent(event.worktreePath, renderTemplate(action.prompt, values), {
+                const session = await agents.promptAgent(event.worktreePath, renderTemplate(action.prompt, { ...values, ...agentValues }), {
                     ...(event.sessionId ? { sessionId: event.sessionId } : {}),
                     ...(event.repoPath ? { repoPath: event.repoPath } : {}),
                     ...(action.mode ? { mode: action.mode } : {})
@@ -446,7 +452,7 @@ export class HeadlessEngine {
                 const started = await agents.startInNewWorktree(
                     repoPath,
                     branch,
-                    renderTemplate(action.prompt, { ...values, branch }),
+                    renderTemplate(action.prompt, { ...values, ...agentValues, branch }),
                     action.agentId,
                     action.mode,
                     undefined,

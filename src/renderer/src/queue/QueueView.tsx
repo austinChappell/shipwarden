@@ -32,6 +32,7 @@ import { useHostWaitOf } from '../hosts/host-queries';
 import { useBudgetWaitFor } from '../usage-budget';
 import { errorText } from '../util';
 import { changeQueue, useTaskQueue } from './queue-queries';
+import { queueRunner } from './queue-runner';
 
 interface Props {
     repoLabel(repo: string): string;
@@ -72,12 +73,12 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
     // The next task that can start now, without the budget. When the budget stops it, the queue waits.
     const hostWaitOf = useHostWaitOf();
     const hostWaits = new Map(
-        queued.flatMap(item => {
-            const wait = hostWaitOf(item.repoPath, 'task');
+        [...active, ...queued].flatMap(item => {
+            const wait = hostWaitOf(item.repoPath, item.status === 'queued' ? 'task' : 'agent');
             return wait ? [[item.id, wait] as const] : [];
         })
     );
-    const next = nextStarts(state, Date.now(), undefined, hostWaits).items[0];
+    const next = nextStarts(state, Date.now(), undefined, hostWaits, queueRunner.released).items[0];
     const budgetWait = useBudgetWaitFor(next?.agentId, next?.repoPath);
     const waiting = next ? budgetWait : undefined;
 
@@ -182,7 +183,7 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
                                             key={item.id}
                                             item={item}
                                             repoLabel={repoLabel}
-                                            detail={item.startedAt ? `started ${formatAgo(new Date(item.startedAt).toISOString())}` : 'Making the worktree'}
+                                            detail={activeDetail(item, hostWaits.get(item.id), queueRunner.released.has(item.id))}
                                         >
                                             {item.worktreePath && (
                                                 <Button icon={<GitBranch size={14} />} onClick={() => onOpenWorktree(item.worktreePath ?? '', item.sessionId)}>
@@ -254,6 +255,14 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
             </div>
         </div>
     );
+}
+
+/** The second line of a running item: its start, and why ShipWarden does not know the state of its agent on an SSH host. */
+function activeDetail(item: QueueItem, hostWait: string | undefined, released: boolean): string {
+    if (!item.startedAt) return 'Making the worktree';
+    const started = `started ${formatAgo(new Date(item.startedAt).toISOString())}`;
+    if (!hostWait) return started;
+    return `${started} · ${hostWait}${released ? ' Other tasks can use its place now.' : ''}`;
 }
 
 /** The second line of a queued item: who added it, and why it waits for its SSH host, or the error of the last failed start. */

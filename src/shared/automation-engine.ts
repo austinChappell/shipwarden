@@ -99,27 +99,49 @@ export interface RunLog {
 /** The check conclusions that count as a failure. */
 export const FAILED_CONCLUSIONS: ReadonlySet<string> = new Set(['failure', 'timed_out', 'error', 'action_required']);
 
+/** The values of the {{checks}} variable. */
+export interface ChecksText {
+    /** The value for all actions. It never has text of a log: an action can send the value to a different service. */
+    text: string;
+    /** The value for the prompts of the agents on an SSH host, with the end of each log. Undefined: the agents get `text`. */
+    agentText?: string;
+}
+
+/** The variables of a run. Only the prompts of the agents get `agentValues`, and these replace the same names of `values`. */
+export interface RunVariables {
+    values: Record<string, string | undefined>;
+    agentValues: Record<string, string>;
+}
+
+/** Returns the {{checks}} variable of a run from the result of `checksVariable`. */
+export function checksRunVariables({ text, agentText }: ChecksText): RunVariables {
+    return { values: { checks: text }, agentValues: agentText === undefined ? {} : { checks: agentText } };
+}
+
 /**
- * The value of the {{checks}} variable: one line for each failed check. A GitHub Actions job gives the path of its
- * saved log. `saveLog` returns undefined when the log did not save.
- * An agent on an SSH host cannot read a file of this Mac. For it, `readLog` gives the text of the log, and the value has
- * the end of the log.
+ * Makes the {{checks}} variable: one line for each failed check. A GitHub Actions job gives the path of its saved log.
+ * `saveLog` returns undefined when the log did not save.
+ * An agent on an SSH host cannot read a file of this Mac. For it, `readLog` gives the text of the log, and `agentText`
+ * has the end of the log. The other actions then get the link of the check.
  */
 export async function checksVariable(
     checks: readonly CheckRun[],
     saveLog: (check: CheckRun) => Promise<string | undefined>,
     readLog?: (check: CheckRun) => Promise<string | undefined>
-): Promise<string> {
+): Promise<ChecksText> {
     const failed = checks.filter(check => FAILED_CONCLUSIONS.has(check.conclusion ?? ''));
-    const lines = await Promise.all(
+    if (failed.length === 0) return { text: '(ShipWarden found no failed checks. Look at the checks of the pull request.)' };
+    if (!readLog) {
+        const lines = await Promise.all(failed.map(async check => checkLine(check, check.isActions ? await saveLog(check) : undefined)));
+        return { text: lines.join('\n') };
+    }
+    const agentLines = await Promise.all(
         failed.map(async check => {
-            if (!check.isActions) return checkLine(check);
-            if (!readLog) return checkLine(check, await saveLog(check));
-            const log = await readLog(check);
+            const log = check.isActions ? await readLog(check) : undefined;
             return log === undefined ? checkLine(check) : checkLogLine(check, log);
         })
     );
-    return lines.length > 0 ? lines.join('\n') : '(ShipWarden found no failed checks. Look at the checks of the pull request.)';
+    return { text: failed.map(check => checkLine(check)).join('\n'), agentText: agentLines.join('\n') };
 }
 
 /** Cuts a long text for the run history. */

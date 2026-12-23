@@ -115,19 +115,20 @@ describe('checksVariable', () => {
             { id: 2, name: 'lint', conclusion: 'success', isActions: true, url: 'https://ci/2' },
             { id: 3, name: 'deploy', conclusion: 'timed_out', isActions: false, url: 'https://ci/3' }
         ] as CheckRun[];
-        expect(await checksVariable(checks, async check => `/logs/${check.id}.log`)).toBe(
-            '- "build": the full log is in /logs/1.log\n- "deploy": the details are at https://ci/3'
-        );
-        expect(await checksVariable([], async () => undefined)).toContain('found no failed checks');
+        expect(await checksVariable(checks, async check => `/logs/${check.id}.log`)).toEqual({
+            text: '- "build": the full log is in /logs/1.log\n- "deploy": the details are at https://ci/3'
+        });
+        expect((await checksVariable([], async () => undefined)).text).toContain('found no failed checks');
     });
 
-    it('gives the end of the log, and no path of this Mac, for an agent on a host', async () => {
+    it('gives the end of the log only to an agent on a host, and no path of this Mac', async () => {
         const checks = [{ id: 1, name: 'build', conclusion: 'failure', isActions: true, url: 'https://ci/1' }] as CheckRun[];
         const saveLog = async () => '/logs/1.log';
-        const text = await checksVariable(checks, saveLog, async () => 'Error: no such module');
-        expect(text).toContain('Error: no such module');
-        expect(text).not.toContain('/logs/1.log');
-        expect(await checksVariable(checks, saveLog, async () => undefined)).toContain('https://ci/1');
+        const { text, agentText } = await checksVariable(checks, saveLog, async () => 'Error: no such module');
+        expect(agentText).toContain('Error: no such module');
+        expect(agentText).not.toContain('/logs/1.log');
+        expect(text).toBe('- "build": the details are at https://ci/1');
+        expect((await checksVariable(checks, saveLog, async () => undefined)).agentText).toContain('https://ci/1');
     });
 });
 

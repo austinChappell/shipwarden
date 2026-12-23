@@ -339,6 +339,19 @@ describe('a repository on an SSH host', () => {
         expect(startIds(state)).toEqual(['a']);
     });
 
+    it('keeps the branch of a start that did not end when the process stopped', () => {
+        const state = markStartBranch(markStarting(mixed(), 'a', NOW), 'a', 'a-branch');
+        const read = recoverQueue(normalizeQueueState(JSON.parse(JSON.stringify(state))), NOW);
+        expect(read.items.find(item => item.id === 'a')).toMatchObject({ status: 'queued', attempts: 1, startBranch: 'a-branch' });
+    });
+
+    it('starts another task in the place of a running item whose host is away', () => {
+        const state = startAll(mixed(), ['a']);
+        const waits = new Map([['a', 'Waiting for the host.']]);
+        expect(nextStarts(state, NOW, undefined, waits).items).toEqual([]);
+        expect(nextStarts(state, NOW, undefined, waits, new Set(['a'])).items.map(item => item.id)).toEqual(['b']);
+    });
+
     it('puts an item back in its place without a failed attempt, and keeps the branch of the start', () => {
         let state = markStartBranch(markStarting(mixed(), 'a', NOW), 'a', 'a-branch');
         state = markStartWaiting(state, 'a', NOW);

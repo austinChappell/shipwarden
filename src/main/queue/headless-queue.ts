@@ -140,7 +140,8 @@ export class HeadlessQueue {
 
     private async startItems(): Promise<void> {
         const state = await this.options.store.get();
-        const plan = nextStarts(state, this.now(), undefined, await queueHostWaits(state, this.options.hosts));
+        const hostWaits = await queueHostWaits(state, this.options.hosts);
+        const plan = nextStarts(state, this.now(), undefined, hostWaits, this.hostSettle.releases(hostWaits.keys(), this.now()));
         // The starts run one after the other. Two git worktree commands at the same time can fail on the same repository.
         for (const item of plan.items) {
             if (!this.started) return;

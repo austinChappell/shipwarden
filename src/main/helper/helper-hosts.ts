@@ -119,14 +119,16 @@ export class HelperHosts {
     /**
      * The hosts of `hosts.json` with their connection states. A host without a connection in the helper is "connecting"
      * while the handover time runs. It is "offline" when the helper does not connect to it (`hostOwner`), and when the
-     * user does not permit the connections of the helper.
+     * user does not permit the connections of the helper. While the app is connected to the helper, the app has all hosts,
+     * and `appWithoutWindow` gives this reason.
      */
     async links(): Promise<HostLink[]> {
         const configs = await new HostStore(join(this.options.userData, 'hosts.json')).list();
         const connects = this.started && (await this.options.allowed());
         return configs.map(config => ({
             config,
-            connection: this.ssh.get(config.id)?.state ?? (connects && hostOwner(config, this.appConnected) === 'helper' ? 'connecting' : 'offline')
+            connection: this.ssh.get(config.id)?.state ?? (connects && hostOwner(config, this.appConnected) === 'helper' ? 'connecting' : 'offline'),
+            ...(this.appConnected ? { appWithoutWindow: true } : {})
         }));
     }
 

@@ -953,6 +953,19 @@ describe('the core operations', () => {
         expect(applied).toContain(REMOTE_REPO);
     });
 
+    it('shows the label rules in the approval of a save from a host', async () => {
+        const { runFromHost, approvals } = setup({ remote: true });
+        const value = automation({
+            id: 'triage',
+            name: 'Triage',
+            trigger: { type: 'task.new' },
+            actions: [{ type: 'startAgent', prompt: 'Fix it' }],
+            binding: { repos: ['/home/me/src/api'], labelRepos: [{ label: 'bug', repo: REMOTE_REPO }] }
+        });
+        await runFromHost('automation.save', { automation: JSON.stringify(value) }, REMOTE_WORKTREE);
+        expect(approvals[0].summary).toContain(`Repositories: ${REMOTE_REPO}. Label "bug": ${REMOTE_REPO}. Actions:`);
+    });
+
     it('creates an automation for a repository on a host, also while the host is offline', async () => {
         const definition = { ...automation({ id: 'remote', name: 'Remote' }), binding: undefined };
         const { run, saved } = setup({ remote: true, hostState: 'offline', answers: [`\`\`\`json\n${JSON.stringify(definition)}\n\`\`\``] });

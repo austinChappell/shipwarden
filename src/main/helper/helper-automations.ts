@@ -30,7 +30,8 @@ export interface HelperAutomationsOptions {
     /** The GitHub requests. Only GitHub repositories give CI events in the helper. */
     github: {
         branchSummaries(root: string): Promise<Record<string, BranchSummary>>;
-        checks(root: string, sha: string): Promise<CheckRun[]>;
+        /** `repo` is the project repository of the worktree. */
+        checks(root: string, repo: string | undefined, sha: string): Promise<CheckRun[]>;
         saveJobLog(root: string, jobId: number): Promise<string>;
         /** The text of a log for an agent on an SSH host. `repo` is the project repository of the worktree. */
         jobLog(root: string, repo: string | undefined, jobId: number): Promise<string>;
@@ -114,7 +115,7 @@ export class HelperAutomations {
             hosts: options.hosts,
             http: options.http,
             checks: {
-                list: (worktree, sha) => options.github.checks(worktree, sha),
+                list: (worktree, repo, sha) => options.github.checks(worktree, repo, sha),
                 saveLog: (worktree, jobId) => options.github.saveJobLog(worktree, jobId),
                 readLog: (worktree, repo, jobId) => options.github.jobLog(worktree, repo, jobId)
             },

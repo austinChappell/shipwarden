@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from './hosts';
-import { HOST_SETTLE_MS, HostSettle, hostWaits, type HostLink } from './host-wait';
+import { HOST_PLACE_MS, HOST_SETTLE_MS, HostSettle, hostWaits, isHostWait, type HostLink } from './host-wait';
 
 const REPO = 'sw-ssh://build-1/home/me/src/api';
 
@@ -23,6 +23,13 @@ describe('hostWaits', () => {
         expect(await waits.wait(REPO, 'task')).toContain('Add the host again, or remove the task from the queue.');
     });
 
+    it('tells that the app without a window has the connections', async () => {
+        const waits = hostWaits({ hosts: async () => link('offline').map(item => ({ ...item, appWithoutWindow: true })), read: async () => [] });
+        const text = await waits.wait(REPO, 'run');
+        expect(text).toContain('ShipWarden is open without a window. Open its window or quit it.');
+        expect(isHostWait(text)).toBe(true);
+    });
+
     it('reads the repository to find a link that is down while the state is "connected"', async () => {
         const read = vi.fn(async (): Promise<unknown> => []);
         const waits = hostWaits({ hosts: async () => link('connected'), read });
@@ -39,5 +46,21 @@ describe('HostSettle', () => {
         settle.waits('a', 1000);
         expect(settle.settling('a', 1000 + HOST_SETTLE_MS - 1)).toBe(true);
         expect(settle.settling('a', 1000 + HOST_SETTLE_MS)).toBe(false);
+    });
+
+    it('releases the place after a long wait without a break', () => {
+        const settle = new HostSettle();
+        const step = HOST_SETTLE_MS / 2;
+        let now = 0;
+        for (; now < HOST_PLACE_MS; now += step) {
+            settle.waits('a', now);
+            expect(settle.releases(['a'], now).size).toBe(0);
+        }
+        settle.waits('a', now);
+        expect([...settle.releases(['a'], now)]).toEqual(['a']);
+        // The host was connected for a time, so a new wait starts.
+        now += HOST_SETTLE_MS;
+        settle.waits('a', now);
+        expect(settle.releases(['a'], now).size).toBe(0);
     });
 });
