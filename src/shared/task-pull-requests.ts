@@ -104,7 +104,9 @@ export function withLinks(state: TaskPullRequestState, added: readonly TaskPullR
               }
             : link;
         if (old && JSON.stringify(old) === JSON.stringify(next)) continue;
-        links = { ...links, [key]: next };
+        // One copy for all the links. A copy for each link is slow for a large list.
+        if (links === state.links) links = { ...links };
+        links[key] = next;
     }
     if (links === state.links && removed === state.removed) return state;
     const keys = Object.keys(links);
