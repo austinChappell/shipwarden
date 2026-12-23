@@ -1,7 +1,20 @@
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { compareEntries, fileNameError, freeName, isSameOrInside, joinPath, type ContentMatch, type ContentSearchResult, type FileEntry } from '@shared/files';
+import {
+    compareEntries,
+    fileNameError,
+    freeName,
+    isGitFolder,
+    isSameOrInside,
+    joinPath,
+    parentPath,
+    type ContentMatch,
+    type ContentSearchResult,
+    type FileEntry,
+    type SaveResult
+} from '@shared/files';
 import { kindFromExtension, MAX_TEXT_FILE_SIZE, sniffKind, type FileInfo, type FileKind } from '@shared/file-types';
 
 /** ShipWarden does not open text files that are larger than this limit. */
@@ -16,6 +29,11 @@ const HIDDEN_NAMES = new Set(['.git', '.DS_Store']);
 const SKIPPED_FOLDERS = ['node_modules', '.git'];
 /** The maximum number of files in the file list of a folder without git. */
 const MAX_PLAIN_FILES = 50_000;
+
+/** Returns the hash of the text of a file. `saveFile` compares it with the text that the editor read. */
+export function textHash(text: string): string {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+}
 
 interface GitResult {
     stdout: string;
@@ -154,18 +172,74 @@ async function exists(absolute: string): Promise<boolean> {
     );
 }
 
+/** True when both absolute paths give the same entry on disk. The function does not follow a symbolic link. */
+async function isSameEntry(a: string, b: string): Promise<boolean> {
+    const [first, second] = await Promise.all([a, b].map(file => fs.lstat(file, { bigint: true }).catch(() => undefined)));
+    return !!first && !!second && first.dev === second.dev && first.ino === second.ino;
+}
+
+/**
+ * Returns the real path of an absolute path. For a path that does not exist, the real path of the nearest parent folder
+ * that exists gives the start.
+ * @throws An `Error` for a link to a path that does not exist, because a write to the link makes a file at that path.
+ */
+async function realPathOf(absolute: string): Promise<string> {
+    try {
+        return await fs.realpath(absolute);
+    } catch (error) {
+        const parent = path.dirname(absolute);
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === absolute) throw error;
+        if (await exists(absolute)) throw new Error(`"${path.basename(absolute)}" is a link to a path that does not exist.`);
+        return path.join(await realPathOf(parent), path.basename(absolute));
+    }
+}
+
+/**
+ * Converts a path relative to the root to a real absolute path, without symbolic links. With `entry`, the function
+ * resolves only the parent folder, so a call can move or delete a link itself.
+ * @throws An `Error` when the real path is outside the real path of the root, or in a .git folder.
+ */
+async function resolveRealInside(root: string, relativePath: string, entry = false): Promise<string> {
+    const absolute = resolveInside(root, relativePath);
+    const realRoot = await fs.realpath(root);
+    if (absolute === path.resolve(root)) return realRoot;
+    const real = entry ? path.join(await realPathOf(path.dirname(absolute)), path.basename(absolute)) : await realPathOf(absolute);
+    if (!isInside(realRoot, real)) {
+        throw new Error(`The path "${relativePath}" is outside the worktree.`);
+    }
+    if (path.relative(realRoot, real).split(path.sep).some(isGitFolder)) {
+        throw new Error(`The path "${relativePath}" is in the .git folder. ShipWarden does not use the .git folder.`);
+    }
+    return real;
+}
+
+export interface FileServiceOptions {
+    /**
+     * True: the real path of each file must be in the worktree and not in its .git folder, so a symbolic link cannot give
+     * a different file. The runtime of an SSH host and the file operations use it. Without it, the user can open a link
+     * to a file outside a local worktree in the editor.
+     */
+    confined?: boolean;
+}
+
 /** Reads folders and files of a worktree for the file explorer and the editor, and changes them. */
 export class FileService {
     /** `trash` moves a file or a folder to the Trash. The tests replace it. */
     constructor(
         private readonly trash: (absolute: string) => Promise<void> = async () => {
             throw new Error('The Trash is not available.');
-        }
+        },
+        private readonly options: FileServiceOptions = {}
     ) {}
+
+    /** Returns the absolute path for a call. With `entry`, the call uses a link itself and not the target of the link. */
+    private async locate(root: string, relativePath: string, entry = false): Promise<string> {
+        return this.options.confined ? resolveRealInside(root, relativePath, entry) : resolveInside(root, relativePath);
+    }
 
     /** Lists one folder. `directory` is relative to the root. An empty string is the root. */
     async listDirectory(root: string, directory: string): Promise<FileEntry[]> {
-        const absolute = resolveInside(root, directory);
+        const absolute = await this.locate(root, directory);
         const dirents = await fs.readdir(absolute, { withFileTypes: true });
         const entries: FileEntry[] = [];
         for (const dirent of dirents) {
@@ -242,7 +316,7 @@ export class FileService {
 
     /** Returns the size and the kind of a file, so that the page can select a view. */
     async info(root: string, file: string): Promise<FileInfo> {
-        const absolute = resolveInside(root, file);
+        const absolute = await this.locate(root, file);
         const stat = await fs.stat(absolute);
         if (!stat.isFile()) {
             throw new Error(`The path "${file}" is not a file.`);
@@ -251,7 +325,7 @@ export class FileService {
     }
 
     async readFile(root: string, file: string): Promise<string> {
-        const absolute = resolveInside(root, file);
+        const absolute = await this.locate(root, file);
         const stat = await fs.stat(absolute);
         if (stat.size > MAX_FILE_SIZE) {
             throw new Error(`The file "${file}" is larger than 5 MB. ShipWarden does not open it.`);
@@ -265,8 +339,7 @@ export class FileService {
 
     /**
      * Reads at most `length` bytes of a file from the byte `start`. A read after the end of the file gives fewer bytes.
-     * The viewers of media files on an SSH host use it. The real path of the file must be in the real path of the root,
-     * so a symbolic link cannot give a file outside the worktree.
+     * The viewers of media files on an SSH host use it. It always checks the real path, also without `confined`.
      * @throws An `Error` when the path is outside the root, when the path is not a file, or when the range is not valid.
      */
     async readRange(root: string, file: string, start: number, length: number): Promise<Buffer> {
@@ -276,12 +349,7 @@ export class FileService {
         if (length > MAX_RANGE_BYTES) {
             throw new Error(`A read can have at most ${MAX_RANGE_BYTES} bytes. Read the file in smaller parts.`);
         }
-        const absolute = resolveInside(root, file);
-        const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(absolute)]);
-        if (!isInside(realRoot, realFile)) {
-            throw new Error(`The path "${file}" is outside the worktree.`);
-        }
-        const handle = await fs.open(realFile, 'r');
+        const handle = await fs.open(await resolveRealInside(root, file), 'r');
         try {
             if (!(await handle.stat()).isFile()) {
                 throw new Error(`The path "${file}" is not a file.`);
@@ -303,28 +371,61 @@ export class FileService {
     }
 
     async writeFile(root: string, file: string, content: string): Promise<void> {
-        await fs.writeFile(resolveInside(root, file), content, 'utf8');
+        await fs.writeFile(await this.locate(root, file), content, 'utf8');
+    }
+
+    /**
+     * Saves a text file only when the file on disk still has the text with the hash `expected` (`textHash`). Null: the
+     * file must not exist. A file that already has the new text is saved: a save can finish on an SSH host after the
+     * link dropped, and the user then saves again. The runtime of an SSH host gives `undefined` in place of null, because
+     * its handlers change each null argument.
+     */
+    async saveFile(root: string, file: string, content: string, expected: string | null | undefined): Promise<SaveResult> {
+        const absolute = await this.locate(root, file);
+        const current = await fs.readFile(absolute).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return undefined;
+            throw error;
+        });
+        const hash = current ? textHash(current.toString('utf8')) : null;
+        const next = textHash(content);
+        if (hash === next) return { status: 'saved', hash: next };
+        if (hash !== (expected ?? null)) return { status: 'conflict', hash };
+        // The folder of a deleted file can be gone too.
+        if (hash === null) await fs.mkdir(path.dirname(absolute), { recursive: true });
+        await fs.writeFile(absolute, content, 'utf8');
+        return { status: 'saved', hash: next };
+    }
+
+    /** Fails when `createFile` or `createFolder` cannot use the path. A missing parent folder is valid. It changes nothing. */
+    async checkCreate(root: string, target: string): Promise<void> {
+        await this.newEntry(root, target);
+    }
+
+    /** Fails when `move` cannot move the entry to the new path. It changes nothing. */
+    async checkMove(root: string, from: string, to: string): Promise<void> {
+        await this.movePaths(root, from, to);
+    }
+
+    /** Checks the path of a new file or folder. Returns its absolute path. */
+    private async newEntry(root: string, target: string): Promise<string> {
+        checkNewPath(target);
+        const absolute = await this.locate(root, target);
+        if (await exists(absolute)) {
+            throw new Error(`"${target}" already exists.`);
+        }
+        return absolute;
     }
 
     /** Makes an empty file. A path with "/" also makes the missing folders. */
     async createFile(root: string, file: string): Promise<void> {
-        checkNewPath(file);
-        const absolute = resolveInside(root, file);
-        if (await exists(absolute)) {
-            throw new Error(`"${file}" already exists.`);
-        }
+        const absolute = await this.newEntry(root, file);
         await fs.mkdir(path.dirname(absolute), { recursive: true });
         await fs.writeFile(absolute, '', { flag: 'wx' });
     }
 
     /** Makes a folder. A path with "/" also makes the missing parent folders. */
     async createFolder(root: string, folder: string): Promise<void> {
-        checkNewPath(folder);
-        const absolute = resolveInside(root, folder);
-        if (await exists(absolute)) {
-            throw new Error(`"${folder}" already exists.`);
-        }
-        await fs.mkdir(absolute, { recursive: true });
+        await fs.mkdir(await this.newEntry(root, folder), { recursive: true });
     }
 
     /**
@@ -335,27 +436,40 @@ export class FileService {
         if (from === to) {
             return;
         }
+        const { source, target } = await this.movePaths(root, from, to);
+        await fs.rename(source, target);
+    }
+
+    /** Checks the paths of a move. Returns the absolute paths. */
+    private async movePaths(root: string, from: string, to: string): Promise<{ source: string; target: string }> {
         checkNewPath(from);
         checkNewPath(to);
         if (isSameOrInside(from, to)) {
             throw new Error(`ShipWarden cannot move "${from}" into itself.`);
         }
-        const source = resolveInside(root, from);
-        const target = resolveInside(root, to);
+        const source = await this.locate(root, from, true);
+        const target = await this.locate(root, to, true);
         if (!(await exists(source))) {
             throw new Error(`"${from}" does not exist.`);
         }
-        if (from.toLowerCase() !== to.toLowerCase() && (await exists(target))) {
+        // A disk that ignores case gives the same entry for a change of the case. On other disks, "a.ts" and "A.ts" can be
+        // two files, and the rename would replace the second file.
+        const sameEntry = from.toLowerCase() === to.toLowerCase() && (await isSameEntry(source, target));
+        if (!sameEntry && (await exists(target))) {
             throw new Error(`"${to}" already exists.`);
         }
-        await fs.rename(source, target);
+        const parent = await fs.stat(path.dirname(target)).catch(() => undefined);
+        if (!parent?.isDirectory()) {
+            throw new Error(`The folder "${parentPath(to)}" does not exist.`);
+        }
+        return { source, target };
     }
 
     /** Moves files and folders to the Trash. */
     async delete(root: string, paths: string[]): Promise<void> {
         for (const relative of paths) {
             checkNewPath(relative);
-            await this.trash(resolveInside(root, relative));
+            await this.trash(await this.locate(root, relative, true));
         }
     }
 
@@ -367,7 +481,7 @@ export class FileService {
         if (directory) {
             checkNewPath(directory);
         }
-        const target = resolveInside(root, directory);
+        const target = await this.locate(root, directory);
         const taken = new Set(await fs.readdir(target));
         const copied: string[] = [];
         for (const source of sources) {

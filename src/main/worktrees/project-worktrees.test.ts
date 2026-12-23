@@ -127,4 +127,9 @@ describe('ProjectWorktrees.locate', () => {
         const { projectWorktrees } = service();
         await expect(projectWorktrees.locate('/home/me', '.zshrc')).rejects.toThrow('"/home/me/.zshrc" is not in a worktree of a project.');
     });
+
+    it('refuses a worktree on an SSH host, because the apps of this Mac cannot open its files', async () => {
+        const { projectWorktrees } = service();
+        await expect(projectWorktrees.locate('sw-ssh://box/srv/api', 'a.ts')).rejects.toThrow('Not available for remote worktrees yet');
+    });
 });

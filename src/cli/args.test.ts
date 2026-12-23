@@ -113,6 +113,8 @@ describe('resolveArgs', () => {
 
     it('reads stdin and files', () => {
         expect(resolveArgs({ prompt: '-' }, 'prompt', undefined, read)).toEqual({ prompt: 'from stdin' });
+        // The text of a file does not change.
+        expect(resolveArgs({ content: '-' }, 'content', undefined, () => '  a\n')).toEqual({ content: '  a\n' });
         expect(resolveArgs({ automation: '@a.json' }, undefined, { automation: 'a.json' }, read)).toEqual({ automation: '{"title":"From a.json"}' });
     });
 

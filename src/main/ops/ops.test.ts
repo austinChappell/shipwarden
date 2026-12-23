@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentDialog } from '@shared/agent-dialog';
 import { SECRET_MASK, type Automation } from '@shared/automations';
 import { checkFactories, type Factory } from '@shared/factories';
@@ -20,8 +23,9 @@ import type { TerminalSession } from '@shared/terminal';
 import type { ApprovalRequest } from '../mcp/approvals';
 import type { McpWorktree } from '../mcp/tools';
 import { OP_HANDLERS } from './index';
-import { findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
+import { filesOfRoot, findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
 import { hostPaths } from './host-paths';
+import { FileService, textHash } from '../files/file-service';
 
 const worktrees: McpWorktree[] = [
     { path: '/r/app', branch: 'main', name: 'main', repo: '/r/app', isMain: true, agents: [] },
@@ -112,6 +116,10 @@ interface SetupOptions {
     codeFolder?: string;
     /** The clones on this Mac that a project has, by "owner/name". */
     localClones?: Record<string, string>;
+    /** The folder on disk of each worktree, for the file operations. */
+    fileRoots?: Record<string, string>;
+    /** Called at each approval, for example to change a file while the dialog shows. */
+    onApprove?(): Promise<void>;
     /** The error of each clone. */
     cloneError?: string;
 }
@@ -213,9 +221,15 @@ function setup(options: SetupOptions = {}) {
             return local ?? `/Users/me/code/${repo.name}`;
         },
         agentFor: async (_repo, agentId) => (agentId ? TEST_AGENTS.find(agent => agent.id === agentId) : TEST_AGENTS[0]) as never,
+        files: worktree => {
+            const root = options.fileRoots?.[worktree];
+            if (!root) throw new Error(`The test has no folder for ${worktree}.`);
+            return filesOfRoot(new FileService(file => fs.rm(file, { recursive: true }), { confined: true }), root);
+        },
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
             approvals.push(request);
+            await options.onApprove?.();
             if (options.deny) throw new Error(`The user denied ${request.tool} for this worktree.`);
         },
         sessions: async () => options.sessions ?? [],
@@ -400,6 +414,178 @@ describe('OpsRunner', () => {
         await expect(run('worktree.create', {})).rejects.toThrow('needs the value "branch"');
         await expect(run('status', { all: true })).rejects.toThrow('does not take the value "all"');
         await expect(run('agent.wait', { timeout: 'soon' })).rejects.toThrow('must be a number');
+    });
+});
+
+describe('the file operations', () => {
+    let root: string;
+    let local: string;
+    beforeEach(async () => {
+        root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'sw-file-ops-')));
+        local = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'sw-file-ops-')));
+        for (const folder of [root, local]) {
+            await fs.mkdir(join(folder, 'src'));
+            await fs.writeFile(join(folder, 'src', 'a.ts'), 'one\ntwo\nthree\n');
+            await fs.writeFile(join(folder, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        }
+    });
+    afterEach(async () => {
+        await fs.rm(root, { recursive: true, force: true });
+        await fs.rm(local, { recursive: true, force: true });
+    });
+    const start = (options: SetupOptions = {}) => setup({ remote: true, fileRoots: { [REMOTE_WORKTREE]: root, '/w/app/login': local }, ...options });
+    const remote = { worktree: 'fix' };
+
+    it('reads the files of a worktree on an SSH host without an approval', async () => {
+        const { run, approvals } = start();
+        expect((await run('file.list', remote)).message).toBe('src/\nlogo.png');
+        expect((await run('file.list', { ...remote, folder: 'src' })).entries).toMatchObject([{ path: 'src/a.ts', isDirectory: false }]);
+        expect((await run('file.list', { ...remote, all: true })).files).toEqual(['logo.png', 'src/a.ts']);
+        expect(await run('file.read', { ...remote, file: 'src/a.ts', startLine: 2, endLine: 3 })).toMatchObject({
+            content: 'two\nthree',
+            hash: textHash('one\ntwo\nthree\n')
+        });
+        // An absolute path of the host in the worktree is also valid.
+        const absolute = '/home/me/.shipwarden/worktrees/api/fix/src/a.ts';
+        expect((await run('file.read', { ...remote, file: absolute })).file).toBe('src/a.ts');
+        expect((await run('file.search', { ...remote, query: 'TWO' })).matches).toEqual([{ path: 'src/a.ts', line: 2, text: 'two' }]);
+        expect((await run('file.search', { ...remote, query: 'TWO', caseSensitive: true })).matches).toEqual([]);
+        await expect(run('file.read', { ...remote, file: 'logo.png' })).rejects.toThrow('Its kind is "image"');
+        expect(approvals).toEqual([]);
+    });
+
+    it('saves, creates, moves, and deletes files of a worktree on an SSH host', async () => {
+        const { run, approvals } = start();
+        const saved = await run('file.write', { ...remote, file: 'src/a.ts', content: 'new\n', hash: textHash('one\ntwo\nthree\n') });
+        expect(saved.hash).toBe(textHash('new\n'));
+        expect(await fs.readFile(join(root, 'src', 'a.ts'), 'utf8')).toBe('new\n');
+        await run('file.create', { ...remote, path: 'lib/b.ts', content: 'b\n' });
+        await run('file.create', { ...remote, path: 'docs', folder: true });
+        await run('file.move', { ...remote, from: 'lib/b.ts', to: 'docs/c.ts' });
+        expect(await fs.readFile(join(root, 'docs', 'c.ts'), 'utf8')).toBe('b\n');
+        await run('file.delete', { ...remote, path: 'docs' });
+        await expect(fs.stat(join(root, 'docs'))).rejects.toThrow('ENOENT');
+        expect(approvals.map(item => [item.worktree, item.tool, item.once])).toEqual([
+            [REMOTE_WORKTREE, 'file.write', true],
+            [REMOTE_WORKTREE, 'file.create', true],
+            [REMOTE_WORKTREE, 'file.create', true],
+            [REMOTE_WORKTREE, 'file.move', true],
+            [REMOTE_WORKTREE, 'file.delete', true]
+        ]);
+        expect(approvals[1].summary).toMatch(/^Create the file lib\/b\.ts in .* with text \(2 B\)$/);
+        expect(approvals[2].summary).toBe(`Create the folder docs in ${REMOTE_WORKTREE}`);
+        expect(approvals.at(-1)?.summary).toContain('the trash folder on the host');
+        // The files of the local worktree did not change.
+        expect(await fs.readFile(join(local, 'src', 'a.ts'), 'utf8')).toBe('one\ntwo\nthree\n');
+    });
+
+    it('uses the current worktree, also for a local worktree', async () => {
+        const { run, approvals } = start();
+        await run('file.write', { file: './src/a.ts', content: 'local\n' });
+        expect(await fs.readFile(join(local, 'src', 'a.ts'), 'utf8')).toBe('local\n');
+        expect(approvals[0]).toMatchObject({ worktree: '/w/app/login' });
+        await expect(run('file.write', { file: 'src/a.ts' })).rejects.toThrow('give "empty"');
+        await run('file.write', { file: 'src/a.ts', empty: true });
+        expect(await fs.readFile(join(local, 'src', 'a.ts'), 'utf8')).toBe('');
+    });
+
+    it('does not save a file that changed after the read, or during the approval', async () => {
+        const stale = start();
+        await expect(stale.run('file.write', { ...remote, file: 'src/a.ts', content: 'x', hash: textHash('old') })).rejects.toThrow(
+            'changed after you read it'
+        );
+        expect(stale.approvals).toEqual([]);
+        const { run } = start({ onApprove: () => fs.writeFile(join(root, 'src', 'a.ts'), 'agent\n') });
+        await expect(run('file.write', { ...remote, file: 'src/a.ts', content: 'x' })).rejects.toThrow('changed after you read it');
+        expect(await fs.readFile(join(root, 'src', 'a.ts'), 'utf8')).toBe('agent\n');
+    });
+
+    it('refuses a wrong path before the approval', async () => {
+        const { run, approvals } = start();
+        await expect(run('file.read', { ...remote, file: '../secret' })).rejects.toThrow('outside the worktree');
+        await expect(run('file.read', { ...remote, file: '/etc/passwd' })).rejects.toThrow('outside the worktree');
+        await expect(run('file.write', { ...remote, file: '.git/config', content: 'x' })).rejects.toThrow('.git folder');
+        await expect(run('file.delete', { ...remote, path: '.' })).rejects.toThrow('Give the path');
+        await expect(run('file.delete', { ...remote, path: 'src/none.ts' })).rejects.toMatchObject({ code: 'notFound' });
+        await expect(run('file.write', { ...remote, file: 'src/none.ts', content: 'x' })).rejects.toMatchObject({ code: 'notFound' });
+        expect(approvals).toEqual([]);
+    });
+
+    it('refuses a link out of the worktree and the .git folder before the approval', async () => {
+        await fs.symlink(local, join(root, 'out'));
+        await fs.mkdir(join(root, '.git'));
+        await fs.writeFile(join(root, '.git', 'config'), 'token');
+        await fs.symlink('.git', join(root, 'g'));
+        const { run, approvals } = start();
+        const outside = 'outside the worktree';
+        await expect(run('file.read', { ...remote, file: 'out/src/a.ts' })).rejects.toThrow(outside);
+        await expect(run('file.write', { ...remote, file: 'out/src/a.ts', content: 'x' })).rejects.toThrow(outside);
+        await expect(run('file.create', { ...remote, path: 'out/new/b.ts' })).rejects.toThrow(outside);
+        await expect(run('file.move', { ...remote, from: 'src/a.ts', to: 'out/b.ts' })).rejects.toThrow(outside);
+        await expect(run('file.delete', { ...remote, path: 'out/src/a.ts' })).rejects.toThrow(outside);
+        await expect(run('file.read', { ...remote, file: '.GIT/config' })).rejects.toThrow('.git folder');
+        await expect(run('file.read', { ...remote, file: 'g/config' })).rejects.toThrow('.git folder');
+        expect(approvals).toEqual([]);
+    });
+
+    it('checks the target of a create and a move before the approval', async () => {
+        const { run, approvals, pages } = start();
+        await expect(run('file.create', { ...remote, path: 'src/a.ts' })).rejects.toThrow('already exists');
+        await expect(run('file.create', { ...remote, path: 'src', folder: true })).rejects.toThrow('already exists');
+        await expect(run('file.move', { ...remote, from: 'src/a.ts', to: 'logo.png' })).rejects.toThrow('already exists');
+        await expect(run('file.move', { ...remote, from: 'src/a.ts', to: 'none/a.ts' })).rejects.toMatchObject({ code: 'notFound' });
+        await expect(run('file.move', { ...remote, from: 'src/none.ts', to: 'b.ts' })).rejects.toMatchObject({ code: 'notFound' });
+        expect(approvals).toEqual([]);
+        expect(pages).toEqual([]);
+        await run('file.move', { ...remote, from: 'src/a.ts', to: 'src/A.ts' });
+        expect(await fs.readdir(join(root, 'src'))).toEqual(['A.ts']);
+    });
+
+    it('asks an agent at each change in a worktree that is not its own', async () => {
+        const { runAsAgent, approvals } = start();
+        await runAsAgent('file.write', { file: 'src/a.ts', content: 'x' });
+        await runAsAgent('file.write', { ...remote, file: 'src/a.ts', content: 'x' });
+        await runAsAgent('file.create', { ...remote, path: 'b.ts' });
+        await runAsAgent('file.move', { ...remote, from: 'b.ts', to: 'c.ts' });
+        expect(approvals.map(item => [item.worktree, item.tool, item.once])).toEqual([
+            ['/w/app/login', 'file.write', undefined],
+            ['/w/app/login', 'file.write', true],
+            ['/w/app/login', 'file.create', true],
+            ['/w/app/login', 'file.move', true]
+        ]);
+    });
+
+    it('asks the CLI at each change in a worktree that is not the worktree of its working folder', async () => {
+        const { run, approvals } = start();
+        await run('file.write', { file: 'src/a.ts', content: 'x' });
+        await run('file.write', { worktree: 'feature/login', file: 'src/a.ts', content: 'y' });
+        await run('file.write', { worktree: 'feature/login', file: 'src/a.ts', content: 'z' }, '/tmp');
+        await run('file.write', { ...remote, file: 'src/a.ts', content: 'x' }, REMOTE_WORKTREE);
+        expect(approvals.map(item => item.once)).toEqual([undefined, undefined, true, undefined]);
+    });
+
+    it('tells the page about a move and a delete', async () => {
+        const { run, pages } = start();
+        await run('file.move', { ...remote, from: 'src/a.ts', to: 'src/b.ts' });
+        await run('file.delete', { ...remote, path: 'src/b.ts' });
+        expect(pages).toEqual([
+            { action: 'file.moved', worktreePath: REMOTE_WORKTREE, from: 'src/a.ts', to: 'src/b.ts' },
+            { action: 'file.deleted', worktreePath: REMOTE_WORKTREE, paths: ['src/b.ts'] }
+        ]);
+    });
+
+    it('gives the state of a host that is not connected', async () => {
+        const { run } = start({ hostState: 'offline' });
+        await expect(run('file.read', { worktree: REMOTE_WORKTREE, file: 'src/a.ts' })).rejects.toThrow('The host "Build 1" is offline');
+    });
+
+    it('gives a request of a host only the files of that host', async () => {
+        const { runFromHost, runAsAgent } = start();
+        const cwd = '/home/me/.shipwarden/worktrees/api/fix';
+        const here = `sw-ssh://build-1${cwd}`;
+        expect((await runFromHost('file.read', { file: 'src/a.ts' }, here)).file).toBe('src/a.ts');
+        await expect(runFromHost('file.read', { file: 'src/a.ts', worktree: 'feature/login' }, here)).rejects.toMatchObject({ code: 'denied' });
+        await expect(runAsAgent('file.read', { file: 'src/a.ts', worktree: 'feature/login' }, REMOTE_WORKTREE)).rejects.toMatchObject({ code: 'denied' });
     });
 });
 

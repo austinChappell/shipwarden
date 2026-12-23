@@ -2,6 +2,7 @@ import { ipcMain } from 'electron';
 import { IpcChannels } from '@shared/api';
 import { NO_EDITOR_TEXT, selectedEditor, type EditorList } from '@shared/editors';
 import { detectEditors, openInEditor } from '../editors/editors';
+import { isRemoteWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import type { Services } from '../services';
 
 /** Registers the IPC handlers of the external code editors. */
@@ -12,6 +13,7 @@ export function registerEditorIpc({ settings, projectWorktrees }: Pick<Services,
     });
     // The page sends only a worktree and a file. The main process selects the app, so the page cannot start other programs.
     ipcMain.handle(IpcChannels.editorsOpen, async (_event, root: string, file?: string, line?: number) => {
+        if (isRemoteWorkspacePath(String(root))) throw new Error(REMOTE_NOT_AVAILABLE);
         // A file tab of the Terminal view has the home folder as its root. Then the editor opens the worktree of the file.
         const located = file ? await projectWorktrees.locate(root, file) : undefined;
         const folder = located?.worktree ?? (await projectWorktrees.check(String(root)));

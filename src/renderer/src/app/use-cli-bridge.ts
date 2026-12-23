@@ -56,6 +56,10 @@ export interface CliBridgeActions extends Pick<PhoneStartActions, 'startTaskQuie
     removeWorktreeQuietly(repoPath: string, worktree: Worktree, deleteBranch: boolean): Promise<string>;
     /** Stops the agent of a terminal session and closes its tab. */
     stopAgent(session: TerminalSession): Promise<void>;
+    /** Moves the open tabs and the documents of a moved file or folder. See `useWorkspaceTabs`. */
+    filesMoved(root: string, from: string, to: string): void;
+    /** Closes the open tabs of deleted files and folders. A file with unsaved changes asks first. */
+    filesDeleted(root: string, paths: string[]): Promise<void>;
     /** Adds the repository of a folder to a project, as "Add a folder on a host" does. Resolves the new repository key. */
     addRepoFolder(projectId: string, folder: string, known?: KnownRemote): Promise<string | undefined>;
     /** Adds a script to a repository, or changes the script with the same ID. */
@@ -136,6 +140,13 @@ export async function runCliRequest(
         case 'script.save':
             await latest().saveScript(request.repoPath, request.script);
             return { message: `Saved the script "${request.script.name}".` };
+        case 'file.moved':
+            latest().filesMoved(request.worktreePath, request.from, request.to);
+            return { message: `Moved the tabs of ${request.from}.`, worktreePath: request.worktreePath };
+        case 'file.deleted':
+            // The answer does not wait for the dialog of a file with unsaved changes.
+            void latest().filesDeleted(request.worktreePath, request.paths);
+            return { message: 'Closed the tabs of the deleted files.', worktreePath: request.worktreePath };
         case 'agent.start': {
             const session = await actions.promptAgent({ path: request.worktreePath }, request.prompt ?? '', {
                 repoPath: request.repoPath,

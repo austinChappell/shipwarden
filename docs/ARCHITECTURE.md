@@ -1586,6 +1586,8 @@ Done:
   - The root is a worktree of a project (`knownWorktree`).
   - The real path (after symbolic links) is in the real path of the root.
   - The file is an image, PDF, audio or video file. Source code and other text files are refused.
+  For a root on an SSH host, the handler reads the file in parts with `files/readRange`, and only the parts that the
+  page needs.
   It sends byte ranges for `<video>` and `<audio>`. An SVG gets a CSP with `sandbox`. The page CSP allows the protocol
   only in `img-src`, `media-src` and `frame-src`.
 

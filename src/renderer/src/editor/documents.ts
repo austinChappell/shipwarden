@@ -1,4 +1,6 @@
-import { parentPath, type FilesChangedEvent } from '@shared/files';
+import { changesFolder, parentPath, type FilesChangedEvent, type SaveBase } from '@shared/files';
+import { isRemoteWorkspacePath, parseWorkspacePath } from '@shared/workspace-path';
+import { saveHostProblem } from '../hosts/host-queries';
 import { monaco } from './monaco';
 
 interface Document {
@@ -7,7 +9,25 @@ interface Document {
     model: monaco.editor.ITextModel;
     /** The version of the model that matches the file on disk. */
     savedVersion: number;
+    /** The text on disk that the model started from. A save on an SSH host fails when the file has a different text. */
+    base: SaveBase;
+    /** Increases at each save and at each read of the file. An older read that ends later does not change the model. */
+    revision: number;
+    /** The save that is running. The next save waits for it, because it replaces the text of that save. */
+    saving?: Promise<void>;
+    conflict?: SaveConflict;
+    /** The file on the host that caused the conflict. */
+    overwrite?: SaveBase;
 }
+
+/** A save that ShipWarden stopped, because the file changed on the host after the editor read it. */
+export interface SaveConflict {
+    /** True when the file does not exist on the host now. */
+    deleted: boolean;
+}
+
+/** A `savedVersion` that no model has: the versions of Monaco start at 1. */
+const NEVER_SAVED = 0;
 
 type DirtyListener = (root: string, path: string, dirty: boolean) => void;
 
@@ -16,14 +36,26 @@ function key(root: string, path: string): string {
 }
 
 /**
+ * Returns the URI of the model of a file. A file on an SSH host gets the scheme `sw-ssh`, so the language servers of
+ * this Mac do not take it. The host ID is in the path, because Monaco changes the case of an authority.
+ */
+export function modelUri(root: string, path: string): monaco.Uri {
+    if (!isRemoteWorkspacePath(root)) return monaco.Uri.file(`${root}/${path}`);
+    const target = parseWorkspacePath(root);
+    return monaco.Uri.from({ scheme: 'sw-ssh', path: `/${target.host}${target.path}/${path}` });
+}
+
+/**
  * Keeps one Monaco model for each open file.
  * A model keeps its undo history when the user changes tabs.
  * When a file changes on disk and the user has no unsaved changes, the model loads the new content.
+ * A save of a file on an SSH host checks the file on the host first. A different file gives a conflict (`conflictOf`).
  */
 export class DocumentStore {
     private readonly documents = new Map<string, Document>();
     private readonly loading = new Map<string, Promise<Document>>();
     private readonly dirtyListeners = new Set<DirtyListener>();
+    private readonly conflictListeners = new Set<() => void>();
     /** The number of open documents in each worktree. The store watches a worktree while it has open documents. */
     private readonly openCounts = new Map<string, number>();
     private readonly api = window.shipwarden.files;
@@ -57,14 +89,103 @@ export class DocumentStore {
         return !!document && document.model.getAlternativeVersionId() !== document.savedVersion;
     }
 
+    /**
+     * Saves the file. A file on an SSH host saves only when the host is connected and when the file on the host is the
+     * file that the editor read. Else the changes stay in the editor. A conflict shows in the editor (`conflictOf`).
+     * @throws An `Error` when ShipWarden did not save the file, but not for a conflict.
+     */
     async save(root: string, path: string): Promise<void> {
         const document = this.documents.get(key(root, path));
         if (!document) {
             return;
         }
+        if (!isRemoteWorkspacePath(root)) {
+            const { model } = document;
+            const version = model.getAlternativeVersionId();
+            await this.api.write(root, path, model.getValue());
+            document.revision++;
+            // A rename during the save gives the document a new model with its own versions.
+            if (document.model === model) document.savedVersion = version;
+            this.emitDirty(document);
+            return;
+        }
+        const previous = document.saving ?? Promise.resolve();
+        const saving = previous.catch(() => undefined).then(() => this.saveRemote(document));
+        document.saving = saving;
+        await saving;
+    }
+
+    private async saveRemote(document: Document): Promise<void> {
+        const { root, path, model } = document;
+        if (model.isDisposed()) return;
+        const problem = saveHostProblem(root, path);
+        if (problem) throw new Error(problem);
+        const version = model.getAlternativeVersionId();
+        const text = model.getValue();
+        const result = await this.api.save(root, path, text, document.base);
+        document.revision++;
+        // A rename during the save gave the document a new path and a new model. A conflict is then for the old path.
+        const renamed = document.model !== model;
+        if (result.status === 'conflict') {
+            if (renamed) return;
+            this.setConflict(document, { deleted: result.hash === null });
+            // "Overwrite" replaces exactly this file. A newer change on the host gives a new conflict.
+            document.overwrite = { hash: result.hash };
+            return;
+        }
+        document.base = { hash: result.hash };
+        if (!renamed) document.savedVersion = version;
+        else if (document.model.getValue() === text) document.savedVersion = document.model.getAlternativeVersionId();
+        this.setConflict(document, undefined);
+        this.emitDirty(document);
+    }
+
+    /** Returns the conflict of the last save of the file. The same conflict is the same object. */
+    conflictOf(root: string, path: string): SaveConflict | undefined {
+        return this.documents.get(key(root, path))?.conflict;
+    }
+
+    /** Calls the listener when a conflict starts or ends. Returns a function that removes the listener. */
+    onConflictChange(listener: () => void): () => void {
+        this.conflictListeners.add(listener);
+        return () => this.conflictListeners.delete(listener);
+    }
+
+    /** Saves the text of the editor over the file of the conflict. */
+    async overwrite(root: string, path: string): Promise<void> {
+        const document = this.documents.get(key(root, path));
+        if (!document?.conflict || !document.overwrite) return;
+        document.base = document.overwrite;
+        await this.save(root, path);
+    }
+
+    /** Replaces the text of the editor with the file on the host. Undo gives the text of the user again. */
+    async loadFromDisk(root: string, path: string): Promise<void> {
+        const document = this.documents.get(key(root, path));
+        if (!document) return;
         const version = document.model.getAlternativeVersionId();
-        await this.api.write(root, path, document.model.getValue());
-        document.savedVersion = version;
+        const revision = ++document.revision;
+        const content = await this.api.read(root, path);
+        // The user changed the text during the read. The conflict stays, so the user can select again.
+        if (document.model.isDisposed() || document.revision !== revision || document.model.getAlternativeVersionId() !== version) return;
+        this.replaceText(document, content);
+    }
+
+    private setConflict(document: Document, conflict: SaveConflict | undefined): void {
+        if (document.conflict === conflict) return;
+        document.conflict = conflict;
+        if (!conflict) document.overwrite = undefined;
+        this.conflictListeners.forEach(listener => listener());
+    }
+
+    /** Puts the text of the file on disk into the model. An edit operation keeps the undo history. setValue removes it. */
+    private replaceText(document: Document, content: string): void {
+        if (content !== document.model.getValue()) {
+            document.model.pushEditOperations([], [{ range: document.model.getFullModelRange(), text: content }], () => null);
+        }
+        document.base = { text: content };
+        document.savedVersion = document.model.getAlternativeVersionId();
+        this.setConflict(document, undefined);
         this.emitDirty(document);
     }
 
@@ -81,21 +202,39 @@ export class DocumentStore {
     }
 
     /**
-     * Moves the model of a renamed file to the new path. The unsaved changes stay. The undo history is lost, because
-     * the model of the new path is a new model.
+     * Moves the document of a renamed file to the new path. The undo history is lost, because the model of the new path
+     * is a new model. A document with unsaved changes moves without a read of the file, so a link that drops cannot lose
+     * the text. It keeps its `base` and its conflict, so the next save still finds the change of an agent.
      */
     async rename(root: string, from: string, to: string): Promise<void> {
         const document = this.documents.get(key(root, from));
         if (!document) {
             return;
         }
-        const dirty = this.isDirty(root, from);
-        const value = document.model.getValue();
-        this.close(root, from);
-        const model = await this.open(root, to);
-        if (dirty && model.getValue() !== value) {
-            model.pushEditOperations([], [{ range: model.getFullModelRange(), text: value }], () => null);
+        if (!this.isDirty(root, from)) {
+            this.close(root, from);
+            await this.open(root, to);
+            return;
         }
+        this.close(root, to);
+        const old = document.model;
+        const text = old.getValue();
+        const uri = modelUri(root, to);
+        const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(text, undefined, uri);
+        if (model.getValue() !== text) {
+            model.pushEditOperations([], [{ range: model.getFullModelRange(), text }], () => null);
+        }
+        this.documents.delete(key(root, from));
+        document.path = to;
+        document.model = model;
+        document.savedVersion = NEVER_SAVED;
+        // A read of the old path that ends later does not change the new model.
+        document.revision++;
+        this.documents.set(key(root, to), document);
+        this.track(document);
+        old.dispose();
+        this.emitDirty(document);
+        if (document.conflict) this.conflictListeners.forEach(listener => listener());
     }
 
     /** Removes the models of all files in a root. Unsaved changes are lost. */
@@ -134,20 +273,30 @@ export class DocumentStore {
 
     private async load(root: string, path: string): Promise<Document> {
         const content = await this.api.read(root, path);
-        const uri = monaco.Uri.file(`${root}/${path}`);
+        // A rename during the read can give this path a document with unsaved changes.
+        const existing = this.documents.get(key(root, path));
+        if (existing) return existing;
+        const uri = modelUri(root, path);
         const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(content, undefined, uri);
-        const document: Document = { root, path, model, savedVersion: model.getAlternativeVersionId() };
-        let wasDirty = false;
+        const document: Document = { root, path, model, savedVersion: model.getAlternativeVersionId(), base: { text: content }, revision: 0 };
+        this.track(document);
+        this.documents.set(key(root, path), document);
+        this.retain(root);
+        return document;
+    }
+
+    /** Tells the listeners when an edit starts or ends the unsaved changes of the document. */
+    private track(document: Document): void {
+        const { model } = document;
+        const isDirty = () => model.getAlternativeVersionId() !== document.savedVersion;
+        let wasDirty = isDirty();
         model.onDidChangeContent(() => {
-            const dirty = model.getAlternativeVersionId() !== document.savedVersion;
+            const dirty = isDirty();
             if (dirty !== wasDirty) {
                 wasDirty = dirty;
                 this.emitDirty(document);
             }
         });
-        this.documents.set(key(root, path), document);
-        this.retain(root);
-        return document;
     }
 
     private emitDirty(document: Document): void {
@@ -156,14 +305,14 @@ export class DocumentStore {
     }
 
     private async onFilesChanged(event: FilesChangedEvent): Promise<void> {
-        const directories = new Set(event.directories);
-        for (const document of this.documents.values()) {
-            if (document.root !== event.root || !directories.has(parentPath(document.path))) {
+        for (const document of [...this.documents.values()]) {
+            if (document.root !== event.root || !changesFolder(event, parentPath(document.path))) {
                 continue;
             }
             if (this.isDirty(document.root, document.path)) {
                 continue;
             }
+            const revision = ++document.revision;
             let content: string;
             try {
                 content = await this.api.read(document.root, document.path);
@@ -171,13 +320,15 @@ export class DocumentStore {
                 // The file was deleted or is not readable now. Keep the last content.
                 continue;
             }
-            if (content === document.model.getValue()) {
+            // The read takes time. Keep the text that the user typed during the read, and the text of a newer read or save.
+            if (document.model.isDisposed() || document.revision !== revision || this.isDirty(document.root, document.path)) {
                 continue;
             }
-            // An edit operation keeps the undo history. setValue would remove it.
-            document.model.pushEditOperations([], [{ range: document.model.getFullModelRange(), text: content }], () => null);
-            document.savedVersion = document.model.getAlternativeVersionId();
-            this.emitDirty(document);
+            if (content === document.model.getValue()) {
+                document.base = { text: content };
+                continue;
+            }
+            this.replaceText(document, content);
         }
     }
 }

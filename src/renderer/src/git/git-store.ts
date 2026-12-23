@@ -5,8 +5,8 @@ import { isRemoteWorkspacePath } from '@shared/workspace-path';
 /** The time between two reads of `git status` while a worktree shows. A local `git status` is fast. */
 const POLL_MS = 4000;
 /**
- * The time between two reads of `git status` of a worktree on an SSH host. Each read goes through the SSH link, and the
- * host sends no file events. So a remote worktree reads its status less frequently.
+ * The time between two reads of `git status` of a worktree on an SSH host. Each read goes through the SSH link. The
+ * host sends the file changes, so the poll only finds changes of the index and the branch.
  */
 const REMOTE_POLL_MS = 8000;
 /** The time between two requests for a background fetch. The main process fetches a repository at most every 5 minutes. */

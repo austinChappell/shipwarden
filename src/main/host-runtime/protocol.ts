@@ -144,6 +144,9 @@ const FILE_METHOD_SET: Record<Exclude<keyof HostFiles, 'readExternal' | 'copyIn'
     readFile: true,
     readRange: true,
     writeFile: true,
+    saveFile: true,
+    checkCreate: true,
+    checkMove: true,
     createFile: true,
     createFolder: true,
     move: true,
@@ -155,9 +158,9 @@ export type FileMethodName = keyof typeof FILE_METHOD_SET;
 
 /**
  * The allow list of the file methods that the runtime runs. The app and the runtime use the same list. The first
- * argument of each method is the worktree root: an absolute path on the host. The runtime keeps the `resolveInside`
- * checks of `FileService`, so a call cannot leave the root. The result is a `RemoteResult`. `readRange` sends the bytes
- * as base64.
+ * argument of each method is the worktree root: an absolute path on the host. The runtime uses a
+ * `confined` `FileService`: it checks the real path of each file, so a call cannot leave the root, also through a
+ * symbolic link. The result is a `RemoteResult`. `readRange` sends the bytes as base64.
  */
 export const FILE_METHODS = Object.keys(FILE_METHOD_SET) as readonly FileMethodName[];
 

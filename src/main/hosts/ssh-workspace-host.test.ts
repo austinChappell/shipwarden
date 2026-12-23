@@ -9,6 +9,7 @@ import type { HostConnectionState } from '@shared/hosts';
 import type { AgentUpdate } from '@shared/agents';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { FilesChangedEvent } from '@shared/files';
+import { textHash } from '../files/file-service';
 import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
@@ -891,6 +892,9 @@ describe('SshWorkspaceHost', () => {
         expect(await host.files.readFile(uri, 'src/a.ts')).toBe('export const needle = 1;\n');
         await host.files.writeFile(uri, 'src/b.ts', 'two\n');
         expect(readFileSync(join(repo, 'src', 'b.ts'), 'utf8')).toBe('two\n');
+        // A save fails when the file on the host is not the file that the editor read.
+        expect(await host.files.saveFile(uri, 'src/b.ts', 'three\n', textHash('old\n'))).toEqual({ status: 'conflict', hash: textHash('two\n') });
+        expect(await host.files.saveFile(uri, 'src/b.ts', 'two!\n', textHash('two\n'))).toEqual({ status: 'saved', hash: textHash('two!\n') });
         expect((await host.files.searchContents(uri, 'NEEDLE')).matches).toEqual([{ path: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
         expect((await host.files.readRange(uri, 'src/b.ts', 1, 2)).toString('utf8')).toBe('wo');
         expect(await host.files.info(uri, 'big.txt')).toEqual({ size: 400_000, kind: 'text' });
@@ -919,7 +923,7 @@ describe('SshWorkspaceHost', () => {
         link.channel.close();
         await until(() => host.state === 'reconnecting');
         await until(() => host.state === 'connected');
-        await until(() => recorded.filesChanged.some(event => event.root === uri && event.full === true));
+        await until(() => recorded.filesChanged.some(event => event.root === uri && event.full === true && event.warning === ''));
         recorded.filesChanged.splice(0);
         await writeUntil(join(repo, 'src', 'd.ts'), () => recorded.filesChanged.some(event => event.directories.includes('src')));
 
@@ -947,6 +951,20 @@ describe('SshWorkspaceHost', () => {
         await until(() => recorded.filesChanged.some(event => event.root === `sw-ssh://h1${repo}` && event.directories.includes('')));
         recorded.filesChanged.splice(0);
         await writeUntil(join(repo, 'a.txt'), () => recorded.filesChanged.some(event => event.directories.includes('')));
+    });
+
+    it('sends the warning of a watch again to a second watch of the root', async () => {
+        const { host, recorded } = makeHost();
+        const repo = join(link.home, 'repo');
+        mkdirSync(repo);
+        await host.start();
+        const root = `sw-ssh://h1${repo}`;
+        await host.files.watch(root);
+        // The runtime sends the warning one time, for example at the inotify limit.
+        (host as unknown as { filesChanged(params: unknown): void }).filesChanged({ root: repo, directories: [], warning: 'No more watches.' });
+        recorded.filesChanged.splice(0);
+        await host.files.watch(root);
+        expect(recorded.filesChanged).toEqual([{ root, directories: [], warning: 'No more watches.' }]);
     });
 
     it('refuses the git changes while the host is not connected', async () => {

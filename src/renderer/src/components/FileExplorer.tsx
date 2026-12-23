@@ -1,7 +1,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Ban, CaseSensitive, ChevronRight, File, FilePlus, FolderPlus, ListCollapse, Search, TextAlignStart } from 'lucide-react';
 import { baseName, fileNameError, isSameOrInside, joinPath, matchLine, parentPath, type ContentMatch, type FileEntry } from '@shared/files';
+import { isRemoteWorkspacePath, pathOnHost } from '@shared/workspace-path';
 import { fileIcon, folderIcon } from '../files/file-icons';
+import { patchFileList } from '../files/file-list';
+import { cachedDirectory, cacheDirectory, useWatchWarning } from '../files/file-queries';
+import { isRemoteHostConnected } from '../hosts/host-queries';
 import { fuzzyFilter, fuzzyPositions } from '../files/fuzzy';
 import { onExplorerFocusRequest, takeExplorerFocusRequest, type ExplorerRequest } from '../files/explorer-focus';
 import { treeKeyAction, type TreeRow } from '../files/tree-nav';
@@ -30,7 +34,15 @@ interface Props {
     onMoved?(from: string, to: string): void;
     /** The explorer moved files or folders to the Trash. */
     onDeleted?(paths: string[]): void;
+    /**
+     * The host of a remote worktree while it is not connected, for example "Build 1: Offline". The explorer then shows
+     * the last folders of the host and changes nothing.
+     */
+    offline?: { title: string };
 }
+
+/** The most folders of one change event that the explorer reads to patch the file list. More folders load the list again. */
+const MAX_PATCHED_FOLDERS = 50;
 
 const api = window.shipwarden.files;
 const ICON_SIZE = 16;
@@ -197,7 +209,15 @@ function EditRow({ depth, isDirectory, initial, label, onCommit, onCancel, onFai
 }
 
 /** The file explorer: a tree of the worktree, a file name filter, a content search, and the changes of files and folders. */
-export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onDeleted }: Props) {
+export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onDeleted, offline }: Props) {
+    const remote = isRemoteWorkspacePath(root);
+    /** An offline host takes no change. The buttons stay, so the panel keeps its layout. */
+    const locked = offline !== undefined;
+    const lockedRef = useRef(locked);
+    lockedRef.current = locked;
+    const watchWarning = useWatchWarning(root);
+    const watchWarningRef = useRef(watchWarning);
+    watchWarningRef.current = watchWarning;
     const [mode, setMode] = useState<Mode>('names');
     const [query, setQuery] = useState('');
     const [caseSensitive, setCaseSensitive] = useState(readCaseSensitive);
@@ -220,6 +240,10 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     const scrolledTo = useRef<string | undefined>(undefined);
     const childrenRef = useRef(children);
     childrenRef.current = children;
+    const expandedRef = useRef(expanded);
+    expandedRef.current = expanded;
+    const allFilesRef = useRef(allFiles);
+    allFilesRef.current = allFiles;
     const [edit, setEdit] = useState<Edit>();
     /** The folder under the pointer in a drag. An empty string is the root. */
     const [dropTarget, setDropTarget] = useState<string>();
@@ -230,35 +254,84 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
 
     const loadDirectory = useCallback(
         async (directory: string) => {
+            // The explorer keeps the last folders of a host that is not connected.
+            // The event of a reconnect can come before the render that ends the lock.
+            if (lockedRef.current && !isRemoteHostConnected(root)) return;
             try {
                 const entries = await api.listDirectory(root, directory);
                 setChildren(map => new Map(map).set(directory, entries));
+                if (remote) {
+                    cacheDirectory(root, directory, entries);
+                    setAllFiles(files => files && patchFileList(files, directory, entries));
+                    if (directory === '') setError(undefined);
+                }
             } catch (err) {
-                // A folder that was deleted cannot load. Remove it from the cache.
+                if (remote) {
+                    // The link dropped during the read. The folder did not change, and it loads again after the connect.
+                    if (!isRemoteHostConnected(root)) return;
+                    cacheDirectory(root, directory, undefined);
+                    setAllFiles(files => files && patchFileList(files, directory, undefined));
+                }
+                // A folder that cannot load has no content to show. Remove it from the cache.
                 setChildren(map => {
                     const next = new Map(map);
                     next.delete(directory);
                     return next;
                 });
+                const message = errorText(err);
                 if (directory === '') {
-                    setError(errorText(err));
+                    setError(message);
+                } else if (!/ENOENT|ENOTDIR/.test(message)) {
+                    // The folder exists, for example as a link out of the worktree. An open folder without files looks
+                    // empty, so close it and show the error. A deleted folder needs no error.
+                    setError(message);
+                    setExpanded(set => new Set([...set].filter(path => path !== directory)));
                 }
             }
+        },
+        [root, remote]
+    );
+
+    /**
+     * Patches the file list of a remote worktree for folders that the tree did not load. Thus a change of an agent does
+     * not load the full list of the host again.
+     */
+    const patchUnloaded = useCallback(
+        async (directories: string[]) => {
+            if (!allFilesRef.current) return;
+            const folders = directories.filter(directory => !childrenRef.current.has(directory));
+            if (folders.length > MAX_PATCHED_FOLDERS) {
+                setAllFiles(undefined);
+                return;
+            }
+            await Promise.all(
+                folders.map(async directory => {
+                    const entries = await api.listDirectory(root, directory).catch(() => undefined);
+                    if (!entries && !isRemoteHostConnected(root)) return;
+                    setAllFiles(files => files && patchFileList(files, directory, entries));
+                })
+            );
         },
         [root]
     );
 
+    /**
+     * Loads the loaded folders of the list again. Without a list, it loads the root, each loaded folder, and each expanded
+     * folder. The root or an expanded folder has no content when it opened while the host was not connected.
+     */
     const reloadLoaded = useCallback(
         (directories?: string[]) => {
             const loaded = [...childrenRef.current.keys()];
-            return Promise.all((directories ? loaded.filter(dir => directories.includes(dir)) : loaded).map(loadDirectory));
+            const wanted = directories ? loaded.filter(dir => directories.includes(dir)) : [...new Set(['', ...loaded, ...expandedRef.current])];
+            return Promise.all(wanted.map(loadDirectory));
         },
         [loadDirectory]
     );
 
     // Load the root and watch the worktree for changes.
     useEffect(() => {
-        setChildren(new Map());
+        const cached = cachedDirectory(root, '');
+        setChildren(new Map(cached ? [['', cached]] : []));
         setExpanded(new Set());
         setAllFiles(undefined);
         setError(undefined);
@@ -266,22 +339,24 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
         api.watch(root);
         const unsubscribe = api.onChanged(event => {
             if (event.root === root) {
-                reloadLoaded(event.directories);
-                setAllFiles(undefined);
+                reloadLoaded(event.full ? undefined : event.directories);
+                // A watch with a problem does not see each folder, so its events cannot patch the full list.
+                if (remote && !event.full && !watchWarningRef.current) patchUnloaded(event.directories);
+                else setAllFiles(undefined);
             }
         });
         return () => {
             unsubscribe();
             api.unwatch(root);
         };
-    }, [root, loadDirectory, reloadLoaded]);
+    }, [root, remote, loadDirectory, reloadLoaded, patchUnloaded]);
 
     // The name filter needs the full file list. Load it when the user types.
     useEffect(() => {
-        if (mode === 'names' && query && !allFiles) {
+        if (mode === 'names' && query && !allFiles && !locked) {
             api.listFiles(root).then(setAllFiles, err => setError(errorText(err)));
         }
-    }, [mode, query, allFiles, root]);
+    }, [mode, query, allFiles, root, locked]);
 
     // Search the contents after a short pause in typing.
     useEffect(() => {
@@ -289,6 +364,8 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
             setContentResults(undefined);
             return;
         }
+        // The last results stay while the host is not connected. The search runs again after the connect.
+        if (locked) return;
         let cancelled = false;
         setSearching(true);
         const timer = setTimeout(() => {
@@ -303,7 +380,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [mode, query, caseSensitive, root]);
+    }, [mode, query, caseSensitive, root, locked]);
 
     /** Expands or collapses a folder. Without `open`, the folder changes to the other state. */
     const setFolderOpen = (path: string, open?: boolean) => {
@@ -316,6 +393,8 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
             if (expand) {
                 next.add(path);
                 if (!childrenRef.current.has(path)) {
+                    const cached = cachedDirectory(root, path);
+                    if (cached) setChildren(map => new Map(map).set(path, cached));
                     loadDirectory(path);
                 }
             } else {
@@ -341,7 +420,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                 loadDirectory(directory);
             }
         }
-        setAllFiles(undefined);
+        if (!remote) setAllFiles(undefined);
     };
 
     /** Moves the open folders and the loaded folders of a renamed or moved entry to the new path. */
@@ -457,6 +536,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     };
 
     const startCreate = (kind: 'file' | 'folder', parent: string) => {
+        if (locked) return;
         setQuery('');
         revealFolder(parent);
         setEdit({ kind, parent });
@@ -521,12 +601,14 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
         treeRef.current?.focus();
     };
 
-    /** Asks the user, then moves a file or a folder to the Trash. */
+    /** Asks the user, then moves a file or a folder to the Trash. A host has its own trash folder. */
     const remove = async (path: string) => {
+        if (locked) return;
+        const trash = remote ? 'the trash folder on the host (~/.shipwarden/host/trash) for 7 days' : 'the Trash';
         const row = rowByPath(path);
         const confirmed = await confirmDialog({
             title: `Delete "${baseName(path)}"?`,
-            message: row?.isDirectory ? 'The folder and all its files go to the Trash.' : 'The file goes to the Trash.',
+            message: row?.isDirectory ? `The folder and all its files go to ${trash}.` : `The file goes to ${trash}.`,
             confirmLabel: 'Move to Trash',
             danger: true
         });
@@ -551,17 +633,17 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
 
     /** Opens the context menu of a row. Without a path, the menu is for the root. */
     const openMenu = async (path: string | undefined, anchor?: Element) => {
-        const items: ContextMenuItem[] = [{ id: 'new-file', label: 'New file…' }, { id: 'new-folder', label: 'New folder…' }, { type: 'separator' }];
+        const items: ContextMenuItem[] = locked
+            ? []
+            : [{ id: 'new-file', label: 'New file…' }, { id: 'new-folder', label: 'New folder…' }, { type: 'separator' }];
         if (path !== undefined) {
-            items.push(
-                { id: 'rename', label: 'Rename…' },
-                { id: 'delete', label: 'Delete…', danger: true },
-                { type: 'separator' },
-                { id: 'copy-path', label: 'Copy path' },
-                { id: 'copy-relative-path', label: 'Copy relative path' }
-            );
+            if (!locked) items.push({ id: 'rename', label: 'Rename…' }, { id: 'delete', label: 'Delete…', danger: true }, { type: 'separator' });
+            items.push({ id: 'copy-path', label: 'Copy path' }, { id: 'copy-relative-path', label: 'Copy relative path' });
+        } else if (remote) {
+            items.push({ id: 'copy-path', label: 'Copy path' });
         }
-        items.push({ id: 'reveal', label: 'Reveal in Finder' }, { id: 'open-editor', label: openInEditorLabel(cachedExternalEditor()) });
+        // The Finder and the external editors cannot open a file on an SSH host.
+        if (!remote) items.push({ id: 'reveal', label: 'Reveal in Finder' }, { id: 'open-editor', label: openInEditorLabel(cachedExternalEditor()) });
         const choice = await showContextMenu(items, anchor);
         switch (choice) {
             case 'new-file':
@@ -575,7 +657,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                 if (path !== undefined) remove(path);
                 break;
             case 'copy-path':
-                copyText(path ? `${root}/${path}` : root);
+                copyText(path ? `${pathOnHost(root)}/${path}` : pathOnHost(root));
                 break;
             case 'copy-relative-path':
                 if (path !== undefined) copyText(path);
@@ -619,11 +701,13 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
 
     /** True when the drag can drop in the folder. A row cannot go into itself or into the folder that has it now. */
     const canDrop = (event: React.DragEvent, folder: string): boolean => {
+        if (locked) return false;
         const source = dragged.current;
         if (source !== undefined) {
             return !isSameOrInside(source, folder) && parentPath(source) !== folder;
         }
-        return event.dataTransfer.types.includes('Files');
+        // ShipWarden cannot copy files of the Mac to an SSH host.
+        return !remote && event.dataTransfer.types.includes('Files');
     };
 
     const onDragOver = (event: React.DragEvent) => {
@@ -700,7 +784,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
             openMenu(row?.path, row ? (treeRef.current?.querySelector('.tree-row.cursor') ?? undefined) : undefined);
             return;
         }
-        if (row && event.key === 'F2' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (row && !locked && event.key === 'F2' && !event.metaKey && !event.ctrlKey && !event.altKey) {
             event.preventDefault();
             setEdit({ kind: 'rename', path: row.path });
             return;
@@ -778,11 +862,11 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                             className={`tree-row${entry.ignored ? ' ignored' : ''}${entry.path === activePath ? ' active' : ''}${entry.path === cursor ? ' cursor' : ''}${dropInside ? ' drop-inside' : ''}`}
                             style={{ paddingLeft: 8 + depth * INDENT }}
                             title={entry.path}
-                            draggable={!edit}
+                            draggable={!edit && !locked}
                             onDragStart={event => {
                                 dragged.current = entry.path;
                                 event.dataTransfer.effectAllowed = 'move';
-                                event.dataTransfer.setData('text/plain', `${root}/${entry.path}`);
+                                event.dataTransfer.setData('text/plain', `${pathOnHost(root)}/${entry.path}`);
                             }}
                             onDragEnd={endDrag}
                             onClick={() => {
@@ -872,6 +956,9 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     );
 
     const renderNameMatches = () => {
+        if (!allFiles && offline) {
+            return <div className="explorer-message">The filter works when the host connects.</div>;
+        }
         if (!allFiles) {
             return <SkeletonRows count={6} dot={false} label="Loading files" />;
         }
@@ -904,6 +991,9 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     };
 
     const renderContentMatches = () => {
+        if (!contentResults && offline) {
+            return <div className="explorer-message">The search works when the host connects.</div>;
+        }
         if (!contentResults) {
             return <div className="explorer-message">{searching ? 'Searching…' : 'Type to search the file contents.'}</div>;
         }
@@ -952,19 +1042,21 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
     return (
         <div className="panel-body">
             <div className="explorer-header">
-                <span className="explorer-title" title={root}>
+                <span className="explorer-title" title={pathOnHost(root)}>
                     {title ?? baseName(root)}
                 </span>
                 <IconButton
                     size="sm"
                     icon={<FilePlus size={ICON_SIZE - 2} strokeWidth={ICON_STROKE} />}
                     label="New file"
+                    disabled={locked}
                     onClick={() => startCreate('file', folderFor(cursor))}
                 />
                 <IconButton
                     size="sm"
                     icon={<FolderPlus size={ICON_SIZE - 2} strokeWidth={ICON_STROKE} />}
                     label="New folder"
+                    disabled={locked}
                     onClick={() => startCreate('folder', folderFor(cursor))}
                 />
                 <IconButton
@@ -977,6 +1069,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                     size="sm"
                     iconSize={ICON_SIZE - 2}
                     iconStroke={ICON_STROKE}
+                    disabled={locked}
                     onRefresh={() => {
                         setAllFiles(undefined);
                         return reloadLoaded();
@@ -1031,6 +1124,20 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                 />
             </div>
 
+            {offline ? (
+                <div className="explorer-note" role="status">
+                    {offline.title}.{' '}
+                    {children.has('')
+                        ? 'These files are from the last connection. You can change files when the host connects.'
+                        : 'The files load when the host connects.'}
+                </div>
+            ) : (
+                watchWarning && (
+                    <div className="explorer-note" role="status">
+                        {watchWarning}
+                    </div>
+                )
+            )}
             <div
                 className={`explorer-body${dropTarget === '' ? ' drop-root' : ''}`}
                 ref={bodyRef}
@@ -1044,6 +1151,7 @@ export function FileExplorer({ root, activePath, onOpenFile, title, onMoved, onD
                         {error}
                     </ErrorBanner>
                 )}
+                {!query && remote && !offline && !error && !children.has('') && <SkeletonRows count={6} dot={false} label="Loading files" />}
                 {!query && renderTree()}
                 {query && mode === 'names' && renderNameMatches()}
                 {mode === 'contents' && query && renderContentMatches()}

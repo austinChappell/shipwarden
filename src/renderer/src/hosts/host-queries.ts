@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { HOST_CONNECTION_STATE_LABELS, type HostConnectionState, type HostStatus } from '@shared/hosts';
 import { remoteHostOf } from '@shared/workspace-path';
@@ -55,6 +55,18 @@ export async function promptHostProblem(path: string): Promise<string | undefine
     if (status.connection === 'connected') return undefined;
     const state = HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase();
     return `The host "${status.config.displayName}" is not connected (${state}). ShipWarden did not send the prompt. Connect the host, then try again.`;
+}
+
+/**
+ * Returns why ShipWarden cannot save a file in a path on an SSH host now, or undefined. It reads the cache and sends no
+ * request. A local path gives undefined.
+ */
+export function saveHostProblem(root: string, file: string): string | undefined {
+    const id = remoteHostOf(root);
+    const status = id ? queryClient.getQueryData<HostStatus[]>(hostListKey)?.find(item => item.config.id === id) : undefined;
+    if (!status || status.connection === 'connected') return undefined;
+    const state = HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase();
+    return `The host "${status.config.displayName}" is ${state}. ShipWarden did not save "${file}". Your changes stay in the editor. Save again when the host is connected.`;
 }
 
 /** The host of a repository or worktree path on an SSH host: its name and its connection state. */
@@ -138,4 +150,15 @@ export function useOfflineHost(path: string | undefined): RemoteHostInfo | undef
     if (!path || !query.data) return undefined;
     const info = hostOf(path);
     return info && info.state !== 'connected' ? info : undefined;
+}
+
+/**
+ * Returns a number that increases each time the host of a remote path connects again. A view that could not load its
+ * data then loads it again. The number of a local path does not change.
+ */
+export function useReconnects(path: string): number {
+    const offline = useOfflineHost(path) !== undefined;
+    const [state, setState] = useState({ offline, count: 0 });
+    if (state.offline !== offline) setState({ offline, count: state.count + (offline ? 0 : 1) });
+    return state.count;
 }

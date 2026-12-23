@@ -121,6 +121,11 @@ export function useProjects(options: Options) {
             const openFiles: Record<string, string[]> = {};
             await Promise.all(
                 Object.entries(saved.openFiles).map(async ([root, files]) => {
+                    // A host that is not connected cannot tell if a file exists. Its tabs stay.
+                    if (isRemoteWorkspacePath(root) && !isRemoteHostConnected(root)) {
+                        openFiles[root] = files;
+                        return;
+                    }
                     // info and not read: an image or a PDF is not text, but its tab must stay.
                     const exists = await Promise.all(
                         files.map(file =>

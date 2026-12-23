@@ -2,6 +2,7 @@ import { AUTOMATION_OPS } from './automation-ops';
 import { CHAT_OPS } from './chat-ops';
 import { CORE_OPS } from './core-ops';
 import { FACTORY_OPS } from './factory-ops';
+import { FILE_OPS } from './file-ops';
 import { GROUP_OPS } from './group-ops';
 import type { OpHandler } from './ops-runner';
 import { PLAN_OPS } from './plan-ops';
@@ -13,6 +14,7 @@ import { TASK_OPS } from './task-ops';
 /** The handlers of all operations, by the operation name. Each spec in `src/shared/ops.ts` has one. */
 export const OP_HANDLERS: Readonly<Record<string, OpHandler>> = {
     ...CORE_OPS,
+    ...FILE_OPS,
     ...PLAN_OPS,
     ...GROUP_OPS,
     ...CHAT_OPS,

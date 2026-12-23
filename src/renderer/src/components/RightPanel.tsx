@@ -18,7 +18,6 @@ import { ScreenshotsPanel } from '../screenshots/ScreenshotsPanel';
 import type { ScreenshotSettings } from '@shared/screenshots';
 import { moveTabFocus } from '../tablist';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
-import { RemoteNotAvailable } from '../hosts/RemoteNotAvailable';
 import { useOfflineHost } from '../hosts/host-queries';
 import type { OpenMode } from '../app/tabs';
 
@@ -62,8 +61,8 @@ interface Props {
 /** The tabs that a folder without git can show. The other tabs need git or a pull request. */
 const NO_GIT_TABS: readonly PanelTab[] = ['files', 'processes'];
 /**
- * The tabs of a worktree on an SSH host. Git runs on the host, so the git tabs work. The Files tab shows "Not available
- * for remote worktrees yet". The processes and the ports of a host do not show.
+ * The tabs of a worktree on an SSH host. Git and the file service run on the host, so the git tabs and the Files tab work.
+ * The processes and the ports of a host do not show.
  */
 const REMOTE_TABS: readonly PanelTab[] = ['files', 'changes', 'pr', 'checks', 'pipelines', 'checkpoints', 'screenshots'];
 
@@ -175,8 +174,7 @@ export function RightPanel(props: Props) {
                 {!noGit && tabButton('checkpoints', 'Checkpoints of the agent turns', <History size={17} strokeWidth={1.5} />)}
                 {!noGit && tabButton('screenshots', 'Screenshots of visual changes', <Camera size={17} strokeWidth={1.5} />)}
             </div>
-            {remote && tab === 'files' && <RemoteNotAvailable feature="the files" />}
-            {!remote && tab === 'files' && (
+            {tab === 'files' && (
                 <FileExplorer
                     key={props.root}
                     root={props.root}
@@ -184,6 +182,7 @@ export function RightPanel(props: Props) {
                     onOpenFile={props.onOpenFile}
                     onMoved={props.onFileMoved}
                     onDeleted={props.onFilesDeleted}
+                    offline={offline}
                 />
             )}
             {tab === 'pr' && (
@@ -214,7 +213,7 @@ export function RightPanel(props: Props) {
                     onReload={() => git.reload(true)}
                     onOpenChange={props.onOpenChange}
                     onOpenAllChanges={props.onOpenAllChanges}
-                    onOpenFile={remote ? undefined : (path, mode) => props.onOpenFile(path, undefined, mode)}
+                    onOpenFile={(path, mode) => props.onOpenFile(path, undefined, mode)}
                     offline={offline}
                     loadedAt={git.loadedAt}
                     onSendToAgent={props.onSendToAgent}

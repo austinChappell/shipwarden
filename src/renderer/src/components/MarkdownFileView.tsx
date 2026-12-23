@@ -4,6 +4,7 @@ import { fileUrl, resolveRelativeLink } from '@shared/file-url';
 import { parentPath } from '@shared/files';
 import { documents } from '../editor/documents';
 import { useFolderVersion } from '../files/use-file-changes';
+import { useReconnects } from '../hosts/host-queries';
 import { EditorView } from './EditorView';
 import { HEADING_ID_PREFIX, renderMarkdownFile } from './Markdown';
 import { radioGroupKeys } from './keyboard';
@@ -114,7 +115,9 @@ function MarkdownPreview({ root, path, onOpenFile, onError }: PreviewProps) {
     // The load reads the newest onError through this ref. A new onError must not open the file again.
     const onErrorRef = useRef(onError);
     onErrorRef.current = onError;
+    const reconnects = useReconnects(root);
 
+    // biome-ignore lint/correctness/useExhaustiveDependencies: A file that did not load opens again after the host connects.
     useEffect(() => {
         let disposed = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -135,7 +138,7 @@ function MarkdownPreview({ root, path, onOpenFile, onError }: PreviewProps) {
             clearTimeout(timer);
             subscription?.dispose();
         };
-    }, [root, path]);
+    }, [root, path, reconnects]);
 
     const html = useMemo(() => {
         if (text === undefined) return '';

@@ -328,6 +328,90 @@ export const OPS: readonly OpSpec[] = [
         ]
     },
     {
+        name: 'file.list',
+        title: 'List the files',
+        description:
+            'Lists the files and the folders of one folder of a worktree. "all" lists all files in the folder and in its subfolders that git does not ignore. The worktree can be on an SSH host.',
+        kind: 'read',
+        params: [
+            {
+                name: 'folder',
+                type: 'string',
+                positional: true,
+                description: 'The folder, relative to the worktree. Without it, the top folder of the worktree.'
+            },
+            { name: 'all', type: 'boolean', description: 'True lists the files of all subfolders.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'file.read',
+        title: 'Read a file',
+        description: 'Reads a text file of a worktree. The result has the text and a hash. Give the hash to file.write. The worktree can be on an SSH host.',
+        kind: 'read',
+        params: [
+            { name: 'file', type: 'string', required: true, positional: true, description: 'The file, relative to the worktree.' },
+            { name: 'startLine', type: 'number', description: 'The first line to return. 1 is the first line of the file.' },
+            { name: 'endLine', type: 'number', description: 'The last line to return.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'file.search',
+        title: 'Search the files',
+        description: 'Finds a text in the files of a worktree that git does not ignore. The worktree can be on an SSH host.',
+        kind: 'read',
+        params: [
+            { name: 'query', type: 'string', required: true, positional: true, description: 'The text to find. It is not a regular expression.' },
+            { name: 'caseSensitive', type: 'boolean', description: 'True finds only text with the same case.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'file.write',
+        title: 'Save a file',
+        description:
+            'Replaces the text of a file that exists in a worktree. With "hash", the save fails when the file changed after file.read. The worktree can be on an SSH host.',
+        kind: 'write',
+        params: [
+            { name: 'file', type: 'string', required: true, positional: true, description: 'The file, relative to the worktree.' },
+            { name: 'content', type: 'string', description: 'The full new text of the file. It is necessary without "empty".' },
+            { name: 'empty', type: 'boolean', description: 'True removes all the text of the file. Do not give it with "content".' },
+            { name: 'hash', type: 'string', description: 'The hash from file.read.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'file.create',
+        title: 'Create a file or a folder',
+        description: 'Creates a file or a folder in a worktree. It also creates the missing parent folders. The worktree can be on an SSH host.',
+        kind: 'write',
+        params: [
+            { name: 'path', type: 'string', required: true, positional: true, description: 'The new file or folder, relative to the worktree.' },
+            { name: 'content', type: 'string', description: 'The text of the new file. Without it, the file is empty.' },
+            { name: 'folder', type: 'boolean', description: 'True creates a folder.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'file.move',
+        title: 'Move a file or a folder',
+        description: 'Moves or renames a file or a folder in a worktree. The parent folder of the new path must exist. The worktree can be on an SSH host.',
+        kind: 'write',
+        params: [
+            { name: 'from', type: 'string', required: true, positional: true, description: 'The file or the folder, relative to the worktree.' },
+            { name: 'to', type: 'string', required: true, positional: true, description: 'The new path, relative to the worktree.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'file.delete',
+        title: 'Delete a file or a folder',
+        description: 'Moves a file or a folder of a worktree to the Trash. For a worktree on an SSH host, it goes to the trash folder on the host for 7 days.',
+        kind: 'confirm',
+        params: [{ name: 'path', type: 'string', required: true, positional: true, description: 'The file or the folder, relative to the worktree.' }, WORKTREE]
+    },
+    {
         name: 'agent.list',
         title: 'List the agents',
         description: 'Lists the agent sessions of a worktree with their state and their last message. "all" lists the agents of all worktrees.',

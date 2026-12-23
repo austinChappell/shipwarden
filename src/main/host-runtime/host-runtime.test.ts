@@ -667,6 +667,15 @@ describe('the daemon and the bridge', () => {
         expect(existsSync(join(root, 'src', 'b.ts'))).toBe(false);
         expect(readdirSync(runtimePaths(home).trash)).toHaveLength(1);
 
+        // "Save again" for a deleted file sends null: the file must not exist.
+        const save = (file: string, expected: string | null) => app.connection.sendRequest(fileMethod('saveFile'), root, file, 'mine\n', expected);
+        expect(await save('src/b.ts', null)).toMatchObject({ value: { status: 'saved' } });
+        expect(readFileSync(join(root, 'src', 'b.ts'), 'utf8')).toBe('mine\n');
+        expect(await save('src/a.ts', null)).toMatchObject({ value: { status: 'conflict' } });
+        // A link in the worktree cannot give a file outside the worktree.
+        symlinkSync(join(home, '.shipwarden/host'), join(root, 'link'));
+        await expect(app.connection.sendRequest(fileMethod('readFile'), root, 'link/token')).rejects.toThrow('outside the worktree');
+
         // A path outside the root and a relative root fail. readExternal and copyIn are not in the allow list.
         await expect(app.connection.sendRequest(fileMethod('readFile'), root, '../.shipwarden/host/token')).rejects.toThrow('outside the worktree');
         await expect(app.connection.sendRequest(fileMethod('readFile'), 'repo', 'src/a.ts')).rejects.toThrow('absolute path');

@@ -594,6 +594,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private readonly agentWatches: AgentWatches;
     /** The watched worktree roots on the host, with the number of watches of each root. */
     private readonly fileWatches: Map<string, number>;
+    /** The last warning of the watch of each root, for example the inotify limit. */
+    private readonly fileWarnings = new Map<string, string>();
 
     constructor(private readonly options: SshWorkspaceHostOptions) {
         this.id = options.id;
@@ -977,7 +979,13 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const hostPath = posix.normalize(this.toHostPath(root));
         const count = this.fileWatches.get(hostPath) ?? 0;
         this.fileWatches.set(hostPath, count + 1);
-        if (count > 0) return;
+        if (count > 0) {
+            // The caller can be a new page that does not have the warning.
+            const warning = this.fileWarnings.get(hostPath);
+            if (warning) this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [], warning });
+            return;
+        }
+        const hadWarning = this.fileWarnings.delete(hostPath);
         try {
             await this.request(FileWatchMethods.watch, [hostPath]);
         } catch (error) {
@@ -985,12 +993,16 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.unwatchFiles(root, false);
             throw error;
         }
-        if (this.fileWatches.has(hostPath)) this.sendFullChange(hostPath);
+        if (this.fileWatches.has(hostPath)) this.sendFullChange(hostPath, hadWarning);
     }
 
-    /** Tells the page that each file of a watched root can have a change. */
-    private sendFullChange(hostPath: string): void {
-        this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [''], full: true });
+    /**
+     * Tells the page that each file of a watched root can have a change. With `withWarning`, the event also has the current
+     * warning of the watch. An empty text removes the old warning of the page.
+     */
+    private sendFullChange(hostPath: string, withWarning: boolean): void {
+        const warning = withWarning ? { warning: this.fileWarnings.get(hostPath) ?? '' } : {};
+        this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [''], full: true, ...warning });
     }
 
     /** Removes one watch of a root. The last watch of a root sends `files/unwatch` when the host is connected. */
@@ -1012,8 +1024,9 @@ export class SshWorkspaceHost implements WorkspaceHost {
      */
     private rewatchFiles(): void {
         for (const hostPath of this.fileWatches.keys()) {
+            this.fileWarnings.delete(hostPath);
             void this.request(FileWatchMethods.watch, [hostPath]).then(
-                () => this.sendFullChange(hostPath),
+                () => this.sendFullChange(hostPath, true),
                 error => console.warn(`[hosts] No watch of ${hostPath} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`)
             );
         }
@@ -1025,7 +1038,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
         if (!this.fileWatches.has(root) || !Array.isArray(params?.directories)) return;
         const directories = params.directories.filter((item): item is string => typeof item === 'string');
         const warning = typeof params.warning === 'string' ? params.warning : undefined;
-        if (warning) console.warn(`[hosts] ${this.options.name}: ${warning}`);
+        if (warning) {
+            this.fileWarnings.set(root, warning);
+            console.warn(`[hosts] ${this.options.name}: ${warning}`);
+        }
         this.options.onFilesChanged?.({ root: this.toAppPath(root), directories, ...(warning ? { warning } : {}) });
     }
 

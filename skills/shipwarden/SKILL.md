@@ -42,6 +42,7 @@ The CLI has the same actions as the ShipWarden window. Run `shipwarden help` for
 | `shipwarden worktree remove <worktree> [--delete-branch]` | Removes a worktree. A worktree with uncommitted changes stays |
 | `shipwarden worktree task link <task> [--worktree <worktree>] [--connection <name>]` / `worktree task unlink` | Links a worktree that exists to a task, or removes the link. The status of the task does not change |
 | `shipwarden script list` / `script add <name> --command <text> [--no-notify]` / `script update <script> [--command <text>] [--notify \| --no-notify]` | Manages the saved scripts of the ▷ menu. The user gets a notification when a script ends, unless it has `--no-notify` |
+| `shipwarden file list [folder] [--all]` / `file read <file>` / `file search <query>` / `file write <file> --content <text> [--hash <hash>]` / `file create <path>` / `file move <from> <to>` / `file delete <path>` | Reads and changes the files of a worktree, also on an SSH host. Give `--worktree <w>` for another worktree |
 | `shipwarden agent list [--all]` | Lists the agent sessions with their state |
 | `shipwarden agent start [--worktree <w>] [--agent <id>] [--prompt <text>] [--wait]` | Starts a new agent tab |
 | `shipwarden agent send <prompt> [--worktree <w>] [--session <id>] [--wait] [--timeout <s>]` | Sends a prompt to an agent. `-` reads the prompt from stdin |

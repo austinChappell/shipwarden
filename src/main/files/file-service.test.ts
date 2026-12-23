@@ -2,8 +2,8 @@ import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FileService, MAX_RANGE_BYTES, parseGitGrep, resolveInside } from './file-service';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FileService, MAX_RANGE_BYTES, parseGitGrep, resolveInside, textHash } from './file-service';
 
 describe('FileService', () => {
     let root: string;
@@ -81,6 +81,23 @@ describe('FileService', () => {
         expect(await service.readFile(root, 'src/index.ts')).toBe('changed\n');
     });
 
+    it('saves a file only when the file on disk is the file of the hash', async () => {
+        const file = path.join(root, 'README.md');
+        const old = textHash('# Demo\nHello World\n');
+        expect(await service.saveFile(root, 'README.md', 'new\n', textHash('other'))).toEqual({ status: 'conflict', hash: old });
+        expect(await fs.readFile(file, 'utf8')).toBe('# Demo\nHello World\n');
+        expect(await service.saveFile(root, 'README.md', 'new\n', old)).toEqual({ status: 'saved', hash: textHash('new\n') });
+        // The same save again is not a conflict: the first one finished, but its answer did not come.
+        expect(await service.saveFile(root, 'README.md', 'new\n', old)).toMatchObject({ status: 'saved' });
+        await fs.rm(file);
+        expect(await service.saveFile(root, 'README.md', 'x\n', textHash('new\n'))).toEqual({ status: 'conflict', hash: null });
+        expect(await service.saveFile(root, 'README.md', 'x\n', null)).toMatchObject({ status: 'saved' });
+        // The folder of the deleted file can be gone too.
+        expect(await service.saveFile(root, 'gone/deep/a.ts', 'x\n', null)).toMatchObject({ status: 'saved' });
+        expect(await service.readFile(root, 'gone/deep/a.ts')).toBe('x\n');
+        await expect(service.saveFile(root, '../x', 'x', null)).rejects.toThrow('outside the worktree');
+    });
+
     it('does not open binary files', async () => {
         await expect(service.readFile(root, 'image.bin')).rejects.toThrow('binary');
     });
@@ -153,6 +170,22 @@ describe('FileService', () => {
             expect((await fs.readdir(root)).includes('readme.md')).toBe(true);
         });
 
+        it('does not replace a different file whose name has a different case', async () => {
+            // A Mac disk ignores case, so the test gives the second name its own entry, as on a Linux disk.
+            const lstat = fs.lstat;
+            const spy = vi
+                .spyOn(fs, 'lstat')
+                .mockImplementation((async (file: string, options?: object) =>
+                    lstat(file.endsWith('readme.md') ? path.join(root, 'package.json') : file, options)) as never);
+            try {
+                await expect(service.checkMove(root, 'README.md', 'readme.md')).rejects.toThrow('already exists');
+                await expect(service.move(root, 'README.md', 'readme.md')).rejects.toThrow('already exists');
+            } finally {
+                spy.mockRestore();
+            }
+            expect(await fs.readdir(root)).toContain('README.md');
+        });
+
         it('does not replace an entry or move a folder into itself', async () => {
             await expect(service.move(root, 'README.md', 'package.json')).rejects.toThrow('already exists');
             await expect(service.move(root, 'src', 'src/inner')).rejects.toThrow('into itself');
@@ -185,6 +218,77 @@ describe('FileService', () => {
             await expect(service.copyIn(root, [path.join(root, 'src')], 'src')).rejects.toThrow('into itself');
             await expect(service.copyIn(root, ['relative.txt'], '')).rejects.toThrow('not absolute');
         });
+    });
+});
+
+describe('FileService with links out of the worktree', () => {
+    let root: string;
+    let outside: string;
+    const trashed: string[] = [];
+    const service = new FileService(async file => void trashed.push(file), { confined: true });
+
+    beforeEach(async () => {
+        // The path of the temporary folder of a Mac has a link itself. The root of a worktree can have one too.
+        root = await fs.mkdtemp(path.join(os.tmpdir(), 'shipwarden-confined-'));
+        outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'shipwarden-outside-')));
+        trashed.length = 0;
+        await fs.mkdir(path.join(root, '.git'));
+        await fs.mkdir(path.join(root, 'src'));
+        await fs.writeFile(path.join(root, '.git', 'config'), 'token');
+        await fs.writeFile(path.join(root, 'src', 'a.ts'), 'a');
+        await fs.writeFile(path.join(outside, 'secret'), 'secret');
+        await fs.symlink(outside, path.join(root, 'notes'));
+        await fs.symlink(path.join(outside, 'secret'), path.join(root, 'setup.txt'));
+        await fs.symlink(path.join(outside, 'new'), path.join(root, 'broken'));
+        await fs.symlink('.git', path.join(root, 'g'));
+        await fs.symlink('src', path.join(root, 'inside'));
+    });
+
+    afterEach(async () => {
+        await fs.rm(root, { recursive: true, force: true });
+        await fs.rm(outside, { recursive: true, force: true });
+    });
+
+    it('refuses each call through a link out of the worktree', async () => {
+        const error = 'outside the worktree';
+        await expect(service.readFile(root, 'notes/secret')).rejects.toThrow(error);
+        await expect(service.info(root, 'setup.txt')).rejects.toThrow(error);
+        await expect(service.listDirectory(root, 'notes')).rejects.toThrow(error);
+        await expect(service.writeFile(root, 'setup.txt', 'x')).rejects.toThrow(error);
+        await expect(service.saveFile(root, 'setup.txt', 'x', textHash('secret'))).rejects.toThrow(error);
+        await expect(service.createFile(root, 'notes/deep/new.txt')).rejects.toThrow(error);
+        await expect(service.createFolder(root, 'notes/new')).rejects.toThrow(error);
+        await expect(service.checkCreate(root, 'notes/new')).rejects.toThrow(error);
+        await expect(service.move(root, 'src/a.ts', 'notes/a.ts')).rejects.toThrow(error);
+        await expect(service.move(root, 'notes/secret', 'src/secret')).rejects.toThrow(error);
+        await expect(service.delete(root, ['notes/secret'])).rejects.toThrow(error);
+        // A write to a broken link makes the target of the link.
+        await expect(service.writeFile(root, 'broken', 'x')).rejects.toThrow('a path that does not exist');
+        await expect(service.saveFile(root, 'broken', 'x', null)).rejects.toThrow('a path that does not exist');
+        expect(await fs.readdir(outside)).toEqual(['secret']);
+        expect(await fs.readFile(path.join(outside, 'secret'), 'utf8')).toBe('secret');
+        expect(trashed).toEqual([]);
+    });
+
+    it('refuses the .git folder, also through a link', async () => {
+        await expect(service.readFile(root, 'g/config')).rejects.toThrow('.git folder');
+        await expect(service.readRange(root, 'g/config', 0, 4)).rejects.toThrow('.git folder');
+        await expect(service.writeFile(root, '.git/config', 'x')).rejects.toThrow('.git folder');
+        await expect(service.listDirectory(root, 'g')).rejects.toThrow('.git folder');
+    });
+
+    it('uses a link that stays in the worktree, and moves and deletes a link itself', async () => {
+        expect(await service.readFile(root, 'inside/a.ts')).toBe('a');
+        await service.createFile(root, 'inside/deep/b.ts');
+        expect(await service.readFile(root, 'src/deep/b.ts')).toBe('');
+        await service.move(root, 'setup.txt', 'src/link.txt');
+        expect(await fs.readlink(path.join(root, 'src', 'link.txt'))).toBe(path.join(outside, 'secret'));
+        await service.delete(root, ['notes']);
+        expect(trashed).toEqual([path.join(await fs.realpath(root), 'notes')]);
+    });
+
+    it('opens a link out of a local worktree without "confined", as before', async () => {
+        expect(await new FileService().readFile(root, 'notes/secret')).toBe('secret');
     });
 });
 

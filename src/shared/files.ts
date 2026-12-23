@@ -30,7 +30,7 @@ export interface FilesChangedEvent {
     directories: string[];
     /**
      * A problem of the watch that the user can correct, for example the inotify limit of a Linux host. The watch then
-     * checks only the open folders at an interval.
+     * checks only the open folders at an interval. An empty text: the watch has no problem now.
      */
     warning?: string;
     /**
@@ -39,6 +39,20 @@ export interface FilesChangedEvent {
      */
     full?: boolean;
 }
+
+/** True when the event tells that files in the folder can have a change. The folder is relative to the root. */
+export function changesFolder(event: Pick<FilesChangedEvent, 'directories' | 'full'>, folder: string): boolean {
+    return event.full === true || event.directories.includes(folder);
+}
+
+/**
+ * The result of a save that checks the file on disk first. A conflict writes nothing: the file is not the file that
+ * the editor read. `hash` is the hash of the text on disk now, or null when the file does not exist.
+ */
+export type SaveResult = { status: 'saved'; hash: string } | { status: 'conflict'; hash: string | null };
+
+/** The text on disk that a save replaces: the text that the editor read, or the hash of a conflict (null: no file). */
+export type SaveBase = { text: string } | { hash: string | null };
 
 /** Sorts entries like Orca: folders first, then by name. The comparison ignores case. Dot files sort first. */
 export function compareEntries(a: FileEntry, b: FileEntry): number {
@@ -77,6 +91,11 @@ export function joinPath(directory: string, name: string): string {
     return directory ? `${directory}/${name}` : name;
 }
 
+/** True for the name of the git folder. The default disk of a Mac ignores case, so ".GIT" opens ".git" too. */
+export function isGitFolder(name: string): boolean {
+    return name.toLowerCase() === '.git';
+}
+
 /**
  * Checks a name of a new or renamed file or folder. Returns the error text, or undefined when the name is valid.
  * A name with "/" makes subfolders when `allowFolders` is true.
@@ -95,7 +114,7 @@ export function fileNameError(name: string, allowFolders = false): string | unde
         if (part === '' || part === '.' || part === '..') {
             return `The name "${name}" is not valid.`;
         }
-        if (part === '.git') {
+        if (isGitFolder(part)) {
             return 'ShipWarden does not change the .git folder.';
         }
     }

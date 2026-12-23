@@ -251,9 +251,10 @@ export function startCleanupTimer(bulk: BulkStore, trash: string, intervalMs = B
 
 /**
  * Returns the file methods of the runtime (`FILE_METHODS`) for the file service of the host. Each method checks that the
- * root is an absolute path. `FileService` then keeps each path in the root (`resolveInside`). `readRange` gives the bytes
- * as base64, because JSON has no bytes. `listDirectory` records the folder as an open folder of the explorer, and `readFile`
- * records the folder of the file. So the poll of the file watch can check them (`FileWatchService.listed`).
+ * root is an absolute path. The `confined` `FileService` then keeps the real path of each file in the root. `readRange`
+ * gives the bytes as base64, because JSON has no bytes. `listDirectory` records the folder as an open folder of the
+ * explorer, and `readFile` records the folder of the file. So the poll of the file watch can check them
+ * (`FileWatchService.listed`).
  */
 export function hostFileTarget(service: FileService, watches: Pick<FileWatchService, 'listed'>): Record<FileMethodName, (...params: never[]) => unknown> {
     const target = {} as Record<FileMethodName, (...params: unknown[]) => unknown>;
@@ -378,7 +379,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     const agentFiles = new AgentFilesService(mergeAgentRoots(...envs.map(env => agentDataRoots(options.home, env))));
     // A file that the explorer deletes goes to the trash of the host, as a file of `git/discard`.
     const fileWatches = new FileWatchService();
-    const fileTarget = hostFileTarget(new FileService(hostTrash(paths.trash)), fileWatches);
+    const fileTarget = hostFileTarget(new FileService(hostTrash(paths.trash), { confined: true }), fileWatches);
     const writeCli = () => void cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
     // At each hello of a current app, also a ping, the daemon takes the file again when the file is missing or when the
     // daemon in the file has no app, for example after the daemon of a different build stopped.
