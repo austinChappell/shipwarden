@@ -1353,8 +1353,9 @@ host.
 | `changes` | `Remote<GitChangesService>` | `GitChangesService` | `git/<method>` (`changesProxy`) |
 | `checkpoints` | `Remote<CheckpointApi>` | `checkpointApi` (`git/checkpoints.ts`) | `checkpoints/<method>` (`checkpointProxy`) |
 | `files` | `Remote<FileService>` with `watch` and `unwatch` | `FileService` and `FileWatcher` | `files/<method>` |
+| `lsp` | `LspTransport` | `LocalLspTransport` (`spawn` and stdio) | `lsp/<method>` (`SshLspTransport`) |
 
-The LSP group comes in phase 4. `LocalWorkspaceHost` refuses a `sw-ssh://` path before it gets to git or to the disk.
+`LocalWorkspaceHost` refuses a `sw-ssh://` path before it gets to git or to the disk.
 The methods of `git/`, `checkpoints/`, and `files/` answer `{ value }`, or `{ bulk: { id, bytes } }` for a result larger
 than 256 KiB. The app reads a bulk file of `~/.shipwarden/host/bulk` with a second `ssh` command (`remoteValue`), so a
 large diff does not block terminal output. The limit is 64 MiB. `REMOTE_PROTOCOL` is 2, and the app also finds the

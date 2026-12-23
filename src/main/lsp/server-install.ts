@@ -117,6 +117,40 @@ export function withCertificateHint(output: string): string {
     return /x509|certificate/i.test(output) ? `${output}\n${CERTIFICATE_HINT}` : output;
 }
 
+/** Returns the Go names of a platform and a CPU, or undefined when ShipWarden does not build gopls for them. */
+export function goTarget(platform: string, arch: string): { GOOS: string; GOARCH: string } | undefined {
+    const cpu = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'amd64' : undefined;
+    return cpu && platform === 'linux' ? { GOOS: platform, GOARCH: cpu } : undefined;
+}
+
+/** The files of one language server for an SSH host. */
+export interface ServerArchive {
+    /** The subfolder of the server in the folder of the target. */
+    folder: string;
+    /** A `.tar.gz` file with the content of the subfolder. */
+    data: Buffer;
+    /** The SHA-256 of `data` as hex. The host checks it after the upload. */
+    sha256: string;
+}
+
+/** An SSH host that gets a language server. The host downloads nothing: the Mac prepares the files and uploads them. */
+export interface ServerInstallTarget {
+    /** The ID of the host in `hosts.json`. */
+    id: string;
+    /** The name of the host in messages. */
+    name: string;
+    /** The values of `process.platform` and `process.arch` on the host. */
+    platform: string;
+    arch: string;
+    /** The folder of the language servers on the host. */
+    folder: string;
+    /**
+     * Sends the archive to the host. The host checks the SHA-256 and replaces the old server.
+     * @throws An `Error` when `ssh` fails or the host refuses the archive.
+     */
+    upload(archive: ServerArchive): Promise<void>;
+}
+
 /** The dependencies of the installer. The tests can replace them. */
 export interface InstallerOptions {
     /** The folder that receives the servers, for example "<userData>/language-servers". */
@@ -132,10 +166,12 @@ export interface InstallerOptions {
 }
 
 /**
- * Installs language servers into a folder of the app. It never installs a server without a request from the user.
+ * Installs language servers into a folder of the app, or on an SSH host (`ServerInstallTarget`). It never installs a server without a request from the user.
  * - rust-analyzer: the binary of the latest GitHub release. The installer checks its size and SHA-256.
  * - basedpyright: the npm package. The installer checks its integrity value. Electron runs it, so Node is not necessary.
  * - gopls: "go install" with GOBIN in the folder. Go must be in the PATH.
+ * For an SSH host, the Mac makes the same files for the system of the host, and uploads them. Go on the Mac compiles gopls
+ * for the host.
  * Downloads use the trusted certificates of this process. Child processes get them in environment variables.
  */
 export class ServerInstaller {
@@ -148,19 +184,21 @@ export class ServerInstaller {
         this.arch = options.arch ?? process.arch;
     }
 
-    /** Returns what the install of the server does, or the reason that ShipWarden cannot install it. */
-    async plan(serverId: string): Promise<{ install?: LspInstallPlan; unavailable?: string }> {
-        const paths = managedPaths(this.options.folder);
+    /** Returns what the install of the server does, or the reason that ShipWarden cannot install it. Without a target, it is for this Mac. */
+    async plan(serverId: string, target?: ServerInstallTarget): Promise<{ install?: LspInstallPlan; unavailable?: string }> {
+        const { platform, arch } = target ?? { platform: this.platform, arch: this.arch };
+        const paths = managedPaths(target?.folder ?? this.options.folder);
+        const upload = target ? ` Then it sends the server to "${target.name}".` : '';
         switch (serverId) {
             case 'rust-analyzer': {
-                const target = rustAnalyzerTarget(this.platform, this.arch);
-                if (!target) {
-                    return { unavailable: `rust-analyzer has no release for ${this.platform} ${this.arch}.` };
+                const rustTarget = rustAnalyzerTarget(platform, arch);
+                if (!rustTarget) {
+                    return { unavailable: `rust-analyzer has no release for ${platform} ${arch}.` };
                 }
                 return {
                     install: {
-                        description: `ShipWarden downloads ${rustAnalyzerAssetName(target)} from the latest rust-analyzer release on GitHub.`,
-                        source: `https://github.com/rust-lang/rust-analyzer/releases/latest/download/${rustAnalyzerAssetName(target)}`,
+                        description: `ShipWarden downloads ${rustAnalyzerAssetName(rustTarget)} from the latest rust-analyzer release on GitHub.${upload}`,
+                        source: `https://github.com/rust-lang/rust-analyzer/releases/latest/download/${rustAnalyzerAssetName(rustTarget)}`,
                         folder: path.dirname(paths.rustAnalyzer)
                     }
                 };
@@ -168,14 +206,31 @@ export class ServerInstaller {
             case 'python':
                 return {
                     install: {
-                        description: 'ShipWarden downloads the latest basedpyright package from the npm registry.',
+                        description: `ShipWarden downloads the latest basedpyright package from the npm registry.${upload}`,
                         source: BASEDPYRIGHT_REGISTRY_URL,
                         folder: path.dirname(paths.basedpyrightPackage)
                     }
                 };
             case 'gopls':
+                if (target && !goTarget(platform, arch)) {
+                    return { unavailable: `ShipWarden cannot compile gopls for ${platform} ${arch}.` };
+                }
                 if (!(await which('go'))) {
+                    if (target) {
+                        return {
+                            unavailable: `ShipWarden compiles gopls on this Mac, but Go is not in the PATH of this Mac. Install Go from https://go.dev/dl and restart ShipWarden, or install gopls on "${target.name}".`
+                        };
+                    }
                     return { unavailable: 'Go is not in the PATH. Install Go from https://go.dev/dl, then restart ShipWarden.' };
+                }
+                if (target) {
+                    return {
+                        install: {
+                            description: `ShipWarden runs "go build" on this Mac. Go downloads the gopls source and compiles it for ${platform} ${arch}.${upload}`,
+                            source: `go get ${GOPLS_PACKAGE}`,
+                            folder: paths.goBin
+                        }
+                    };
                 }
                 return {
                     install: {
@@ -189,25 +244,31 @@ export class ServerInstaller {
         }
     }
 
-    /** Installs the server. A second request for the same server gets the install that runs now. */
-    install(serverId: string): Promise<void> {
-        const current = this.running.get(serverId);
+    /**
+     * Installs the server on this Mac, or on the SSH host of the target. A second request for the same server and the same
+     * machine gets the install that is running.
+     */
+    install(serverId: string, target?: ServerInstallTarget): Promise<void> {
+        const key = `${target?.id ?? ''}:${serverId}`;
+        const current = this.running.get(key);
         if (current) {
             return current;
         }
-        const promise = this.installNow(serverId).finally(() => this.running.delete(serverId));
-        this.running.set(serverId, promise);
+        const promise = this.installNow(serverId, target).finally(() => this.running.delete(key));
+        this.running.set(key, promise);
         return promise;
     }
 
-    private async installNow(serverId: string): Promise<void> {
-        const plan = await this.plan(serverId);
+    private async installNow(serverId: string, target?: ServerInstallTarget): Promise<void> {
+        const send = (state: Omit<LspInstallState, 'serverId' | 'hostId'>) =>
+            this.options.onState({ serverId, ...(target ? { hostId: target.id } : {}), ...state });
+        const plan = await this.plan(serverId, target);
         if (!plan.install) {
             const error = plan.unavailable ?? 'ShipWarden cannot install this language server.';
-            this.options.onState({ serverId, status: 'error', error });
+            send({ status: 'error', error });
             throw new Error(error);
         }
-        const report = (step: string, progress?: number) => this.options.onState({ serverId, status: 'running', step, progress });
+        const report = (step: string, progress?: number) => send({ status: 'running', step, progress });
         await fs.mkdir(this.options.folder, { recursive: true });
         const staging = path.join(this.options.folder, `.staging-${serverId}-${randomBytes(4).toString('hex')}`);
         await fs.mkdir(staging);
@@ -216,20 +277,26 @@ export class ServerInstaller {
             await this.options.ready;
             switch (serverId) {
                 case 'rust-analyzer':
-                    await this.installRustAnalyzer(staging, report);
+                    await this.installRustAnalyzer(staging, report, target);
                     break;
                 case 'python':
                     await this.installBasedpyright(staging, report);
                     break;
                 case 'gopls':
-                    await this.installGopls(staging, report);
+                    if (target) await this.compileGopls(staging, report, target);
+                    else await this.installGopls(staging, report);
                     break;
             }
-            await this.replace(staging, path.join(this.options.folder, SERVER_FOLDERS[serverId]));
-            this.options.onState({ serverId, status: 'done' });
+            if (target) {
+                report(`Sending the server to "${target.name}"`);
+                await target.upload(await packServer(staging, SERVER_FOLDERS[serverId]));
+            } else {
+                await this.replace(staging, path.join(this.options.folder, SERVER_FOLDERS[serverId]));
+            }
+            send({ status: 'done' });
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            this.options.onState({ serverId, status: 'error', error: message });
+            send({ status: 'error', error: message });
             throw error;
         } finally {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
@@ -242,11 +309,15 @@ export class ServerInstaller {
         await fs.rename(staging, target);
     }
 
-    private async installRustAnalyzer(staging: string, report: (step: string, progress?: number) => void): Promise<void> {
-        const target = rustAnalyzerTarget(this.platform, this.arch)!;
+    private async installRustAnalyzer(
+        staging: string,
+        report: (step: string, progress?: number) => void,
+        target: Pick<ServerInstallTarget, 'platform' | 'arch'> = { platform: this.platform, arch: this.arch }
+    ): Promise<void> {
+        const rustTarget = rustAnalyzerTarget(target.platform, target.arch)!;
         report('Reading the latest rust-analyzer release');
         const release = (await (await request(RUST_ANALYZER_RELEASE_API, 'application/vnd.github+json')).json()) as { assets?: ReleaseAsset[] };
-        const asset = selectReleaseAsset(release.assets ?? [], rustAnalyzerAssetName(target));
+        const asset = selectReleaseAsset(release.assets ?? [], rustAnalyzerAssetName(rustTarget));
         const gzip = path.join(staging, 'rust-analyzer.gz');
         const digest = await download(asset.url, gzip, 'sha256', asset.size, progress => report('Downloading rust-analyzer', progress));
         if (digest.toString('hex') !== asset.sha256) {
@@ -314,6 +385,32 @@ export class ServerInstaller {
         }
     }
 
+    /**
+     * Compiles gopls for an SSH host. "go install" refuses a build for a different system when GOBIN is set, and the user can
+     * set GOBIN with "go env -w". So this uses "go build" in a temporary module.
+     */
+    private async compileGopls(staging: string, report: (step: string, progress?: number) => void, target: ServerInstallTarget): Promise<void> {
+        const go = await which('go');
+        if (!go) {
+            throw new Error('Go is not in the PATH of this Mac. Install Go from https://go.dev/dl, then restart ShipWarden.');
+        }
+        report('Compiling gopls on this Mac. That can take a few minutes');
+        const module = path.join(staging, '.module');
+        const output = path.join(staging, 'bin', 'gopls');
+        await fs.mkdir(module);
+        // Without cgo, the binary needs no C compiler on the Mac and no C library of the host.
+        const env = { ...process.env, ...(await this.childCertificateEnv()), ...goTarget(target.platform, target.arch), CGO_ENABLED: '0', GOWORK: 'off' };
+        const options = { cwd: module, env, timeout: GO_INSTALL_TIMEOUT_MS };
+        try {
+            await run(go, ['mod', 'init', 'shipwarden.invalid/gopls'], options);
+            await run(go, ['get', GOPLS_PACKAGE], options);
+            await run(go, ['build', '-o', output, GOPLS_PACKAGE.split('@')[0]], options);
+        } catch (error) {
+            throw new Error(`Go cannot compile gopls.\n${withCertificateHint(error instanceof Error ? error.message : String(error))}`);
+        }
+        await fs.rm(module, { recursive: true });
+    }
+
     /** Writes a bundle with all trusted certificates for SSL_CERT_FILE, and returns the environment for a child process. */
     private async childCertificateEnv(): Promise<Record<string, string>> {
         const extra = this.options.extraCertificateBundle();
@@ -325,6 +422,17 @@ export class ServerInstaller {
         await fs.writeFile(fullBundle, `${tls.getCACertificates('default').join('\n')}\n`, { mode: 0o600 });
         return certificateEnv(extra, fullBundle);
     }
+}
+
+/** Returns the files of a staging folder as an archive for an SSH host. */
+export async function packServer(staging: string, folder: string): Promise<ServerArchive> {
+    const file = path.join(staging, '.server.tgz');
+    const names = (await fs.readdir(staging)).sort();
+    // The extended attributes and the "._" files of macOS must not go to the host.
+    const env = { ...process.env, COPYFILE_DISABLE: '1' };
+    await run('tar', ['--no-xattrs', '-czf', file, '-C', staging, ...names], { cwd: staging, env, timeout: 5 * 60 * 1000 });
+    const data = await fs.readFile(file);
+    return { folder, data, sha256: createHash('sha256').update(data).digest('hex') };
 }
 
 /** Sends a GET request. Throws an error with a clear text when the request fails. */

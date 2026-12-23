@@ -12,6 +12,7 @@ import type { FilesChangedEvent } from '@shared/files';
 import { textHash } from '../files/file-service';
 import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import type { LspTransport } from '../lsp/lsp-transport';
+import { packServer } from '../lsp/server-install';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
 import { runMcpShim } from '../host-runtime/mcp-shim';
@@ -516,6 +517,7 @@ class FakeLink {
                     buildId,
                     home: this.home,
                     loginEnv: async () => ({}),
+                    loginPath: async () => process.env.PATH,
                     idleMs: this.idleMs,
                     startupGraceMs: this.idleMs,
                     now: () => Date.now() + this.clockSkewMs,
@@ -570,6 +572,43 @@ function recorder(): { events: TerminalEvents; recorded: Recorded } {
     };
 }
 
+/**
+ * A language server for the tests. It records the notifications, sends diagnostics for each "didOpen", and gives the record
+ * and the text of the last document as the answer of "test/log".
+ */
+const FAKE_LANGUAGE_SERVER = `
+let buffer = Buffer.alloc(0);
+const log = [];
+let last = {};
+const send = message => {
+    const text = JSON.stringify({ jsonrpc: '2.0', ...message });
+    process.stdout.write('Content-Length: ' + Buffer.byteLength(text) + '\\r\\n\\r\\n' + text);
+};
+process.stdin.on('data', data => {
+    buffer = Buffer.concat([buffer, data]);
+    for (;;) {
+        const end = buffer.indexOf('\\r\\n\\r\\n');
+        if (end < 0) return;
+        const length = Number(/Content-Length: (\\d+)/i.exec(buffer.subarray(0, end).toString())[1]);
+        if (buffer.length < end + 4 + length) return;
+        const { id, method, params } = JSON.parse(buffer.subarray(end + 4, end + 4 + length).toString());
+        buffer = buffer.subarray(end + 4 + length);
+        if (method === 'initialize') {
+            console.error('ready');
+            send({ id, result: { processId: params.processId, root: params.rootUri, cwd: process.cwd() } });
+        } else if (method === 'test/pid') send({ id, result: { pid: process.pid } });
+        else if (method === 'test/log') send({ id, result: { log, text: last.text, uri: last.uri } });
+        else if (params && params.textDocument) {
+            log.push([method, params.textDocument.uri, params.textDocument.text ? params.textDocument.text.length : null]);
+            if (method === 'textDocument/didOpen') {
+                last = params.textDocument;
+                send({ method: 'textDocument/publishDiagnostics', params: { uri: last.uri, diagnostics: [] } });
+            }
+        }
+    }
+});
+`;
+
 const FAST: Partial<HostTiming> = {
     retryDelaysMs: [200, 200, 200],
     steadyRetryMs: 60_000,
@@ -592,13 +631,6 @@ function fakeLocal(): LocalWorkspaceHost {
 }
 
 describe('SshWorkspaceHost', () => {
-    it('has no language servers yet', async () => {
-        const host = new SshWorkspaceHost({ id: 'h1', name: 'devbox' } as ConstructorParameters<typeof SshWorkspaceHost>[0]);
-        await expect(host.lsp.resolve('go', '/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
-        const start = { root: '/home/me/app', command: { command: 'gopls', args: [] }, onStderr: () => undefined };
-        await expect(host.lsp.start(start)).rejects.toThrow(REMOTE_NOT_AVAILABLE);
-    });
-
     const link = new FakeLink();
     const hosts: SshWorkspaceHost[] = [];
 
@@ -693,6 +725,103 @@ describe('SshWorkspaceHost', () => {
         await expect(host.changes.status('sw-ssh://other/home/me')).rejects.toThrow('is not on the host "devbox"');
         // All results came on the main channel.
         expect(link.runs.filter(run => run.command.includes('/bulk/'))).toEqual([]);
+    });
+
+    /** Uploads a small language server in place of basedpyright, as `ServerInstaller` does. Returns the start options of a server. */
+    async function installFakeServer(host: SshWorkspaceHost) {
+        const staging = join(link.home, 'staging');
+        mkdirSync(join(staging, 'package'), { recursive: true });
+        writeFileSync(join(staging, 'package', 'langserver.index.js'), FAKE_LANGUAGE_SERVER);
+        const archive = await packServer(staging, 'basedpyright');
+        await host.serverInstallTarget().upload(archive);
+        const root = join(link.home, 'my app');
+        mkdirSync(root);
+        const uri = `sw-ssh://h1${root}`;
+        const command = await host.lsp.resolve('python', uri);
+        if (!command) throw new Error('The host did not find the language server.');
+        const stderr: string[] = [];
+        return { archive, root, uri, stderr, start: { root: uri, languageId: 'python', command, onStderr: (text: string) => void stderr.push(text) } };
+    }
+
+    it('installs a language server on the host, runs it there, and maps the URIs of its messages', async () => {
+        const { host } = makeHost();
+        expect(() => host.serverInstallTarget()).toThrow('Try again when it is connected');
+        await host.start();
+        const { archive, root, stderr, start } = await installFakeServer(host);
+        const servers = join(link.home, '.shipwarden', 'host', 'language-servers');
+        expect(start.command.args).toEqual([join(servers, 'basedpyright', 'package', 'langserver.index.js'), '--stdio']);
+        // A damaged archive does not replace the server.
+        await expect(host.serverInstallTarget().upload({ ...archive, sha256: '0'.repeat(64) })).rejects.toThrow('SHA-256');
+        expect(readdirSync(servers)).toEqual(['basedpyright']);
+
+        const server = await host.lsp.start(start);
+        const { connection } = server;
+        const diagnostics: unknown[] = [];
+        connection.onNotification('textDocument/publishDiagnostics', params => void diagnostics.push(params));
+        connection.listen();
+        // The process ID of the Mac does not exist on the host, so the server gets the ID of the daemon.
+        expect(await connection.sendRequest('initialize', { processId: 1, rootUri: `file://${root}` })).toEqual({
+            processId: process.pid,
+            root: `file://${root}`,
+            cwd: root
+        });
+        await until(() => stderr.join('').includes('ready'));
+
+        // A message larger than the limit of the main channel, and small messages after it. They stay in order.
+        const uri = `sw-ssh:/h1${root.replace(' ', '%20')}/a.py`;
+        const text = 'file:///x '.repeat(40_000);
+        void connection.sendNotification('textDocument/didOpen', { textDocument: { uri, text } });
+        void connection.sendNotification('textDocument/didChange', { textDocument: { uri }, contentChanges: [{ text: 'b' }] });
+        const answer = await connection.sendRequest<{ log: unknown[]; text: string; uri: string }>('test/log', {});
+        expect(answer.log).toEqual([
+            ['textDocument/didOpen', `file://${root.replace(' ', '%20')}/a.py`, text.length],
+            ['textDocument/didChange', `file://${root.replace(' ', '%20')}/a.py`, null]
+        ]);
+        // The answer is large too. The text in it does not change.
+        expect(answer.text).toBe(text);
+        expect(answer.uri).toBe(uri);
+        expect(diagnostics).toEqual([{ uri, diagnostics: [] }]);
+        expect(link.runs.filter(run => run.command.includes('/bulk/'))).toHaveLength(2);
+        expect(readdirSync(join(link.home, '.shipwarden', 'host', 'bulk'))).toEqual([]);
+
+        server.stop();
+        expect(await server.exit).toEqual({ code: null, signal: 'SIGTERM' });
+        expect(() => connection.sendRequest('test/log', {})).toThrow('Connection is closed');
+    });
+
+    it('refuses a language without a server, a root that is not a folder, and a path of another host', async () => {
+        const { host } = makeHost();
+        await host.start();
+        await expect(host.lsp.resolve('cobol', link.home)).rejects.toThrow('no language server for "cobol"');
+        await expect(host.lsp.resolve('python', join(link.home, 'none'))).rejects.toThrow('is not a folder on the host');
+        await expect(host.lsp.resolve('python', 'sw-ssh://other/home')).rejects.toThrow('is not on the host "devbox"');
+    });
+
+    it('stops the language servers when the link drops, and tells the app that they are lost', async () => {
+        const { host } = makeHost();
+        await host.start();
+        const { start } = await installFakeServer(host);
+        const server = await host.lsp.start(start);
+        server.connection.listen();
+        const { pid } = await server.connection.sendRequest<{ pid: number }>('test/pid', {});
+        const alive = () => {
+            try {
+                return process.kill(pid, 0);
+            } catch {
+                return false;
+            }
+        };
+        expect(alive()).toBe(true);
+        link.channel.close();
+        expect(await server.exit).toEqual({ code: null, signal: null, lost: 'ssh was killed.' });
+        await until(() => !alive());
+        // The host starts a new server after the reconnect.
+        await until(() => host.state === 'connected');
+        const next = await host.lsp.start(start);
+        next.connection.listen();
+        expect((await next.connection.sendRequest<{ pid: number }>('test/pid', {})).pid).not.toBe(pid);
+        next.stop();
+        await next.exit;
     });
 
     it('answers the relay requests of the agents on the host while it is connected', async () => {

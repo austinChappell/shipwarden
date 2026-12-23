@@ -32,11 +32,13 @@ import {
     fileMethod,
     FILES_CHANGED,
     FileWatchMethods,
+    LSP_MESSAGE,
     MAX_RESULT_BYTES,
     MAX_INLINE_RESULT_BYTES,
     maxSocketPathBytes,
     McpConfigMethods,
     RelayMethods,
+    runtimePaths,
     runtimeSocketFolder,
     WORKTREE_METHODS,
     worktreeMethod,
@@ -45,19 +47,22 @@ import {
     type AgentFileStat,
     type BulkParams,
     type FilesChangedParams,
+    type LspMessageParams,
     type RelayCliParams,
     type RelayMcpParams,
     type RuntimeHello,
     type RuntimeMcpConfig
 } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
-import type { LspTransport } from '../lsp/lsp-transport';
+import type { ServerInstallTarget } from '../lsp/server-install';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import type { PtyHostHelloParams } from '../pty-host/pty-host-server';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import { shellQuote } from './ssh-args';
+import { serverUploadCommand } from './server-upload';
 import type { HostChannel, HostTransport } from './ssh-channel';
+import { SshLspTransport } from './ssh-lsp-transport';
 import type { TerminalRouter } from './terminal-router';
 import type { HostAgentFiles } from '../agents/agent-files';
 import { askAnswer, askScript, askTimeoutMessage, MAX_ASK_OUTPUT } from '../agents/ask-agent';
@@ -537,8 +542,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly checkpoints: HostCheckpoints;
     /** The files of the worktrees on the host: the explorer, the editor, the search, the media files, and the watches. */
     readonly files: HostFiles;
-    /** The host does not run language servers yet. Each method rejects with `REMOTE_NOT_AVAILABLE`. */
-    readonly lsp: LspTransport = unavailableGroup<LspTransport>(['resolve', 'start']);
+    /** The language servers of the worktrees. They run on the host, and their messages use the main channel. */
+    readonly lsp: SshLspTransport;
     /** The files in the data folders of the agents on the host, for the transcript readers. */
     readonly agentFiles: HostAgentFiles;
     /** The questions of `ask_agent` to agents in the worktrees of the host. */
@@ -744,6 +749,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             watch: async root => this.watchFiles(root),
             unwatch: async root => this.unwatchFiles(root)
         };
+        this.lsp = new SshLspTransport({ hostId: this.id, toHost: paths.toHost, request, bulkRequest, value: result => remoteValue(result, readBulk) });
         this.agentFiles = {
             roots: () => {
                 if (!this.hello?.agentRoots) throw this.notConnected();
@@ -861,6 +867,36 @@ export class SshWorkspaceHost implements WorkspaceHost {
             const detail = result.stderr.trim().split('\n').at(-1) ?? '';
             throw new Error(`ShipWarden cannot write ${remotePath} on "${this.options.name}" (exit code ${result.code}).${detail ? ` ${detail}` : ''}`);
         }
+    }
+
+    /**
+     * Returns the target for `ServerInstaller`. The Mac downloads the Linux build of a language server, and the host gets it
+     * through a second `ssh` command on the same ControlMaster.
+     * @throws An `Error` when the host is not connected.
+     */
+    serverInstallTarget(): ServerInstallTarget {
+        const { hello } = this;
+        if (!hello || this.currentState !== 'connected') throw this.notConnected();
+        const [platform, arch] = hello.platform.split('-');
+        const folder = runtimePaths(hello.home).languageServers;
+        return {
+            id: this.id,
+            name: this.options.name,
+            platform,
+            arch,
+            folder,
+            upload: async archive => {
+                if (this.currentState !== 'connected') throw this.notConnected();
+                const result = await this.options.transport.run(serverUploadCommand(folder, archive), { input: archive.data, timeoutMs: UPLOAD_TIMEOUT_MS });
+                if (result.error) throw new Error(result.error.message);
+                if (result.code !== 0) {
+                    const detail = result.stderr.trim().split('\n').at(-1) ?? '';
+                    throw new Error(
+                        `ShipWarden cannot install the language server on "${this.options.name}" (exit code ${result.code}).${detail ? ` ${detail}` : ''}`
+                    );
+                }
+            }
+        };
     }
 
     /** The home folder of the user on the host, from the `hello` of the last connection. */
@@ -1320,6 +1356,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.channel = opened;
             this.connection = createMessageConnection(new StreamMessageReader(opened.output), new StreamMessageWriter(opened.input));
             this.listenRelay(this.connection);
+            this.connection.onNotification(LSP_MESSAGE, (params: LspMessageParams) => this.lsp.receive(params));
             this.handedOver = false;
             void opened.closed.then(reason => this.onClosed(opened, reason));
             const connection = this.connection;
@@ -1367,6 +1404,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
         this.channel = undefined;
         this.connection?.dispose();
         this.connection = undefined;
+        // The daemon stops the language servers of a connection that closes.
+        this.lsp.linkDropped(this.lastError ?? `The app closed the connection to "${this.options.name}".`);
         this.client.reset();
         channel?.close();
         // The links to the outdated daemons use the same SSH connection. The next connect finds the daemons again.

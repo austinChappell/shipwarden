@@ -209,7 +209,7 @@ describe('LocalWorkspaceHost language servers', () => {
         await host.lsp.resolve('go', '/Users/me/app');
         expect(lsp.resolve).toHaveBeenCalledWith('go', '/Users/me/app');
         await expect(host.lsp.resolve('go', 'sw-ssh://h1/home/me/app')).rejects.toThrow(/local language servers cannot use the path/);
-        const start = { root: 'sw-ssh://h1/home/me/app', command: { command: 'gopls', args: [] }, onStderr: () => undefined };
+        const start = { root: 'sw-ssh://h1/home/me/app', languageId: 'go', command: { command: 'gopls', args: [] }, onStderr: () => undefined };
         await expect(host.lsp.start(start)).rejects.toThrow(/SSH host/);
         expect(lsp.start).not.toHaveBeenCalled();
     });

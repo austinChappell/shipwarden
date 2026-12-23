@@ -84,11 +84,20 @@ export function parseLoginEnv(output: string, names: readonly string[]): NodeJS.
  * the login shell, so they use these values.
  * Returns an empty environment when the shell fails or does not answer in 3 seconds.
  */
-export async function readLoginAgentEnv(shell: string | undefined = loginShellOfUser(), run: RunShell = runShell): Promise<NodeJS.ProcessEnv> {
+export function readLoginAgentEnv(shell: string | undefined = loginShellOfUser(), run: RunShell = runShell): Promise<NodeJS.ProcessEnv> {
+    return readLoginEnv(AGENT_ROOT_ENV_KEYS, shell, run);
+}
+
+/** Reads the PATH of the login shell. The language servers need it, for example to find `go` and `cargo`. */
+export async function readLoginPath(shell: string | undefined = loginShellOfUser(), run: RunShell = runShell): Promise<string | undefined> {
+    return (await readLoginEnv(['PATH'], shell, run)).PATH;
+}
+
+async function readLoginEnv(names: readonly string[], shell: string | undefined, run: RunShell): Promise<NodeJS.ProcessEnv> {
     if (!shell) return {};
     // "-i" also reads the interactive profile (for example ~/.bashrc), where many users export the variables.
-    const output = await run(shell, ['-l', '-i', '-c', loginEnvScript(AGENT_ROOT_ENV_KEYS)], LOGIN_SHELL_TIMEOUT_MS);
-    return parseLoginEnv(output, AGENT_ROOT_ENV_KEYS);
+    const output = await run(shell, ['-l', '-i', '-c', loginEnvScript(names)], LOGIN_SHELL_TIMEOUT_MS);
+    return parseLoginEnv(output, names);
 }
 
 function loginShellOfUser(): string | undefined {

@@ -120,5 +120,47 @@ export function pathOnHost(pathOrUri: string): string {
     }
 }
 
+/** Encodes a path for a URI as Monaco does: each character is escaped, but not letters, digits, "-", ".", "_", "~", and "/". */
+function encodeUriPath(path: string): string {
+    return path
+        .split('/')
+        .map(part => encodeURIComponent(part).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`))
+        .join('/');
+}
+
+/** Decodes the path of a URI. A path that is not a valid encoded path does not change. */
+function decodeUriPath(path: string): string {
+    try {
+        return decodeURIComponent(path);
+    } catch {
+        return path;
+    }
+}
+
+/**
+ * Returns the URI of a file on an SSH host, as the language features of the app use it: `sw-ssh:/<host id>/<path>`. It is
+ * the text of the URI of the Monaco model of the file (`modelUri`). The host ID is in the path, because Monaco changes the
+ * case of an authority. The path is percent-encoded, but the path of a `sw-ssh://` workspace path is not.
+ */
+export function remoteFileUri(host: string, path: string): string {
+    return `sw-ssh:/${host}${encodeUriPath(path)}`;
+}
+
+/** Splits the URI of a file on an SSH host. It accepts `sw-ssh:/<host id>/<path>` and `sw-ssh://<host id>/<path>`. */
+export function parseRemoteFileUri(uri: string): WorkspacePath | undefined {
+    const match = /^sw-ssh:\/{1,2}([^/]+)(\/.*)$/.exec(uri);
+    return match && isHostId(match[1]) ? { host: match[1], path: decodeUriPath(match[2]) } : undefined;
+}
+
+/** Returns the `file://` URI of an absolute path on an SSH host. */
+export function hostFileUri(path: string): string {
+    return `file://${encodeUriPath(path)}`;
+}
+
+/** Returns the path of a `file:///` URI. Returns undefined for another URI. */
+export function parseHostFileUri(uri: string): string | undefined {
+    return uri.startsWith('file:///') ? decodeUriPath(uri.slice('file://'.length)) : undefined;
+}
+
 /** The text of the views that remote worktrees do not have in phase 1 (`docs/ssh-hosts-design.md`, section 11). */
 export const REMOTE_NOT_AVAILABLE = 'Not available for remote worktrees yet';

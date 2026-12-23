@@ -3,6 +3,7 @@ import { posix } from 'path';
 import type { HostChanges, HostCheckpoints, HostFiles, HostWorktrees } from '../hosts/workspace-host';
 import type { HookAgent } from '@shared/agents';
 import type { ShellIntegration } from '../agents/shell-integration';
+import type { LspServerExit } from '../lsp/lsp-transport';
 import type { PtyHostHello } from '../pty-host/protocol';
 
 /**
@@ -192,6 +193,44 @@ export interface FilesChangedParams {
 }
 
 /**
+ * The methods of the language server group (`docs/ssh-hosts-design.md`, section 5). They are the allow list: the app and
+ * the runtime use the same names. The app never sends a command. It sends a language, and the runtime finds the command in
+ * its fixed list of servers (`SERVER_DEFINITIONS`). The servers of an app stop when its connection closes. The methods are
+ * new in protocol 2 and change no other method, so the protocol number stays the same.
+ */
+export const LspMethods = {
+    /** The params are a language ID and a worktree root on the host. The result is a `ServerCommand`, or null when the server is not installed. */
+    resolve: 'lsp/resolve',
+    /** The param is an `LspStartParams`. */
+    start: 'lsp/start',
+    /** The params are the ID of a server and one JSON-RPC message for it. Large params come as `BulkParams`. */
+    send: 'lsp/send',
+    /** The param is the ID of a server. */
+    stop: 'lsp/stop'
+} as const;
+
+/** The notification of the runtime with the output of a language server. The params are `LspMessageParams`. */
+export const LSP_MESSAGE = 'lsp/message';
+
+/** The pattern of the ID of a language server. The app makes the ID, so it knows the server before the first message. */
+export const LSP_ID_PATTERN = /^[0-9a-f-]{36}$/;
+
+/** The param of `lsp/start`. */
+export interface LspStartParams {
+    /** A new UUID. */
+    id: string;
+    languageId: string;
+    /** The worktree root on the host. */
+    root: string;
+}
+
+/**
+ * The params of `lsp/message`: one JSON-RPC message of the server, a part of its stderr, or its exit. The exit is the last
+ * one. A large message is in a bulk file.
+ */
+export type LspMessageParams = { id: string } & ({ message: RemoteResult } | { stderr: string } | { exit: LspServerExit });
+
+/**
  * The largest result in bytes of JSON that the daemon sends on the main channel. A larger result (a big diff or the
  * contents of a big file) goes in a bulk file, and the app reads it with a second `ssh` command. So a large result does
  * not stop the terminal output.
@@ -208,7 +247,7 @@ export const BULK_FILE_MAX_AGE_MS = 10 * 60 * 1000;
 export const BULK_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
- * The result of a method of the `git/`, `checkpoints/`, and `files/` groups:
+ * The result of a method of the `git/`, `checkpoints/`, and `files/` groups, and a message of `lsp/message`:
  * - `{ value }`: the result. A method without a result sends `{}`. So `undefined` and `null` stay different.
  * - `{ bulk }`: the result is in the bulk file `<bulk folder>/<id>.json`, with `bytes` bytes of JSON.
  */
@@ -278,6 +317,8 @@ export interface RuntimePaths {
      * session gets it at the start of its PATH. It has no other command, so it does not hide a command of the host.
      */
     bin: string;
+    /** The language servers that the app uploads. */
+    languageServers: string;
 }
 
 /** Returns the folders and files of the runtime for a home folder. */
@@ -292,7 +333,8 @@ export function runtimePaths(home: string): RuntimePaths {
         trash: posix.join(root, 'trash'),
         token: posix.join(root, 'token'),
         mcp: posix.join(root, 'mcp'),
-        bin: posix.join(root, 'bin')
+        bin: posix.join(root, 'bin'),
+        languageServers: posix.join(root, 'language-servers')
     };
 }
 

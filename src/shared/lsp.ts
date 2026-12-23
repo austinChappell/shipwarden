@@ -15,7 +15,7 @@ export interface LspInstallPlan {
     description: string;
     /** The URL of the download, or the command that ShipWarden runs. */
     source: string;
-    /** The folder that receives the server. */
+    /** The folder that receives the server. For an SSH host, it is a folder on the host. */
     folder: string;
 }
 
@@ -33,6 +33,8 @@ export interface LspMissingServer {
 /** The state of an install of a language server. */
 export interface LspInstallState {
     serverId: string;
+    /** The ID of the SSH host that receives the server. Undefined for this Mac. */
+    hostId?: string;
     status: 'running' | 'done' | 'error';
     /** The current step, for example "Downloading". */
     step?: string;
