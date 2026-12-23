@@ -322,8 +322,12 @@ describe('FileWatchService', () => {
         await service.watch(app, root);
         await service.watch(other, root);
         app.close();
-        await writeUntil(path.join(root, 'src', 'x.txt'), () => other.events.length > 0);
-        expect(app.events).toEqual([]);
+        // On macOS, FSEvents can send the event of a folder that the test made before the watch. So the apps can have events
+        // from before the close. Only the events after the close count: the service sends each one to all apps of the root.
+        const closedAt = app.events.length;
+        const otherAt = other.events.length;
+        await writeUntil(path.join(root, 'src', 'x.txt'), () => other.events.length > otherAt);
+        expect(app.events.length).toBe(closedAt);
 
         // The last unwatch stops the watch of the root.
         service.unwatch(other, root);
