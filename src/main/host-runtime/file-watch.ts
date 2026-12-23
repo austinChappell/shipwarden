@@ -155,12 +155,18 @@ class TreeWatch {
         this.queue(relative);
         if (!item || event !== 'rename' || UNWATCHED_NAMES.has(item)) return;
         const child = relative ? `${relative}/${item}` : item;
-        void fs.stat(path.join(this.root, child)).then(
-            stat => {
-                if (stat.isDirectory() && !this.folders.has(child)) void this.addTree(child, true);
-            },
-            () => this.removeFolder(child)
-        );
+        void this.replaceTree(child);
+    }
+
+    /**
+     * Starts the watches of an item again after a `rename` event of its name. The item can be a new folder with the same
+     * name as the old folder. A watch stays on the old folder, so the function always removes the old watches. A symbolic
+     * link gets no watch, as in the walk of `addTree`: its target can be a large tree outside the worktree.
+     */
+    private async replaceTree(relative: string): Promise<void> {
+        const stat = await fs.lstat(path.join(this.root, relative)).catch(() => undefined);
+        this.removeFolder(relative);
+        if (stat?.isDirectory()) await this.addTree(relative, true);
     }
 
     /** Keeps the warning, and tells the apps at once. The tree keeps its watches. */
@@ -203,8 +209,11 @@ class TreeWatch {
  * The watches of an app stop when its connection closes.
  */
 export class FileWatchService {
-    private readonly trees = new Map<string, { tree: TreeWatch; users: number }>();
-    /** The watched roots of each app, with the number of watches of each root. */
+    private readonly trees = new Map<string, TreeWatch>();
+    /**
+     * The watched roots of each app, with the number of watches of each root. A root is here from the start of the
+     * `watch` call, also before its tree starts. The tree of a root stops when no app has the root here.
+     */
     private readonly watches = new Map<FileWatchApp, Map<string, number>>();
     /** The folders that the apps listed in each root, in the order of the last list. The poll checks them. */
     private readonly listedFolders = new Map<string, Set<string>>();
@@ -228,18 +237,26 @@ export class FileWatchService {
     async watch(app: FileWatchApp, root: unknown): Promise<void> {
         // The listeners come before the check, so a close during the check also stops the watch.
         this.track(app);
-        const checked = await checkRoot(root);
         if (this.gone.has(app)) return;
+        const checked = absoluteRoot(root);
         let roots = this.watches.get(app);
         if (!roots) {
             roots = new Map();
             this.watches.set(app, roots);
         }
+        // The count comes before the check, so an `unwatch` during the check finds it.
         roots.set(checked, (roots.get(checked) ?? 0) + 1);
+        try {
+            await checkFolder(checked);
+        } catch (error) {
+            this.unwatch(app, checked);
+            throw error;
+        }
+        // An `unwatch`, a close, or a dispose during the check removed the count.
+        if (!this.watches.get(app)?.has(checked)) return;
         const existing = this.trees.get(checked);
         if (existing) {
-            existing.users++;
-            if (existing.tree.warning) this.send(app, { root: checked, directories: [], warning: existing.tree.warning });
+            if (existing.warning) this.send(app, { root: checked, directories: [], warning: existing.warning });
             return;
         }
         const tree = new TreeWatch(
@@ -248,7 +265,7 @@ export class FileWatchService {
             (directories, warning) => this.changed(checked, directories, warning),
             this.options
         );
-        this.trees.set(checked, { tree, users: 1 });
+        this.trees.set(checked, tree);
         await tree.start();
     }
 
@@ -260,7 +277,7 @@ export class FileWatchService {
         if (!roots || !count) return;
         if (count > 1) roots.set(key, count - 1);
         else roots.delete(key);
-        this.release(key, 1);
+        this.release(key);
     }
 
     /**
@@ -285,17 +302,15 @@ export class FileWatchService {
 
     /** Stops all watches. */
     dispose(): void {
-        for (const { tree } of this.trees.values()) tree.stop();
+        for (const tree of this.trees.values()) tree.stop();
         this.trees.clear();
         this.watches.clear();
     }
 
-    private release(root: string, count: number): void {
-        const entry = this.trees.get(root);
-        if (!entry) return;
-        entry.users -= count;
-        if (entry.users > 0) return;
-        entry.tree.stop();
+    /** Stops the tree of a root when no app watches the root. */
+    private release(root: string): void {
+        if ([...this.watches.values()].some(roots => roots.has(root))) return;
+        this.trees.get(root)?.stop();
         this.trees.delete(root);
         this.listedFolders.delete(root);
     }
@@ -314,7 +329,7 @@ export class FileWatchService {
     private stopApp(app: FileWatchApp): void {
         const roots = this.watches.get(app);
         this.watches.delete(app);
-        for (const [root, count] of roots ?? []) this.release(root, count);
+        for (const root of roots?.keys() ?? []) this.release(root);
     }
 
     /** Sends a change to each app that watches the root. */
@@ -340,12 +355,15 @@ export class FileWatchService {
 
 /**
  * Returns the root as a normalized absolute path.
- * @throws An `Error` when the root is not an absolute path of a folder.
+ * @throws An `Error` when the root is not an absolute path.
  */
-async function checkRoot(root: unknown): Promise<string> {
+function absoluteRoot(root: unknown): string {
     if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('The root must be an absolute path on the host.');
-    const resolved = path.resolve(root);
-    const stat = await fs.stat(resolved).catch(() => undefined);
-    if (!stat?.isDirectory()) throw new Error(`The root ${resolved} is not a folder on the host.`);
-    return resolved;
+    return path.resolve(root);
+}
+
+/** @throws An `Error` when the root is not a folder. */
+async function checkFolder(root: string): Promise<void> {
+    const stat = await fs.stat(root).catch(() => undefined);
+    if (!stat?.isDirectory()) throw new Error(`The root ${root} is not a folder on the host.`);
 }

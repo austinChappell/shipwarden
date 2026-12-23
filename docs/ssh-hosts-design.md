@@ -358,6 +358,11 @@ a big file), the daemon writes it to a 0600 file in `~/.shipwarden/host/bulk` an
 The app reads the file with a second `ssh` command (`cat` and then `rm`) and checks the size. The limit for one result
 is 64 MiB. The daemon refuses a larger result, and it removes a bulk file that the app did not read in 10 minutes.
 
+Large params go the same way. When the JSON of the params is larger than 256 KiB (a save of a big file), the app writes
+it to a file in the bulk folder with a second `ssh` command. The app then sends `{ bulk: { id, bytes } }` as the only
+param. The daemon checks the size, reads the file, and removes it. So a large save does not stop the terminal input and
+the `hello` ping. A later save of the same file waits for the upload.
+
 ### Reuse of the PTY host protocol
 
 `PtyHostServer` and `PtyHostClient` speak the same methods over a Unix socket today. The runtime keeps these methods

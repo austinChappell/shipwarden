@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomBytes } from 'crypto';
 import { mkdirSync } from 'fs';
-import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import { userInfo } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { hookSettingsPaths, writeAgentHookFiles } from '../agents/hook-files';
@@ -27,6 +27,7 @@ import {
     AgentFileMethods,
     agentSocketLink,
     BULK_FILE_MAX_AGE_MS,
+    BULK_ID_PATTERN,
     CHANGES_METHODS,
     changesMethod,
     CHECKPOINT_METHODS,
@@ -148,6 +149,30 @@ export class BulkStore {
         return { bulk: { id, bytes } };
     }
 
+    /**
+     * Returns the params of a request. Small params come in the request. Large params are in a bulk file (`BulkParams`):
+     * the function reads the file and removes it.
+     * @throws An `Error` when the reference is not valid, or when the bulk file is missing or not complete.
+     */
+    async params(params: unknown[]): Promise<unknown[]> {
+        const [first] = params;
+        if (params.length !== 1 || !first || typeof first !== 'object' || !('bulk' in first)) return params;
+        const { id, bytes } = (first as { bulk: { id?: unknown; bytes?: unknown } | null }).bulk ?? {};
+        if (typeof id !== 'string' || !BULK_ID_PATTERN.test(id)) throw new Error('The ID of the large request is not valid. Try again.');
+        const file = join(this.folder, `${id}.json`);
+        try {
+            const info = await stat(file).catch(() => undefined);
+            if (!info || info.size !== bytes || info.size > this.limits.maxBytes) {
+                throw new Error('The data of the large request on the host is missing or not complete. Try again.');
+            }
+            const value = JSON.parse(await readFile(file, 'utf8')) as unknown;
+            if (!Array.isArray(value)) throw new Error('The data of the large request is not a list of params. Try again.');
+            return value;
+        } finally {
+            await rm(file, { force: true });
+        }
+    }
+
     /** Removes the old bulk files. It runs at most one time each minute. The daemon also calls it on a timer. */
     async sweep(now = Date.now()): Promise<void> {
         if (now - this.lastSweep < 60_000) return;
@@ -164,8 +189,8 @@ export class BulkStore {
 }
 
 /**
- * Returns the request handlers of a group whose results can be large (`git/` and `checkpoints/`). Only the methods of
- * the allow list get a handler. Each handler sends a `RemoteResult`.
+ * Returns the request handlers of a group whose params and results can be large (`git/`, `checkpoints/`, and `files/`).
+ * Only the methods of the allow list get a handler. Each handler accepts `BulkParams` and sends a `RemoteResult`.
  */
 export function resultHandlers<N extends string>(
     names: readonly N[],
@@ -177,7 +202,7 @@ export function resultHandlers<N extends string>(
     for (const name of names) {
         const method = target[name] as (...params: unknown[]) => unknown;
         const wire = methodName(name);
-        handlers[wire] = async (...params) => bulk.wrap(await method.apply(target, fromWire(params)), wire);
+        handlers[wire] = async (...params) => bulk.wrap(await method.apply(target, fromWire(await bulk.params(params))), wire);
     }
     return handlers;
 }

@@ -44,6 +44,7 @@ import { sshTransport, type HostChannel, type HostTransport } from './ssh-channe
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
 import { listSocketsScript, parseSockets } from './outdated-daemon';
 import {
+    bulkParamsRequest,
     changesProxy,
     checkpointProxy,
     filesProxy,
@@ -266,6 +267,41 @@ describe('the git changes and checkpoint proxies', () => {
         ]);
         await expect(files.readExternal('/etc/hosts')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
         await expect(files.copyIn('/home/me/app', ['/Users/me/a.png'], '')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+    });
+
+    it('sends large params through a bulk file, and keeps the order of the saves of one file', async () => {
+        const calls: [string, unknown[]][] = [];
+        const uploads: { id: string; json: string; finish: () => void; fail: (error: Error) => void }[] = [];
+        const request = bulkParamsRequest(
+            async (method, params) => {
+                calls.push([method, params]);
+                return {};
+            },
+            (id, json) => new Promise<void>((resolve, reject) => uploads.push({ id, json, finish: resolve, fail: reject })),
+            100
+        );
+        const large = ['/w', 'a.ts', 'é'.repeat(100)];
+        const first = request('files/writeFile', large);
+        const second = request('files/writeFile', ['/w', 'a.ts', 'new']);
+        // A different file does not wait.
+        await request('files/writeFile', ['/w', 'b.ts', 'b']);
+        expect(calls).toEqual([['files/writeFile', ['/w', 'b.ts', 'b']]]);
+        expect(JSON.parse(uploads[0].json)).toEqual(large);
+        uploads[0].finish();
+        await Promise.all([first, second]);
+        expect(calls.slice(1)).toEqual([
+            ['files/writeFile', [{ bulk: { id: uploads[0].id, bytes: Buffer.byteLength(uploads[0].json) } }]],
+            ['files/writeFile', ['/w', 'a.ts', 'new']]
+        ]);
+
+        // An upload that fails sends no request, and the next save continues.
+        const failed = request('files/writeFile', large);
+        const next = request('files/writeFile', ['/w', 'a.ts', 'next']);
+        uploads[1].fail(new Error('ssh failed'));
+        await expect(failed).rejects.toThrow('ssh failed');
+        await next;
+        expect(calls.length).toBe(4);
+        expect(calls[3][1]).toEqual(['/w', 'a.ts', 'next']);
     });
 
     it('reads a large result with readBulk, and refuses a result that is not valid', async () => {
@@ -864,6 +900,14 @@ describe('SshWorkspaceHost', () => {
         expect(await host.files.readFile(uri, 'big.txt')).toBe(big);
         expect(link.runs.filter(run => run.command.includes('/bulk/')).length).toBe(1);
         expect(readdirSync(runtimePaths(link.home).bulk)).toEqual([]);
+
+        // A large save goes to the host on a second ssh command too, and the runtime removes the bulk file.
+        const saved = 'é'.repeat(200_000);
+        await host.files.writeFile(uri, 'saved.txt', saved);
+        expect(readFileSync(join(repo, 'saved.txt'), 'utf8')).toBe(saved);
+        expect(link.runs.filter(run => run.command.includes('/bulk/') && run.input !== undefined).length).toBe(1);
+        expect(readdirSync(runtimePaths(link.home).bulk)).toEqual([]);
+        await expect(host.files.writeFile(uri, '../evil.txt', saved)).rejects.toThrow('outside the worktree');
 
         // A change gives an event with the sw-ssh root. After a reconnect, the host watches the root again and tells the
         // page to read the root again.

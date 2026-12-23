@@ -447,7 +447,10 @@ describe('SshWorkspaceHost on the plain test host', () => {
         expect((await host.files.searchContents(uri, 'NEEDLE')).matches).toEqual([{ path: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
         expect((await host.files.readRange(uri, 'src/a.ts', 7, 5)).toString('utf8')).toBe('const');
         expect(await host.files.readFile(uri, 'big.txt')).toBe('y'.repeat(400_000));
-        // The command removed the bulk file after the read.
+        // A large save goes to the host on a second ssh command.
+        await host.files.writeFile(uri, 'saved.txt', 'z'.repeat(400_000));
+        expect((await bulk.run('wc -c < /home/tester/files/saved.txt')).stdout.trim()).toBe('400000');
+        // The commands and the runtime removed the bulk files.
         expect((await bulk.run('ls -A /home/tester/.shipwarden/host/bulk')).stdout.trim()).toBe('');
 
         // The watch of the runtime sends a change of an agent on the host, with the sw-ssh root of the worktree.

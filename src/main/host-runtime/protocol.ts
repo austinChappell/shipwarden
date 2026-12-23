@@ -211,6 +211,15 @@ export const BULK_ID_PATTERN = /^[0-9a-f]{32}$/;
  */
 export type RemoteResult = { value?: unknown } | { bulk: { id: string; bytes: number } };
 
+/**
+ * The only param of a request whose params are larger than `MAX_INLINE_RESULT_BYTES` of JSON, for example a save of a big
+ * file. The app writes the JSON array of the params to the bulk file with a second `ssh` command, and then sends this
+ * reference. So a large save does not stop the terminal input and the ping. The groups with a `RemoteResult` accept it.
+ */
+export interface BulkParams {
+    bulk: { id: string; bytes: number };
+}
+
 /** Returns the bulk file of an ID on the host. */
 export function bulkFilePath(home: string, id: string): string {
     return posix.join(runtimePaths(home).bulk, `${id}.json`);

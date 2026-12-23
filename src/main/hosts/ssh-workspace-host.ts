@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { posix } from 'path';
 import {
     createMessageConnection,
@@ -33,6 +33,7 @@ import {
     FILES_CHANGED,
     FileWatchMethods,
     MAX_RESULT_BYTES,
+    MAX_INLINE_RESULT_BYTES,
     maxSocketPathBytes,
     McpConfigMethods,
     RelayMethods,
@@ -42,6 +43,7 @@ import {
     type AgentFileChangedParams,
     type AgentFileEntry,
     type AgentFileStat,
+    type BulkParams,
     type FilesChangedParams,
     type RelayCliParams,
     type RelayMcpParams,
@@ -358,6 +360,52 @@ export async function remoteValue(result: unknown, readBulk: ReadBulk): Promise<
     return JSON.parse(await readBulk(id, bytes)) as unknown;
 }
 
+/** Writes a bulk file on the host. It gets the ID and the JSON text. */
+export type WriteBulk = (id: string, json: string) => Promise<void>;
+
+/**
+ * Returns a request function that sends large params through a bulk file (`BulkParams`). `writeBulk` writes the file with a
+ * second `ssh` command, so a save of a big file does not stop the terminal input and the ping on the main channel.
+ *
+ * A small request is faster than an upload. So a later call of the same method for the same first two params (the root and
+ * the file) waits for the upload. Else an old large save could replace a newer small save.
+ */
+export function bulkParamsRequest(
+    request: (method: string, params: unknown[]) => Promise<unknown>,
+    writeBulk: WriteBulk,
+    inlineBytes = MAX_INLINE_RESULT_BYTES
+): (method: string, params: unknown[]) => Promise<unknown> {
+    const uploads = new Map<string, Promise<unknown>>();
+    const sendLarge = async (method: string, json: string, bytes: number) => {
+        const id = randomBytes(16).toString('hex');
+        await writeBulk(id, json);
+        const reference: BulkParams = { bulk: { id, bytes } };
+        return request(method, [reference]);
+    };
+    return async (method, params) => {
+        const json = JSON.stringify(params);
+        const bytes = Buffer.byteLength(json);
+        const large = bytes > inlineBytes;
+        if (bytes > MAX_RESULT_BYTES) {
+            const mb = (count: number) => Math.ceil(count / (1024 * 1024));
+            throw new Error(`The data of ${method} is ${mb(bytes)} MB. The limit for one request is ${mb(MAX_RESULT_BYTES)} MB.`);
+        }
+        if (!large && uploads.size === 0) return request(method, params);
+        const key = JSON.stringify([method, params[0], params[1]]);
+        const before = uploads.get(key);
+        if (!large && !before) return request(method, params);
+        const send = () => (large ? sendLarge(method, json, bytes) : request(method, params));
+        // An error of the call before does not stop this call.
+        const call = before ? before.then(send, send) : send();
+        uploads.set(key, call);
+        try {
+            return await call;
+        } finally {
+            if (uploads.get(key) === call) uploads.delete(key);
+        }
+    };
+}
+
 /** Changes a path of the app to a path on the host, and a path on the host to a `sw-ssh://` path of the app. */
 export interface HostPaths {
     toHost(path: string): string;
@@ -441,7 +489,7 @@ export function checkpointProxy(request: (method: string, params: unknown[]) => 
 /**
  * Returns the file methods of a host, without the watches. A call sends `files/<method>` with the root on the host. The
  * runtime runs the same `FileService` and has the same allow list (`FILE_METHODS`). A large result (a big file or many
- * search matches) comes on a second `ssh` command. `readRange` gets the bytes as base64. The host does not have
+ * search matches) comes on a second `ssh` command, and large params (a save of a big file) go on one. `readRange` gets the bytes as base64. The host does not have
  * `readExternal` (a file outside the worktree) and `copyIn` (files of the Mac): they reject with `REMOTE_NOT_AVAILABLE`.
  */
 export function filesProxy(
@@ -469,7 +517,7 @@ export function filesProxy(
 /**
  * The services of one SSH host (`docs/ssh-hosts-design.md`, sections 5, 6, and 8). The terminals, the worktrees, the git
  * changes, and the checkpoints use one JSON-RPC connection on the stdin and stdout of `ssh host swr connect`. Large data
- * (uploads, big diffs, and big file contents) uses a second `ssh` command on the same ControlMaster.
+ * (uploads, big diffs, and big file contents in both directions) uses a second `ssh` command on the same ControlMaster.
  *
  * The host watches the link: a `hello` ping each 30 seconds must get an answer in 10 seconds. When the link drops,
  * the host tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. After a reconnect, it calls `list`,
@@ -683,10 +731,11 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const readBulk: ReadBulk = (id, bytes) => this.readBulk(id, bytes);
         const paths: HostPaths = { toHost: path => this.toHostPath(path), toApp: path => this.toAppPath(path) };
         this.worktrees = worktreeProxy(request);
-        this.changes = changesProxy(request, readBulk, paths);
-        this.checkpoints = checkpointProxy(request, readBulk, paths);
+        const bulkRequest = bulkParamsRequest(request, (id, json) => this.writeBulk(id, json));
+        this.changes = changesProxy(bulkRequest, readBulk, paths);
+        this.checkpoints = checkpointProxy(bulkRequest, readBulk, paths);
         this.files = {
-            ...filesProxy(request, readBulk, paths),
+            ...filesProxy(bulkRequest, readBulk, paths),
             watch: async root => this.watchFiles(root),
             unwatch: async root => this.unwatchFiles(root)
         };
@@ -1000,6 +1049,16 @@ export class SshWorkspaceHost implements WorkspaceHost {
             throw new Error(`The large result from "${this.options.name}" is not complete. Try again.`);
         }
         return result.stdout;
+    }
+
+    /**
+     * Writes the large params of a request to a bulk file on the host. The runtime reads the file and removes it.
+     * @throws An `Error` when the host is not connected, when `ssh` fails, or when the host cannot write the file.
+     */
+    private async writeBulk(id: string, json: string): Promise<void> {
+        const home = this.hello?.home;
+        if (!home || this.currentState !== 'connected') throw this.notConnected();
+        await this.upload(bulkFilePath(home, id), json);
     }
 
     private setState(state: HostConnectionState): void {

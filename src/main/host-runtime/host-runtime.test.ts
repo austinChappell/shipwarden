@@ -189,6 +189,28 @@ describe('the large results', () => {
         await expect(store.wrap({ text: 'x'.repeat(200) }, 'git/contents')).rejects.toThrow('The limit for one result is');
     });
 
+    it('reads large params from a bulk file and removes it, and refuses a reference that is not valid', async () => {
+        const store = new BulkStore(folder);
+        const id = 'b'.repeat(32);
+        const file = join(folder, `${id}.json`);
+        const json = JSON.stringify(['/a', 'é', null]);
+        const bytes = Buffer.byteLength(json);
+        const calls: unknown[][] = [];
+        const target = { write: async (...args: unknown[]) => void calls.push(args) };
+        const handlers = resultHandlers(['write'] as const, name => `f/${name}`, target, store);
+        writeFileSync(file, json);
+        expect(await handlers['f/write']({ bulk: { id, bytes } })).toEqual({});
+        expect(calls).toEqual([['/a', 'é', undefined]]);
+        expect(readdirSync(folder)).toEqual([]);
+
+        // A file that is not complete does not reach the method.
+        writeFileSync(file, json.slice(0, 4));
+        await expect(handlers['f/write']({ bulk: { id, bytes } })).rejects.toThrow('not complete');
+        expect(readdirSync(folder)).toEqual([]);
+        await expect(handlers['f/write']({ bulk: { id: '../token', bytes: 1 } })).rejects.toThrow('not valid');
+        expect(calls.length).toBe(1);
+    });
+
     it('removes the bulk files that the app did not read in time', async () => {
         const store = new BulkStore(folder);
         writeFileSync(join(folder, 'old.json'), '1');

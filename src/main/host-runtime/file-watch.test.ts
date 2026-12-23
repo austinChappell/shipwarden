@@ -1,4 +1,5 @@
-import { watch, writeFileSync, type FSWatcher } from 'fs';
+import { EventEmitter } from 'events';
+import { mkdirSync, rmSync, watch, writeFileSync, type FSWatcher } from 'fs';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -64,6 +65,25 @@ function limitedWatch(limit: number): { watch: NonNullable<FileWatchOptions['wat
     };
 }
 
+/** Returns a watch function without the file system. The test sends the events with `rename`. */
+function manualWatch() {
+    const open: { folder: string; listener: (event: string, name: string) => void }[] = [];
+    let started = 0;
+    const watchFolder: NonNullable<FileWatchOptions['watch']> = (folder, listener) => {
+        const entry = { folder, listener };
+        open.push(entry);
+        started++;
+        return Object.assign(new EventEmitter(), { close: () => void open.splice(open.indexOf(entry), 1) }) as unknown as FSWatcher;
+    };
+    return {
+        watch: watchFolder,
+        open,
+        started: () => started,
+        folders: () => open.map(entry => entry.folder).sort(),
+        rename: (folder: string, name: string) => open.filter(entry => entry.folder === folder).forEach(entry => entry.listener('rename', name))
+    };
+}
+
 describe('FileWatchService', () => {
     let root: string;
     let service: FileWatchService | undefined;
@@ -100,6 +120,77 @@ describe('FileWatchService', () => {
         await fs.mkdir(path.join(root, 'src', 'fast', 'inner'), { recursive: true });
         await fs.writeFile(path.join(root, 'src', 'fast', 'inner', 'c.txt'), 'c');
         await until(() => app.events.some(event => event.directories.includes('src/fast/inner')));
+    });
+
+    it('gives no watch to a new symbolic link to a folder', async () => {
+        const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'swr-outside-')));
+        try {
+            await fs.mkdir(path.join(outside, 'inner'));
+            const manual = manualWatch();
+            service = new FileWatchService({ watch: manual.watch, debounceMs: 5 });
+            const app = fakeApp();
+            await service.watch(app, root);
+            const before = manual.folders();
+            await fs.symlink(outside, path.join(root, 'data'));
+            manual.rename(root, 'data');
+            await until(() => app.events.length > 0);
+            await sleep(100);
+            expect(manual.folders()).toEqual(before);
+        } finally {
+            await fs.rm(outside, { recursive: true, force: true });
+        }
+    });
+
+    it('watches a folder again when a new folder with the same name replaces it', async () => {
+        const manual = manualWatch();
+        service = new FileWatchService({ watch: manual.watch, debounceMs: 5 });
+        await service.watch(fakeApp(), root);
+        const src = path.join(root, 'src');
+        const before = manual.folders();
+        const old = manual.open.filter(entry => entry.folder.startsWith(src));
+        expect(old.length).toBe(2);
+
+        // Both events come after the new folder exists.
+        rmSync(src, { recursive: true });
+        mkdirSync(path.join(src, 'deep'), { recursive: true });
+        manual.rename(root, 'src');
+        manual.rename(root, 'src');
+        await until(() => old.every(entry => !manual.open.includes(entry)) && manual.open.length === before.length);
+        await sleep(50);
+        // Each folder has one watch, and no old watch is open.
+        expect(manual.folders()).toEqual(before);
+        expect(manual.open.some(entry => old.includes(entry))).toBe(false);
+    });
+
+    it('starts no watch when the unwatch or the close comes during the check of the root', async () => {
+        const manual = manualWatch();
+        service = new FileWatchService({ watch: manual.watch });
+        const app = fakeApp();
+        const watching = service.watch(app, root);
+        service.unwatch(app, root);
+        await watching;
+        expect(manual.started()).toBe(0);
+
+        // One unwatch is sufficient for watch, unwatch, and watch in a sequence without a wait.
+        const first = service.watch(app, root);
+        service.unwatch(app, root);
+        await Promise.all([first, service.watch(app, root)]);
+        expect(manual.folders()).toContain(root);
+        service.unwatch(app, root);
+        expect(manual.folders()).toEqual([]);
+
+        // A check that fails leaves no count, so a later watch and unwatch pair stops the tree.
+        const late = path.join(root, 'late');
+        await expect(service.watch(app, late)).rejects.toThrow('is not a folder');
+        await fs.mkdir(late);
+        await service.watch(app, late);
+        service.unwatch(app, late);
+        expect(manual.folders()).toEqual([]);
+
+        const closing = service.watch(app, root);
+        app.close();
+        await closing;
+        expect(manual.folders()).toEqual([]);
     });
 
     it('polls the open folders without a watch at the inotify limit, and tells each app how to raise the limit', async () => {
