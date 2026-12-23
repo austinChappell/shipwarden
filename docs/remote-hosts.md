@@ -237,9 +237,17 @@ for example `watch_pull_request`, `report_result`, `ask_agent`, and `plan_step_a
 
 - The token of the session is in a file in `~/.shipwarden/host/mcp` on the host, with mode 0600, or in the environment
   of the tab. The Mac keeps only its hash. The file goes away when the agent exits.
-- The write tools ask for your approval on the Mac, as for a local worktree. An approval of a remote worktree is for
-  its `sw-ssh://` path. A write tool that acts on a worktree on the Mac or on another host, or that names no worktree,
-  asks at each call.
+- Most write tools ask for your approval on the Mac one time, as for a local worktree. An approval of a remote worktree
+  is for its `sw-ssh://` path. A write tool that acts on a worktree on the Mac or on another host, or that names no
+  worktree, asks at each call.
+- Six tools ask at each call, also when they act on the worktree of the agent:
+  - `open_page`, `click`, and `type` use the browser of the Mac. That browser can reach addresses that the host cannot
+    reach.
+  - `create_pull_request`, `update_pull_request`, and `reply_to_comment` use the code host token of the Mac. They find
+    the repository from the `origin` remote on the host, and the host can change that remote.
+
+  So an agent that works alone waits for your answer at each of these calls. Without an answer in 2 minutes, the call
+  fails.
 - `watch_pull_request` watches the pull request from the Mac. ShipWarden types the events into the tab of the agent on
   the host.
 - `ask_agent` runs the other agent on its own machine, in its worktree. A question works from the Mac to a host, from
