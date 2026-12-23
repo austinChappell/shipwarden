@@ -63,7 +63,14 @@ describe('SshWorkspaceHost on the plain test host', () => {
 
     // The CLI handler of the app, with one worktree: the home folder of the test user.
     const home: McpWorktree = { path: 'sw-ssh://docker/home/tester', name: 'tester', repo: 'sw-ssh://docker/home/tester', isMain: true, agents: [] };
-    const opsService = { version: '9.9.9', pid: 42, worktrees: async () => [home], mcpServer: async () => null } as unknown as OpsService;
+    // "App tools" is on for the test host, so the app answers the commands of the host.
+    const opsService = {
+        version: '9.9.9',
+        pid: 42,
+        worktrees: async () => [home],
+        mcpServer: async () => null,
+        hosts: async () => [{ id: 'docker', name: docker.alias, alias: docker.alias, state: 'connected', appTools: true }]
+    } as unknown as OpsService;
     const cli = new CliHost({
         socketPath: '/tmp/unused.sock',
         configPath: '/tmp/unused.json',
