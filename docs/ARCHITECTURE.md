@@ -1378,9 +1378,12 @@ for each repository and worktree.
   and the daemon runs the requests of that connection with `SSH_AUTH_SOCK` set to the agent link (`gitAgentSocket`).
 - `discard` on a host moves the files to `~/.shipwarden/host/trash`. The daemon removes them after 7 days.
 - The `files` group (phase 3) runs the same `FileService` on the host. The allow list is `FILE_METHODS`. Each call has an
-  absolute root, and `resolveInside` keeps the path in the root. The host does not run `readExternal` and `copyIn`. A
-  deleted file goes to the trash of `discard`. The group is not the `agentFiles/` group, which reads only the data
-  folders of the agents.
+  absolute root. The host does not run `readExternal` and `copyIn`. A deleted file goes to the trash of `discard`. The
+  group is not the `agentFiles/` group, which reads only the data folders of the agents.
+  - **Path check.** The `confined` `FileService` checks the real path of each file (`resolveRealInside`), so a call cannot
+    leave the root or use its `.git` folder, also through a symbolic link. `confined` is off by default. A `FileService`
+    for a host must set it. The `file.*` operations also use a `confined` service for local worktrees. The editor of a
+    local worktree does not, so the user can open a link to a file outside the worktree.
   - **Watch.** `files/watch` starts a `FileWatchService` watch (`host-runtime/file-watch.ts`), and the app gets
     `files/changed` notifications. `SshWorkspaceHost` sends them to the page on `files:changed` with the `sw-ssh://` root.
     After a reconnect, it watches the roots again and sends an event with `full`. At the inotify limit, the event has a
