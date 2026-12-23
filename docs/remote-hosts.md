@@ -460,6 +460,10 @@ The helper uses the hosts of Settings › Hosts, your `~/.ssh/config`, and your 
 - **One login.** The app and the helper share one SSH login. So a host with a one-time code does not ask again at the
   change. The helper cannot show **Connect in terminal**. When the shared login ends, a host that asks for a password or
   a code stays offline until you open ShipWarden and connect.
+- **The helper does not forward your SSH agent.** This is also true when agent forwarding is on for the host. So
+  `git push` over SSH with the keys of the Mac does not work on the host while ShipWarden is closed. A host
+  with forwarding on also does not share the login. When this host asks for a password or a code, the helper cannot
+  connect to it.
 - **Quit ShipWarden, do not only close its window.** While ShipWarden runs without a window, the app keeps the
   connections, but the helper runs the automations. Then the runs and the tasks on a host wait, and the phone cannot
   start an agent on a host. Quit ShipWarden, or open its window.
