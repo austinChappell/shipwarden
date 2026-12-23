@@ -95,6 +95,14 @@ struct RemoteWorktree: Codable, Identifiable, Equatable {
     let pullRequest: RemotePullRequest?
 
     var id: String { path }
+
+    /// The folder on the Mac or on the SSH host. The path of a worktree on a host is `sw-ssh://<host ID>/<folder>`.
+    var folder: String {
+        let scheme = "sw-ssh://"
+        guard path.hasPrefix(scheme) else { return (path as NSString).abbreviatingWithTildeInPath }
+        let rest = path.dropFirst(scheme.count)
+        return rest.firstIndex(of: "/").map { String(rest[$0...]) } ?? path
+    }
 }
 
 struct RemoteRepo: Codable, Identifiable, Equatable {
@@ -103,6 +111,11 @@ struct RemoteRepo: Codable, Identifiable, Equatable {
     let color: String?
     /// A new worktree from a start on the phone goes into this list. The list does not load again.
     var worktrees: [RemoteWorktree]
+    /// The name of the SSH host of the repository. Nil for a repository on the Mac. Older Macs do not send it.
+    var host: String? = nil
+
+    /// The name of the repository, with its SSH host: "api on Build server".
+    var label: String { host.map { "\(name) on \($0)" } ?? name }
 
     var id: String { path }
 }
@@ -146,6 +159,8 @@ struct RemoteRepoChoice: Codable, Identifiable, Equatable {
     let projectName: String
     /// The agent of the repository on the Mac.
     let agentId: String
+    /// The name of the SSH host of the repository. Nil for a repository on the Mac.
+    var host: String? = nil
 
     var id: String { path }
 }

@@ -10,12 +10,13 @@
       "name": "Work",
       "repos": [
         {
-          "path": "/Users/ana/api",
+          "path": "sw-ssh://build-1/home/ana/api",
           "name": "api",
           "color": "#4a8fe7",
+          "host": "Build server",
           "worktrees": [
             {
-              "path": "/Users/ana/.shipwarden/worktrees/api/fix-login",
+              "path": "sw-ssh://build-1/home/ana/.shipwarden/worktrees/api/fix-login",
               "branch": "eng-12-fix-login",
               "name": "Fix login",
               "isMain": false,
@@ -43,8 +44,8 @@
     {
       "id": "session-1",
       "title": "Claude Code",
-      "worktreePath": "/Users/ana/.shipwarden/worktrees/api/fix-login",
-      "cwd": "/Users/ana/.shipwarden/worktrees/api/fix-login",
+      "worktreePath": "sw-ssh://build-1/home/ana/.shipwarden/worktrees/api/fix-login",
+      "cwd": "sw-ssh://build-1/home/ana/.shipwarden/worktrees/api/fix-login",
       "state": "waiting",
       "message": "Claude needs your permission to use Bash",
       "prompt": "Fix the login page",

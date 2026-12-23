@@ -219,6 +219,8 @@ export interface RemoteRepo {
     /** A CSS color, for example `#4a8fe7`. */
     color?: string;
     worktrees: RemoteWorktree[];
+    /** The name of the SSH host of the repository, from Settings › Hosts. Undefined for a repository on the Mac. */
+    host?: string;
 }
 
 export interface RemoteProject {
@@ -330,6 +332,8 @@ export interface RemoteRepoChoice {
     projectName: string;
     /** The agent of the repository: the agent of Settings › Repositories, else the default agent. */
     agentId: string;
+    /** The name of the SSH host of the repository. The new worktree and the agent are on this host. Undefined for the Mac. */
+    host?: string;
 }
 
 /** A task of a task manager for the start screen of the phone. */

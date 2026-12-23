@@ -3,7 +3,10 @@ import { connect, createServer, type Server, type Socket } from 'net';
 import { dirname } from 'path';
 import { createMessageConnection, SocketMessageReader, SocketMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import { normalizeRemoteSettings, type RemoteSnapshot, type RemoteStartOptions, type RemoteStartResult } from '@shared/remote';
+import type { AgentState } from '@shared/agents';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { RemoteServer } from '../remote/remote-server';
+import type { HostSessionList } from './host-sessions';
 import {
     AppMethods,
     HELPER_PROTOCOL,
@@ -18,6 +21,8 @@ import {
 const APP_TIMEOUT_MS = 20_000;
 /** A start makes a worktree (with a fetch) and waits for the agent, so it can take a few minutes. */
 const APP_START_TIMEOUT_MS = 3 * 60_000;
+/** The list of the sessions on the hosts. The app waits at most 3 seconds for a host, and the local agents wait for this list. */
+const APP_SESSIONS_TIMEOUT_MS = 5000;
 
 function socketIsLive(socketPath: string): Promise<boolean> {
     return new Promise(resolve => {
@@ -141,6 +146,28 @@ export class HelperServer {
         return withTimeout(app.sendRequest<RemoteStartResult>(AppMethods.startAgent, body), APP_START_TIMEOUT_MS);
     }
 
+    /** Asks the app for the sessions on the SSH hosts. Rejects when no app is connected. */
+    async appHostSessions(): Promise<HostSessionList[]> {
+        const app = this.apps.at(-1);
+        if (!app) throw new Error('ShipWarden is not open.');
+        return withTimeout(app.sendRequest<HostSessionList[]>(AppMethods.hostSessions), APP_SESSIONS_TIMEOUT_MS);
+    }
+
+    /** Asks the app for the output of a session on an SSH host. Rejects when no app is connected. */
+    async appHostReplay(id: string): Promise<TerminalReplay> {
+        const app = this.apps.at(-1);
+        if (!app) throw new Error('ShipWarden is not open.');
+        return withTimeout(app.sendRequest<TerminalReplay>(AppMethods.hostReplay, id), APP_TIMEOUT_MS);
+    }
+
+    /** Sends input to a session on an SSH host through the app. */
+    appHostWrite(id: string, data: string): void {
+        void this.apps
+            .at(-1)
+            ?.sendNotification(AppMethods.hostWrite, id, data)
+            .catch(() => undefined);
+    }
+
     /** Tells the apps that the devices or the phone connections changed. */
     statusChanged(): void {
         for (const app of this.apps) void app.sendNotification(AppMethods.statusChanged).catch(() => undefined);
@@ -166,6 +193,11 @@ export class HelperServer {
         connection.onNotification(HelperMethods.terminalResized, (id: unknown, cols: unknown, rows: unknown) => {
             if (Number(cols) > 0 && Number(rows) > 0) this.options.onResize(String(id), Number(cols), Number(rows));
         });
+        connection.onNotification(HelperMethods.hostAgentsChanged, () => remote.agentsChanged());
+        connection.onNotification(HelperMethods.hostAgentState, (id: string, state: AgentState | null) => remote.agentState(id, state ?? undefined));
+        connection.onNotification(HelperMethods.hostTerminalData, (id: string, data: string, seq: number) => remote.terminalData(id, data, seq));
+        connection.onNotification(HelperMethods.hostTerminalExited, (id: string) => remote.terminalExited(id));
+        connection.onNotification(HelperMethods.hostConnected, (hostId: string, sessions: TerminalSession[]) => remote.hostConnected(hostId, sessions));
         const remove = () => {
             const index = this.apps.indexOf(connection);
             if (index >= 0) {

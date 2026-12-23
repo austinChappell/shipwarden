@@ -1,15 +1,21 @@
 import { basename } from 'path';
 import { ciStateOf, idleReasonText } from '@shared/agent-overview';
 import type { BranchSummary } from '@shared/github';
+import type { HostLink } from '@shared/host-wait';
 import type { ProjectsState } from '@shared/projects';
 import type { RemoteAgent, RemoteProject, RemoteSnapshot, RemoteWorktree } from '@shared/remote';
 import { REPO_COLORS, repoDisplayName, type AppSettings } from '@shared/settings';
 import type { TaskLink } from '@shared/tasks';
 import { runsAgent, type TerminalSession } from '@shared/terminal';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Worktree } from '@shared/worktrees';
+import { hostNameOf } from './remote-hosts';
 
 /** The pull request summaries of a repository stay for this time, because each load is a GitHub request. */
 const PULL_REQUEST_TTL_MS = 60_000;
+
+/** The time that the snapshot waits for an SSH host. A dead link must not delay the local repositories. */
+const HOST_ANSWER_MS = 5000;
 
 export interface SnapshotSources {
     projects(): Promise<ProjectsState>;
@@ -19,6 +25,19 @@ export interface SnapshotSources {
     /** The open pull requests of a repository, by branch. */
     pullRequests(repo: string): Promise<Record<string, BranchSummary>>;
     sessions(): Promise<TerminalSession[]>;
+    /** The SSH hosts of Settings › Hosts, for the host names. */
+    hosts(): Promise<readonly HostLink[]>;
+    /** Only the tests change it. */
+    hostAnswerMs?: number;
+}
+
+/** Rejects when the promise does not settle in time. The work of the promise continues. */
+function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('The host did not answer in time.')), ms);
+    });
+    return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -76,9 +95,12 @@ export function remoteWorktreeOf(worktree: Worktree, settings: Pick<AppSettings,
 /**
  * Makes the data of the phone's start screen: the projects with their repositories and worktrees, and the agents.
  * A repository that fails (for example a deleted folder) shows with no worktrees. GitHub errors show no pull requests.
+ * A repository on an SSH host that does not answer shows its last known worktrees, so the phone keeps the names of its agents.
  */
 export class RemoteSnapshotBuilder {
     private readonly pullRequestCache = new Map<string, { at: number; value: Record<string, BranchSummary> }>();
+    /** The last worktrees of each repository on an SSH host. */
+    private readonly lastWorktrees = new Map<string, Worktree[]>();
 
     constructor(
         private readonly sources: SnapshotSources,
@@ -86,18 +108,20 @@ export class RemoteSnapshotBuilder {
     ) {}
 
     async build(): Promise<Omit<RemoteSnapshot, 'protocol' | 'mac'>> {
-        const [state, settings, links, sessions] = await Promise.all([
+        const [state, settings, links, sessions, hosts] = await Promise.all([
             this.sources.projects(),
             this.sources.settings(),
             this.sources.taskLinks().catch(() => ({}) as Record<string, TaskLink>),
-            this.sources.sessions().catch(() => [] as TerminalSession[])
+            this.sources.sessions().catch(() => [] as TerminalSession[]),
+            this.sources.hosts().catch(() => [] as HostLink[])
         ]);
         const repoPaths = [...new Set(state.projects.flatMap(project => project.repos))];
         const repos = new Map(
             await Promise.all(
                 repoPaths.map(async repo => {
-                    const [worktrees, pullRequests] = await Promise.all([this.sources.worktrees(repo).catch(() => [] as Worktree[]), this.pullRequests(repo)]);
+                    const [worktrees, pullRequests] = await Promise.all([this.worktrees(repo), this.pullRequests(repo)]);
                     const color = settings.repos[repo]?.color;
+                    const host = hostNameOf(repo, hosts);
                     return [
                         repo,
                         {
@@ -108,7 +132,8 @@ export class RemoteSnapshotBuilder {
                                 .filter(worktree => !worktree.isBare)
                                 .map(worktree =>
                                     remoteWorktreeOf(worktree, settings, links[worktree.path], worktree.branch ? pullRequests[worktree.branch] : undefined)
-                                )
+                                ),
+                            ...(host ? { host } : {})
                         }
                     ] as const;
                 })
@@ -136,13 +161,25 @@ export class RemoteSnapshotBuilder {
         else this.pullRequestCache.clear();
     }
 
+    private async worktrees(repo: string): Promise<Worktree[]> {
+        if (!isRemoteWorkspacePath(repo)) return this.sources.worktrees(repo).catch(() => []);
+        const load = this.sources.worktrees(repo).then(list => {
+            this.lastWorktrees.set(repo, list);
+            return list;
+        });
+        return inTime(load, this.sources.hostAnswerMs ?? HOST_ANSWER_MS).catch(() => this.lastWorktrees.get(repo) ?? []);
+    }
+
     private async pullRequests(repo: string): Promise<Record<string, BranchSummary>> {
         const cached = this.pullRequestCache.get(repo);
         if (cached && this.now() - cached.at < PULL_REQUEST_TTL_MS) return cached.value;
         try {
-            const value = await this.sources.pullRequests(repo);
-            this.pullRequestCache.set(repo, { at: this.now(), value });
-            return value;
+            const load = this.sources.pullRequests(repo).then(value => {
+                this.pullRequestCache.set(repo, { at: this.now(), value });
+                return value;
+            });
+            // Git reads the "origin" remote on the host. A late answer goes into the cache for the next snapshot.
+            return await (isRemoteWorkspacePath(repo) ? inTime(load, this.sources.hostAnswerMs ?? HOST_ANSWER_MS) : load);
         } catch {
             // Without GitHub (no login, no network), the worktrees show without pull requests. Keep old data when it exists.
             return cached?.value ?? {};

@@ -130,7 +130,7 @@ struct AgentRow: View {
                     Circle()
                         .fill(Color(hex: repo.color) ?? .secondary)
                         .frame(width: 7, height: 7)
-                    Text(repo.name)
+                    Text(repo.label)
                     if let branch = place.worktree?.branch {
                         Text("·")
                         Text(branch).lineLimit(1)

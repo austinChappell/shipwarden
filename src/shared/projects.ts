@@ -88,8 +88,8 @@ export function normalizeProjects(value: unknown, newId: () => string): Projects
 }
 
 /**
- * Keeps only the repositories on this Mac. The background helper uses only local git and the local PTY host, so phase 1
- * of remote worktrees gives it no repository on an SSH host (`docs/ssh-hosts-design.md`, section 11).
+ * Keeps only the repositories on this Mac. The Slack connection of the background helper uses it, because it cannot start
+ * agents on SSH hosts yet.
  */
 export function localProjects(state: ProjectsState): ProjectsState {
     return {

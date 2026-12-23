@@ -29,6 +29,7 @@ function fakeLocal(events: string[]): LocalRemote {
         terminalData: vi.fn(),
         terminalResized: vi.fn(),
         terminalExited: vi.fn(),
+        hostConnected: vi.fn(),
         stop: vi.fn(async () => {
             running = false;
             events.push('local.stop');
@@ -49,6 +50,7 @@ function fakeHelper(events: string[], buildId = 'build-1') {
         removeDevice: async () => undefined,
         setDevicePermissions: async () => undefined,
         terminalResized: vi.fn(),
+        hosts: { agentsChanged: vi.fn(), agentState: vi.fn(), terminalData: vi.fn(), terminalExited: vi.fn(), hostConnected: vi.fn() },
         onClose: listener => closeListeners.push(listener),
         close: () => closeListeners.splice(0).forEach(listener => listener())
     };
@@ -72,6 +74,8 @@ function setup(options: { helperRuns: boolean; buildId?: string; installFails?: 
             events.push('restart');
         })
     };
+    /** The number of `helper.apply` events at each call. */
+    const onHelperRuns = vi.fn(() => events.filter(event => event === 'helper.apply').length);
     const control = new RemoteControl({
         createLocal: () => {
             const local = fakeLocal(events);
@@ -86,6 +90,7 @@ function setup(options: { helperRuns: boolean; buildId?: string; installFails?: 
         agent,
         helperBuildId: 'build-1',
         onStatusChanged: () => undefined,
+        onHelperRuns,
         retryMs: 10,
         startWaitMs: 30
     });
@@ -94,6 +99,7 @@ function setup(options: { helperRuns: boolean; buildId?: string; installFails?: 
         events,
         agent,
         locals,
+        onHelperRuns,
         helper: () => helper,
         startHelper: () => {
             helperRuns = true;
@@ -207,6 +213,28 @@ describe('RemoteControl', () => {
         await control.apply(ON);
         control.terminalResized('a', 80, 24);
         expect(helper()?.terminalResized).toHaveBeenCalledWith('a', 80, 24);
+        await control.stop();
+    });
+});
+
+describe('the events of the sessions on the SSH hosts', () => {
+    it('go to the helper while it runs the phone server, and the local events do not', async () => {
+        const { control, helper, onHelperRuns, locals, stopHelper } = setup({ helperRuns: true });
+        await control.apply(ON);
+        // The app sends the sessions of the hosts after the helper has the settings.
+        expect(onHelperRuns).toHaveReturnedWith(1);
+        const { hosts } = helper()!;
+        control.hosts.terminalData('r1', 'x', 1);
+        control.hosts.agentState('r1', 'waiting');
+        control.terminalData('l1', 'y', 1);
+        expect(hosts.terminalData).toHaveBeenCalledExactlyOnceWith('r1', 'x', 1);
+        expect(hosts.agentState).toHaveBeenCalledWith('r1', 'waiting');
+
+        stopHelper();
+        await until(() => locals.length === 1);
+        control.hosts.hostConnected('build-1', []);
+        expect(locals[0].hostConnected).toHaveBeenCalledWith('build-1', []);
+        expect(hosts.hostConnected).not.toHaveBeenCalled();
         await control.stop();
     });
 });

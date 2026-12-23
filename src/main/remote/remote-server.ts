@@ -25,6 +25,7 @@ import {
     type RemoteStatus
 } from '@shared/remote';
 import { runsAgent, type TerminalReplay, type TerminalSession } from '@shared/terminal';
+import { remoteHostOf } from '@shared/workspace-path';
 import { NeedsInputPush } from '../push/push-notifier';
 import type { PushMessage } from '../push/relay-client';
 import type { RemoteDevices } from './remote-devices';
@@ -42,6 +43,11 @@ export interface RemoteBackend {
     sessions(): Promise<TerminalSession[]>;
     replay(id: string): Promise<TerminalReplay>;
     write(id: string, data: string): void;
+    /**
+     * Throws an `HttpError` when the session cannot get input now: its SSH host is not connected. The host then drops the
+     * input without an error, so the phone must know it before the write.
+     */
+    checkInput?(session: TerminalSession): Promise<void>;
     approvePullRequest(worktreePath: string, number: number, headSha: string, body: string): Promise<void>;
     /** The automation runs that are waiting for approval. */
     pendingRuns(): Promise<RemoteAutomationRun[]>;
@@ -115,6 +121,10 @@ interface Stream {
 
 interface MirrorEntry {
     mirror: ScreenMirror;
+    /** The ID of the SSH host of the session. */
+    host: string | undefined;
+    /** The number of the last load of the replay. A newer load replaces an older one. */
+    load: number;
     viewers: Set<Stream>;
     /** Live output that came while the replay loads. */
     queue: { data: string; seq: number }[] | undefined;
@@ -141,6 +151,8 @@ export class RemoteServer {
     private agentsTimer: NodeJS.Timeout | undefined;
     /** Sends "Agent needs input" to the phones. Only the process that runs the server sends it, so a phone gets it one time. */
     private readonly needsInput: NeedsInputPush | undefined;
+    /** An agent on an SSH host that waited before this time sends no notification at the first connect of its host. */
+    private readonly createdAt = Date.now();
 
     constructor(private readonly options: RemoteServerOptions) {
         const push = options.push;
@@ -267,6 +279,26 @@ export class RemoteServer {
         const entry = this.mirrors.get(id);
         if (entry) {
             for (const stream of entry.viewers) this.sendEvent(stream.response, 'exit', {});
+        }
+        this.agentsChanged();
+    }
+
+    /**
+     * This process got a connection to an SSH host, or got the sessions of the host from the other process. It can miss
+     * output, exits, and agent states of the time before. So the screens load again, and a new wait sends its notification.
+     */
+    hostConnected(hostId: string, sessions: readonly TerminalSession[]): void {
+        const byId = new Map(sessions.map(session => [session.id, session]));
+        for (const session of sessions) {
+            const waits = !session.exited && session.agentState === 'waiting';
+            if (!waits) this.needsInput?.forget(session.id);
+            else if ((session.agentStateAt ?? 0) >= this.createdAt) this.agentState(session.id, 'waiting');
+        }
+        for (const [id, entry] of [...this.mirrors]) {
+            if (entry.host !== hostId) continue;
+            const session = byId.get(id);
+            if (!session || session.exited) this.terminalExited(id);
+            else void this.loadMirror(id, entry);
         }
         this.agentsChanged();
     }
@@ -494,7 +526,8 @@ export class RemoteServer {
                 entry.idleTimer = setTimeout(() => this.disposeMirror(id), MIRROR_IDLE_MS);
             }
         });
-        if (!entry.queue) {
+        // During a second load, the old screen shows until the new one is ready.
+        if (!entry.queue || entry.lastJson) {
             this.sendEvent(response, 'screen', entry.mirror.snapshot());
         }
         if (session.exited) this.sendEvent(response, 'exit', {});
@@ -504,21 +537,36 @@ export class RemoteServer {
         const existing = this.mirrors.get(session.id);
         if (existing) return existing;
         const mirror = new ScreenMirror(session.cols ?? DEFAULT_SIZE.cols, session.rows ?? DEFAULT_SIZE.rows);
-        const entry: MirrorEntry = { mirror, viewers: new Set(), queue: [], lastSentAt: 0 };
+        const entry: MirrorEntry = { mirror, host: remoteHostOf(session.cwd), load: 0, viewers: new Set(), queue: [], lastSentAt: 0 };
         this.mirrors.set(session.id, entry);
-        void (async () => {
-            try {
-                const replay = await this.options.backend.replay(session.id);
-                await mirror.write(replay.data, replay.seq);
-            } catch {
-                // Without a replay, the mirror shows only new output.
-            }
-            const queue = entry.queue ?? [];
-            entry.queue = undefined;
-            for (const chunk of queue) await mirror.write(chunk.data, chunk.seq);
-            this.scheduleScreen(session.id);
-        })();
+        void this.loadMirror(session.id, entry);
         return entry;
+    }
+
+    /** Fills a new mirror from the replay of the session, and then puts it in the entry. The live output waits in the queue. */
+    private async loadMirror(id: string, entry: MirrorEntry): Promise<void> {
+        const load = ++entry.load;
+        entry.queue ??= [];
+        const isCurrent = () => entry.load === load && this.mirrors.get(id) === entry;
+        const next = new ScreenMirror(entry.mirror.cols, entry.mirror.rows);
+        try {
+            const replay = await this.options.backend.replay(id);
+            await next.write(replay.data, replay.seq);
+            if (isCurrent()) {
+                next.resize(entry.mirror.cols, entry.mirror.rows);
+                entry.mirror.dispose();
+                entry.mirror = next;
+            }
+        } catch {
+            // Without a replay, the old mirror stays and shows only new output.
+        }
+        if (entry.mirror !== next) next.dispose();
+        if (!isCurrent()) return;
+        const queue = entry.queue ?? [];
+        entry.queue = undefined;
+        // All writes start now, so a new live chunk cannot come between two chunks of the queue.
+        await Promise.all(queue.map(chunk => entry.mirror.write(chunk.data, chunk.seq)));
+        this.scheduleScreen(id);
     }
 
     private scheduleScreen(id: string): void {
@@ -549,6 +597,7 @@ export class RemoteServer {
         if (session.exited) {
             throw new HttpError(409, 'This agent has ended.');
         }
+        await this.options.backend.checkInput?.(session);
         const mirror = this.mirrors.get(id)?.mirror;
         const writes = inputWrites(input ?? {}, {
             bracketedPaste: mirror?.bracketedPaste ?? false,

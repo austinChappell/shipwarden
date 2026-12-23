@@ -18,7 +18,7 @@ struct WorktreesView: View {
                     } header: {
                         HStack(spacing: 6) {
                             Circle().fill(Color(hex: repo.color) ?? .secondary).frame(width: 8, height: 8)
-                            Text(repo.name)
+                            Text(repo.label)
                             if (model.snapshot?.projects.count ?? 0) > 1 {
                                 Text("· \(project.name)").foregroundStyle(.tertiary)
                             }
@@ -109,12 +109,18 @@ struct WorktreeDetailView: View {
         model.snapshot?.projects.flatMap(\.repos).flatMap(\.worktrees).first { $0.path == path }
     }
 
+    /// The SSH host of the repository of the worktree.
+    private var host: String? {
+        model.snapshot?.projects.flatMap(\.repos).first { repo in repo.worktrees.contains { $0.path == path } }?.host
+    }
+
     var body: some View {
         List {
             if let worktree {
                 Section("Worktree") {
                     LabeledContent("Branch", value: worktree.branch ?? "Detached HEAD")
-                    LabeledContent("Folder", value: (worktree.path as NSString).abbreviatingWithTildeInPath)
+                    LabeledContent("Folder", value: worktree.folder)
+                    if let host { LabeledContent("Host", value: host) }
                     if let task = worktree.task {
                         if let url = task.url.flatMap(URL.init(string:)) {
                             Link(destination: url) { LabeledContent("Task", value: [task.key, task.title].compactMap { $0 }.joined(separator: " ")) }

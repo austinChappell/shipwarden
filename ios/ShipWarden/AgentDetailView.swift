@@ -131,7 +131,7 @@ struct AgentDetailView: View {
                 Text(message).font(.subheadline).lineLimit(4)
             }
             if let repo = place.repo {
-                Text([repo.name, place.worktree?.branch].compactMap { $0 }.joined(separator: " · "))
+                Text([repo.label, place.worktree?.branch].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
