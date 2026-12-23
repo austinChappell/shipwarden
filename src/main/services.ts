@@ -59,7 +59,7 @@ import { checkpointApi } from './git/checkpoints';
 import { GitWorktreeService } from './worktrees/git-worktree-service';
 import { HostRepoRefs } from './hosts/host-repo-refs';
 import { HostStore } from './hosts/host-store';
-import { LocalWorkspaceHost } from './hosts/local-workspace-host';
+import { LocalWorkspaceHost, localFiles } from './hosts/local-workspace-host';
 import { uriWorktrees } from './hosts/uri-worktrees';
 import { cloneForProject, projectCloneDeps } from './repo-clone';
 import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
@@ -371,7 +371,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      * come from `hosts.json`. Without hosts in the file, the app opens no SSH connection.
      */
     const hostStore = new HostStore(join(userData, 'hosts.json'));
-    const localHost = new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees, changes: gitChanges, checkpoints: checkpointApi });
+    const localHost = new LocalWorkspaceHost({
+        terminals: ptyHost,
+        worktrees: localWorktrees,
+        changes: gitChanges,
+        checkpoints: checkpointApi,
+        files: localFiles(files, fileWatcher)
+    });
     const terminalRouter = new TerminalRouter(localHost, id => ptyHost.has(id));
     /** The runtime packages for the SSH hosts, from the GitHub release of this app version. */
     const hostRuntimes = new HostRuntimeStore({

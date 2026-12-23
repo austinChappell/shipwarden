@@ -1,5 +1,7 @@
 import { isRemoteWorkspacePath, LOCAL_HOST } from '@shared/workspace-path';
-import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import type { FileWatcher } from '../files/file-watcher';
+import type { HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees, Remote, WorkspaceHost } from './workspace-host';
+import type { FileService } from '../files/file-service';
 
 /**
  * For each method of a service, a function that returns the path arguments of a call. The guard checks only these
@@ -86,6 +88,47 @@ export const CHECKPOINT_PATHS: PathArgs<HostCheckpoints> = {
     prune: repo => [repo]
 };
 
+/**
+ * The path arguments of the file methods. The root of each method is a path. `readExternal` gets an absolute path, and
+ * the sources of `copyIn` are absolute paths. The other arguments are relative to the root.
+ */
+export const FILE_PATHS: PathArgs<HostFiles> = {
+    listDirectory: root => [root],
+    listFiles: root => [root],
+    searchContents: root => [root],
+    info: root => [root],
+    readFile: root => [root],
+    readExternal: absolutePath => [absolutePath],
+    writeFile: root => [root],
+    createFile: root => [root],
+    createFolder: root => [root],
+    move: root => [root],
+    delete: root => [root],
+    copyIn: (root, sources) => [root, ...sources],
+    watch: root => [root],
+    unwatch: root => [root]
+};
+
+/** Returns the files group of this Mac. It calls the file service and the file watcher with no change in behavior. */
+export function localFiles(files: Remote<FileService>, watcher: Pick<FileWatcher, 'start' | 'stop'>): HostFiles {
+    return {
+        listDirectory: (root, directory) => files.listDirectory(root, directory),
+        listFiles: root => files.listFiles(root),
+        searchContents: (root, query, caseSensitive) => files.searchContents(root, query, caseSensitive),
+        info: (root, file) => files.info(root, file),
+        readFile: (root, file) => files.readFile(root, file),
+        readExternal: absolutePath => files.readExternal(absolutePath),
+        writeFile: (root, file, content) => files.writeFile(root, file, content),
+        createFile: (root, file) => files.createFile(root, file),
+        createFolder: (root, folder) => files.createFolder(root, folder),
+        move: (root, from, to) => files.move(root, from, to),
+        delete: (root, paths) => files.delete(root, paths),
+        copyIn: (root, sources, directory) => files.copyIn(root, sources, directory),
+        watch: async root => watcher.start(root),
+        unwatch: async root => watcher.stop(root)
+    };
+}
+
 /** The terminal methods that do not return a Promise. A guard of these methods throws. The other methods reject. */
 const SYNC_TERMINAL_METHODS = new Set(['write', 'resize', 'isConnected']);
 
@@ -120,8 +163,8 @@ export function localOnly<T extends object>(target: T, group: string, paths: Par
 }
 
 /**
- * The services of this Mac. It uses the PTY host client, the worktree service, the git changes service, and the
- * checkpoint functions of the app, with no change in behavior.
+ * The services of this Mac. It uses the PTY host client, the worktree service, the git changes service, the checkpoint
+ * functions, and the files group (`localFiles`) of the app, with no change in behavior.
  */
 export class LocalWorkspaceHost implements WorkspaceHost {
     readonly id = LOCAL_HOST;
@@ -130,11 +173,13 @@ export class LocalWorkspaceHost implements WorkspaceHost {
     readonly worktrees: HostWorktrees;
     readonly changes: HostChanges;
     readonly checkpoints: HostCheckpoints;
+    readonly files: HostFiles;
 
-    constructor(services: { terminals: HostTerminals; worktrees: HostWorktrees; changes: HostChanges; checkpoints: HostCheckpoints }) {
+    constructor(services: { terminals: HostTerminals; worktrees: HostWorktrees; changes: HostChanges; checkpoints: HostCheckpoints; files: HostFiles }) {
         this.terminals = localOnly(services.terminals, 'terminals', TERMINAL_PATHS, SYNC_TERMINAL_METHODS);
         this.worktrees = localOnly(services.worktrees, 'worktrees', WORKTREE_PATHS);
         this.changes = localOnly(services.changes, 'git changes', CHANGES_PATHS);
         this.checkpoints = localOnly(services.checkpoints, 'checkpoints', CHECKPOINT_PATHS);
+        this.files = localOnly(services.files, 'files', FILE_PATHS);
     }
 }

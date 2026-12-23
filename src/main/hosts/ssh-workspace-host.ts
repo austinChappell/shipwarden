@@ -52,7 +52,8 @@ import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
 import type { HostAgentFiles } from '../agents/agent-files';
 import { askAnswer, askScript, askTimeoutMessage, MAX_ASK_OUTPUT } from '../agents/ask-agent';
-import type { HostAsk, HostChanges, HostCheckpoints, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
+import { FILE_PATHS } from './local-workspace-host';
+import type { HostAsk, HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /** The time between two `hello` pings on a connected link. */
 export const PING_INTERVAL_MS = 30_000;
@@ -445,6 +446,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly changes: HostChanges;
     /** The checkpoints of the worktrees on the host. */
     readonly checkpoints: HostCheckpoints;
+    /** The files of the worktrees on the host. Each method rejects with `REMOTE_NOT_AVAILABLE` until the runtime has them. */
+    readonly files: HostFiles = unavailableGroup<HostFiles>(Object.keys(FILE_PATHS));
     /** The files in the data folders of the agents on the host, for the transcript readers. */
     readonly agentFiles: HostAgentFiles;
     /** The questions of `ask_agent` to agents in the worktrees of the host. */

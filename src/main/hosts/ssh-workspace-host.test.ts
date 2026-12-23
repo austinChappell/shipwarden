@@ -57,7 +57,7 @@ import {
     type SshWorkspaceHostOptions
 } from './ssh-workspace-host';
 import { TerminalRouter } from './terminal-router';
-import type { HostChanges, HostCheckpoints, HostTerminals, HostWorktrees } from './workspace-host';
+import type { HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
 
 const TOKEN = 'b'.repeat(48);
@@ -499,7 +499,13 @@ const FAST: Partial<HostTiming> = {
 
 function fakeLocal(): LocalWorkspaceHost {
     const terminals = { list: async () => [], isConnected: () => true } as unknown as HostTerminals;
-    return new LocalWorkspaceHost({ terminals, worktrees: {} as HostWorktrees, changes: {} as HostChanges, checkpoints: {} as HostCheckpoints });
+    return new LocalWorkspaceHost({
+        terminals,
+        worktrees: {} as HostWorktrees,
+        changes: {} as HostChanges,
+        checkpoints: {} as HostCheckpoints,
+        files: {} as HostFiles
+    });
 }
 
 describe('SshWorkspaceHost', () => {
