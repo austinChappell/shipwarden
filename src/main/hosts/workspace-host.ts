@@ -5,6 +5,7 @@ import type { HostAgentFiles } from '../agents/agent-files';
 import type { FileService } from '../files/file-service';
 import type { CheckpointApi } from '../git/checkpoints';
 import type { GitChangesService } from '../git/git-changes-service';
+import type { LspTransport } from '../lsp/lsp-transport';
 import type { GitWorktreeService } from '../worktrees/git-worktree-service';
 
 /**
@@ -77,7 +78,8 @@ export type HostFiles = Remote<FileService> & HostFileWatch;
 
 /**
  * The services of one machine that has worktrees (`docs/ssh-hosts-design.md`, section 8).
- * This version has the terminals, the worktrees, the git changes, the checkpoints, and the files. A later version adds LSP.
+ * This version has the terminals, the worktrees, the git changes, the checkpoints, the files, and the
+ * language servers.
  */
 export interface WorkspaceHost {
     /** `local` for this Mac. Else the ID of an entry in `hosts.json`. */
@@ -91,6 +93,8 @@ export interface WorkspaceHost {
     readonly checkpoints: HostCheckpoints;
     /** The files of the worktrees. Do not use it for the data folders of the agents. `agentFiles` has them. */
     readonly files: HostFiles;
+    /** Starts and stops the language servers of the worktrees. `LspManager` uses it. */
+    readonly lsp: LspTransport;
     /**
      * The files in the data folders of the agents of an SSH host: the transcripts of the chat, the token counter, the
      * search index, and the pinned and the recent sessions. The local host has none: the readers read the files of

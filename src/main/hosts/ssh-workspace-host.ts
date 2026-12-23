@@ -51,6 +51,7 @@ import {
     type RuntimeMcpConfig
 } from '../host-runtime/protocol';
 import { HostMethods } from '../pty-host/protocol';
+import type { LspTransport } from '../lsp/lsp-transport';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import type { PtyHostHelloParams } from '../pty-host/pty-host-server';
 import type { TerminalEvents } from '../terminal/terminal-manager';
@@ -536,6 +537,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly checkpoints: HostCheckpoints;
     /** The files of the worktrees on the host: the explorer, the editor, the search, the media files, and the watches. */
     readonly files: HostFiles;
+    /** The host does not run language servers yet. Each method rejects with `REMOTE_NOT_AVAILABLE`. */
+    readonly lsp: LspTransport = unavailableGroup<LspTransport>(['resolve', 'start']);
     /** The files in the data folders of the agents on the host, for the transcript readers. */
     readonly agentFiles: HostAgentFiles;
     /** The questions of `ask_agent` to agents in the worktrees of the host. */

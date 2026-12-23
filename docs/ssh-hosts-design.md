@@ -846,7 +846,7 @@ interface WorkspaceHost {
     changes: Remote<GitChangesService>;
     checkpoints: Remote<CheckpointApi>;
     files: Remote<FileService> & FileWatchApi;
-    lsp: LspTransport;             // start a server and get a MessageConnection
+    lsp: LspTransport;             // find the command of a server, start it and get a MessageConnection, and stop it
 }
 
 /** All methods of T, with each result as a Promise. */
@@ -858,6 +858,9 @@ interface WorkspaceHosts {
 }
 ```
 
+- `LspManager` finds the host of the worktree and uses its `LspTransport` (`src/main/lsp/lsp-transport.ts`).
+  `LocalLspTransport` uses `spawn` and stdio. The transport of an SSH host is a stub: each method rejects with
+  `REMOTE_NOT_AVAILABLE`.
 - `LocalWorkspaceHost` wraps the instances that `services.ts` makes today. It changes no behavior.
 - `SshWorkspaceHost` makes a proxy for each group. A method call sends `<group>/<method>` with the arguments. The
   runtime has an allow list of the methods. It never calls a method name that it gets from the wire without that list.

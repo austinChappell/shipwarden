@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BranchDetails } from '@shared/branches';
 import type { Worktree } from '@shared/worktrees';
+import type { LspTransport } from '../lsp/lsp-transport';
 import { uriWorktrees } from './uri-worktrees';
 import type { HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 import { WorkspaceHostRegistry } from './workspace-hosts';
@@ -24,8 +25,8 @@ function fakeWorktrees(root: string): HostWorktrees {
     } as unknown as HostWorktrees;
 }
 
-/** The git groups and the files of a fake host. These tests do not use them. */
-const noGit = { changes: {} as HostChanges, checkpoints: {} as HostCheckpoints, files: {} as HostFiles };
+/** The git groups, the files, and the language servers of a fake host. These tests do not use them. */
+const noGit = { changes: {} as HostChanges, checkpoints: {} as HostCheckpoints, files: {} as HostFiles, lsp: {} as LspTransport };
 
 function setup() {
     const local = {

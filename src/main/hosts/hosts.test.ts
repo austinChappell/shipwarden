@@ -4,6 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalSession } from '@shared/terminal';
 import { FileService } from '../files/file-service';
+import type { LspTransport } from '../lsp/lsp-transport';
 import { HostStore } from './host-store';
 import { FILE_PATHS, LocalWorkspaceHost, localFiles, localOnly } from './local-workspace-host';
 import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
@@ -73,8 +74,12 @@ function fakeWatcher() {
     return { start: vi.fn(), stop: vi.fn() };
 }
 
-/** The git groups and the files of a fake host. The tests of the terminals and the worktrees do not use them. */
-const noGit = () => ({ changes: fakeChanges(), checkpoints: fakeCheckpoints(), files: localFiles(fakeFileService() as never, fakeWatcher()) });
+function fakeLsp(): LspTransport {
+    return { resolve: vi.fn(async () => undefined), start: vi.fn() };
+}
+
+/** The git groups, the files, and the language servers of a fake host. The tests of the terminals and the worktrees do not use them. */
+const noGit = () => ({ changes: fakeChanges(), checkpoints: fakeCheckpoints(), files: localFiles(fakeFileService() as never, fakeWatcher()), lsp: fakeLsp() });
 
 describe('LocalWorkspaceHost', () => {
     it('calls the local services with local paths', async () => {
@@ -194,6 +199,19 @@ describe('LocalWorkspaceHost files', () => {
         const internal = ['constructor', 'ignoredPaths', 'locate', 'newEntry', 'movePaths'];
         const methods = Object.getOwnPropertyNames(FileService.prototype).filter(name => !internal.includes(name));
         expect(Object.keys(FILE_PATHS).sort()).toEqual([...methods, 'watch', 'unwatch'].sort());
+    });
+});
+
+describe('LocalWorkspaceHost language servers', () => {
+    it('calls the transport with local paths and rejects a sw-ssh path', async () => {
+        const lsp = fakeLsp();
+        const host = new LocalWorkspaceHost({ terminals: fakeTerminals(), worktrees: fakeWorktrees(), ...noGit(), lsp });
+        await host.lsp.resolve('go', '/Users/me/app');
+        expect(lsp.resolve).toHaveBeenCalledWith('go', '/Users/me/app');
+        await expect(host.lsp.resolve('go', 'sw-ssh://h1/home/me/app')).rejects.toThrow(/local language servers cannot use the path/);
+        const start = { root: 'sw-ssh://h1/home/me/app', command: { command: 'gopls', args: [] }, onStderr: () => undefined };
+        await expect(host.lsp.start(start)).rejects.toThrow(/SSH host/);
+        expect(lsp.start).not.toHaveBeenCalled();
     });
 });
 

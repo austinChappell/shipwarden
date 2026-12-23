@@ -1,16 +1,15 @@
-import { spawn, type ChildProcess } from 'child_process';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection } from 'vscode-jsonrpc/node';
 import type { ClientCapabilities, InitializeResult } from 'vscode-languageserver-protocol';
 import { exitReason, lastLines, SERVER_CRASHED, type LspMissingServer, type LspServerCrash, type LspServerInfo, type LspServerMessage } from '@shared/lsp';
+import type { WorkspaceHosts } from '../hosts/workspace-host';
+import type { LspServerExit, LspServerProcess } from './lsp-transport';
 import type { ServerInstaller } from './server-install';
 import { serverForLanguage } from './servers';
 
 interface RunningServer {
     info: LspServerInfo;
-    process: ChildProcess;
-    connection: MessageConnection;
+    process: LspServerProcess;
 }
 
 /** The notifications that the UI handles. Other notifications only go to the log. */
@@ -80,8 +79,14 @@ const CLIENT_CAPABILITIES: ClientCapabilities = {
     }
 };
 
+/** Returns why a server stopped, for the crash banner. */
+function stopReason({ code, signal, startError }: LspServerExit): string {
+    return startError === undefined ? exitReason(code, signal) : `it did not start: ${startError}`;
+}
+
 /**
  * Starts one language server for each worktree and language, and passes messages between the servers and the UI.
+ * The host of the worktree runs the server (`LspTransport`).
  */
 export class LspManager {
     private readonly servers = new Map<string, RunningServer>();
@@ -94,11 +99,13 @@ export class LspManager {
      * @param send Sends a server message to the UI.
      * @param ready Resolves when the environment is ready, for example when the login shell PATH is known.
      * @param installer Installs missing servers into the folder of the app.
+     * @param hosts Finds the host of a worktree.
      */
     constructor(
         private readonly send: (message: LspServerMessage) => void,
         private readonly ready: Promise<void>,
-        private readonly installer: ServerInstaller
+        private readonly installer: ServerInstaller,
+        private readonly hosts: Pick<WorkspaceHosts, 'resolve'>
     ) {}
 
     /** Starts the server for the language in the worktree, if necessary. Returns undefined when no server is available. */
@@ -130,7 +137,8 @@ export class LspManager {
             return undefined;
         }
         await this.ready;
-        if (await definition.resolve(root)) {
+        const { host, path: hostRoot } = this.hosts.resolve(root);
+        if (await host.lsp.resolve(languageId, hostRoot)) {
             return undefined;
         }
         if (!definition.installable) {
@@ -140,13 +148,13 @@ export class LspManager {
     }
 
     request(key: string, method: string, params: unknown): Promise<unknown> {
-        return this.get(key).connection.sendRequest(method, params);
+        return this.get(key).process.connection.sendRequest(method, params);
     }
 
     notify(key: string, method: string, params: unknown): void {
         const server = this.servers.get(key);
         if (server) {
-            server.connection.sendNotification(method, params).catch(() => undefined);
+            server.process.connection.sendNotification(method, params).catch(() => undefined);
         }
     }
 
@@ -184,19 +192,22 @@ export class LspManager {
     private async start(key: string, serverId: string, root: string, languageId: string): Promise<RunningServer | undefined> {
         await this.ready;
         const definition = serverForLanguage(languageId)!;
-        const command = await definition.resolve(root);
+        const { host, path: hostRoot } = this.hosts.resolve(root);
+        const command = await host.lsp.resolve(languageId, hostRoot);
         if (!command) {
             return undefined;
         }
-        const child = spawn(command.command, command.args, { cwd: root, env: { ...process.env, ...command.env }, stdio: ['pipe', 'pipe', 'pipe'] });
         // Keep the last lines of stderr. The crash banner shows them.
         let output = '';
-        child.stderr?.on('data', data => {
-            const text = String(data);
-            console.warn(`[lsp ${serverId}] ${text.trimEnd()}`);
-            output = lastLines(output + text, CRASH_OUTPUT_LINES);
+        const serverProcess = await host.lsp.start({
+            root: hostRoot,
+            command,
+            onStderr: text => {
+                console.warn(`[lsp ${serverId}] ${text.trimEnd()}`);
+                output = lastLines(output + text, CRASH_OUTPUT_LINES);
+            }
         });
-        const connection = createMessageConnection(new StreamMessageReader(child.stdout!), new StreamMessageWriter(child.stdin!));
+        const { connection } = serverProcess;
         const reportCrash = (reason: string): void => {
             const crash: LspServerCrash = {
                 serverId,
@@ -210,50 +221,39 @@ export class LspManager {
             console.warn(`[lsp ${serverId}] The server stopped: ${reason}.`);
             this.send({ key, method: SERVER_CRASHED, params: crash });
         };
-        // Resolves with the reason when the process stops, or when it cannot start (for example, the command does not exist).
-        const stopped = new Promise<string>(resolve => {
-            child.on('close', (code, signal) => resolve(exitReason(code, signal)));
-            child.on('error', error => {
-                resolve(`it did not start: ${error.message}`);
-                connection.dispose();
-            });
-        });
-
-        const rootUri = pathToFileURL(root).href;
-        const folders = [{ uri: rootUri, name: path.basename(root) }];
-        connection.onRequest((method, params) => this.handleServerRequest(key, method, params, folders));
-        connection.onNotification((method, params) => {
-            if (FORWARDED_NOTIFICATIONS.has(method)) {
-                this.send({ key, method, params });
-            } else if (method === 'window/logMessage' || method === 'window/showMessage') {
-                console.log(`[lsp ${serverId}] ${(params as { message?: string })?.message ?? ''}`);
-            }
-        });
-        connection.listen();
-
         const server: RunningServer = {
             info: { key, serverId, root, capabilities: {} },
-            process: child,
-            connection
+            process: serverProcess
         };
-        // "close" comes after "exit", when stderr is complete. Then the crash has all the output.
-        child.on('close', (code, signal) => {
+        void serverProcess.exit.then(exit => {
             // `stop` removes the server from the map first. So a server that is still in the map stopped without a request.
             if (this.servers.get(key) === server) {
                 this.servers.delete(key);
                 // Send the crash first. Then the UI does not start the server again when it gets "serverExited".
-                reportCrash(exitReason(code, signal));
-                this.send({ key, method: 'shipwarden/serverExited', params: { code } });
+                reportCrash(stopReason(exit));
+                this.send({ key, method: 'shipwarden/serverExited', params: { code: exit.code } });
             }
             connection.dispose();
         });
 
+        const rootUri = pathToFileURL(hostRoot).href;
+        const folders = [{ uri: rootUri, name: path.basename(hostRoot) }];
         try {
+            // These calls throw when the server stopped already and the connection is closed.
+            connection.onRequest((method, params) => this.handleServerRequest(key, method, params, folders));
+            connection.onNotification((method, params) => {
+                if (FORWARDED_NOTIFICATIONS.has(method)) {
+                    this.send({ key, method, params });
+                } else if (method === 'window/logMessage' || method === 'window/showMessage') {
+                    console.log(`[lsp ${serverId}] ${(params as { message?: string })?.message ?? ''}`);
+                }
+            });
+            connection.listen();
             const result = await connection.sendRequest<InitializeResult>('initialize', {
                 processId: process.pid,
                 clientInfo: { name: 'ShipWarden' },
                 rootUri,
-                rootPath: root,
+                rootPath: hostRoot,
                 workspaceFolders: folders,
                 capabilities: CLIENT_CAPABILITIES,
                 initializationOptions: command.initializationOptions
@@ -263,9 +263,9 @@ export class LspManager {
         } catch (error) {
             console.warn(`[lsp ${serverId}] The server did not start: ${error instanceof Error ? error.message : String(error)}`);
             // Wait a short time for the exit. Then the reason has the exit code and the output has the last stderr lines.
-            const reason = await Promise.race([stopped, new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), EXIT_WAIT_MS))]);
-            child.kill();
-            reportCrash(reason ?? 'it did not answer the "initialize" request');
+            const exit = await Promise.race([serverProcess.exit, new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), EXIT_WAIT_MS))]);
+            serverProcess.stop();
+            reportCrash(exit ? stopReason(exit) : 'it did not answer the "initialize" request');
             return undefined;
         }
         this.servers.set(key, server);
@@ -294,13 +294,14 @@ export class LspManager {
 
     private async stop(server: RunningServer): Promise<void> {
         this.servers.delete(server.info.key);
+        const { connection } = server.process;
         try {
-            await Promise.race([server.connection.sendRequest('shutdown'), new Promise(resolve => setTimeout(resolve, 1000))]);
-            server.connection.sendNotification('exit').catch(() => undefined);
+            await Promise.race([connection.sendRequest('shutdown'), new Promise(resolve => setTimeout(resolve, 1000))]);
+            connection.sendNotification('exit').catch(() => undefined);
         } catch {
             // The server is not responding. Stop the process.
         }
-        setTimeout(() => server.process.kill(), 500);
+        setTimeout(() => server.process.stop(), 500);
     }
 
     private get(key: string): RunningServer {

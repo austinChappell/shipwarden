@@ -14,6 +14,7 @@ import type { MainWindow } from './app/main-window';
 import { ConfirmDialogs } from './app/confirm';
 import { FileService } from './files/file-service';
 import { FileWatcher } from './files/file-watcher';
+import { LocalLspTransport } from './lsp/local-lsp-transport';
 import { LspManager } from './lsp/lsp-manager';
 import { setManagedFolder } from './lsp/servers';
 import { ServerInstaller } from './lsp/server-install';
@@ -194,7 +195,6 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         extraCertificateBundle: () => certificates.status().bundlePath,
         onState: state => window.send(IpcChannels.lspInstallState, state)
     });
-    const lsp = new LspManager(message => window.send(IpcChannels.lspMessage, message), shellReady, serverInstaller);
     /**
      * The in-app browser. Each browser tab of a page has a WebContentsView in the window of that page. The events of a
      * view go to that window only.
@@ -379,7 +379,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         worktrees: localWorktrees,
         changes: gitChanges,
         checkpoints: checkpointApi,
-        files: localFiles(files, fileWatcher)
+        files: localFiles(files, fileWatcher),
+        lsp: new LocalLspTransport()
     });
     const terminalRouter = new TerminalRouter(localHost, id => ptyHost.has(id));
     /** The runtime packages for the SSH hosts, from the GitHub release of this app version. */
@@ -476,6 +477,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     // Electron gives powerMonitor only after the ready event.
     void app.whenReady().then(() => powerMonitor.on('resume', () => sshHosts.retryAll()));
     const hosts = new WorkspaceHostRegistry(localHost, () => sshHosts.list(), terminalRouter);
+    /** The language servers of the worktrees. The host of each worktree runs them. */
+    const lsp = new LspManager(message => window.send(IpcChannels.lspMessage, message), shellReady, serverInstaller, hosts);
     /** The worktree methods of all hosts. A worktree of an SSH host has a `sw-ssh://` path. */
     const hostWorktrees = uriWorktrees(hosts);
     /** The worktrees of a repository, from the host of the repository. */
