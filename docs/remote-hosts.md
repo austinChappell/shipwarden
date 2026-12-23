@@ -270,10 +270,12 @@ large image can take a few seconds. A symbolic link to a file outside the worktr
 ### The inotify limit
 
 Linux limits the number of folders that a user can watch (`fs.inotify.max_user_watches`). ShipWarden uses one watch
-for each folder of an open worktree, but not for `.git` and `node_modules`. Other programs of your user on the host use
-the same limit. A large repository can reach it.
+for each folder of an open worktree, but not for `.git`, `node_modules`, and the folders that git ignores. Other
+programs of your user on the host use the same limit, so ShipWarden uses at most half of it. A large repository can need
+more watches than that.
 
-The Files tab then shows "The host has no more inotify watches." The files continue to work, with these differences:
+The Files tab then shows "The inotify limit of the host is too low to watch all folders" with the path. The files
+continue to work, with these differences:
 
 - ShipWarden checks the folders that you opened in the tree each 2 seconds. It checks at most 200 folders for each
   worktree.

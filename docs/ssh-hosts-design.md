@@ -1078,10 +1078,13 @@ Differences from the design above:
 
 - The host does not use the recursive `fs.watch`. On Linux, the recursive watch of Node 24 throws an uncaught `ENOSPC`
   error when a new folder comes after the inotify limit, and the daemon must not stop. `FileWatchService`
-  (`src/main/host-runtime/file-watch.ts`) uses one `fs.watch` for each folder. It skips `.git` and `node_modules`.
-- At the inotify limit, the watch keeps its watches. It polls the open folders without a watch each 2 seconds, at most 200
-  folders for each root. The open folders are the folders that the app listed. The event has a `warning` with the
-  command that raises the limit, and the Files tab shows it. The warning stays until the watch of the root starts again.
+  (`src/main/host-runtime/file-watch.ts`) uses one `fs.watch` for each folder. It skips `.git`, `node_modules`,
+  and the folders that git ignores.
+- The daemon uses at most half of `fs.inotify.max_user_watches` for all its trees. At that limit, a tree keeps its
+  watches. When the system has no free watch, the tree stops half of its watches, so other programs can add watches. The
+  watch polls the open folders without a watch each 2 seconds, at most 200 folders for each root. The open folders are the
+  folders that the app listed. The event has a `warning` with the command that raises the limit, and the Files tab shows
+  it. The warning stays until the watch of the root starts again.
 - The host does not run `readExternal` (a file outside the worktree) and `copyIn` (files of the Mac). They reject with
   `REMOTE_NOT_AVAILABLE`.
 - A save on a host uses a new method, `files/saveFile`. It compares the SHA-256 of the file with the text that the editor
@@ -1092,7 +1095,8 @@ Differences from the design above:
   first, so the result comes on the main channel. It then reads parts of 2 MiB, only when the page needs them.
 - A result of `files/` larger than 256 KiB goes through a bulk file, as the results of `git/` do.
 - After a reconnect, the app watches the roots again. The change event has the new field `full`, and the page reads the
-  open folders and the open files again, because the watch was off.
+  open folders and the open files again, because the watch was off. The page also gets `full` when the first watch of a
+  root ends, because a change before that can give no event.
 - The page keeps the folders and the file information of a remote worktree in the TanStack Query cache. An event reads
   only the folders that changed. An offline host shows this data.
 - The status of a remote worktree still loads each 8 seconds. An event of the file watch loads it at once. The app

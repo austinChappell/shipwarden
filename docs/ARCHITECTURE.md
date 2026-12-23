@@ -44,7 +44,7 @@ This document is a draft. We change it when we make decisions.
 | 2026-12-20 | The daemon answers "ShipWarden is not connected to this host. Try again later." with the code `noWindow` when no app is connected. It gives the same answer when the link drops during a relay request. The app stops a relayed call when its agent goes away or the link drops, also during an approval. | The agent gets a fast and clear error, and the CLI exits with code 4 as for a closed app. A write that the agent saw as failed must not occur later, after a late approval. |
 | 2026-12-20 | The transcript readers read the agent files on a host through a small `agentFiles/` group of the runtime, not through the `files/` group of phase 3. The group has stat, read, list, copy, and watch, with an allow list of the agent data folders. A remote transcript is a `sw-ssh://` path. | Phase 5 comes before phase 3. The chat view needs only the transcripts. The allow list keeps the group out of the other files of the host. |
 | 2026-12-20 | `ask_agent` to a remote worktree runs the print command on a second `ssh` process on the ControlMaster. The command runs in an interactive login shell of the host, with `timeout` on the host. The plan runner waits while the host of a step is not connected. | The files and the agent login are on the host. A long answer does not block the terminal channel. A step must not fail because the Mac slept. |
-| 2026-12-23 | The file watch on an SSH host uses one `fs.watch` for each folder, not the recursive `fs.watch`. It skips `.git` and `node_modules`. At the inotify limit, it polls the open folders without a watch each 2 seconds and sends a warning. | On Linux, the recursive watch of Node 24 throws an uncaught `ENOSPC` error when a new folder comes after the limit. The daemon has the agents of the user and must not stop. |
+| 2026-12-23 | The file watch on an SSH host uses one `fs.watch` for each folder, not the recursive `fs.watch`. It skips `.git`, `node_modules`, and the folders that git ignores, and it uses at most half of the watches of the user. When it cannot get more watches, it polls the open folders without a watch each 2 seconds and sends a warning. | On Linux, the recursive watch of Node 24 throws an uncaught `ENOSPC` error when a new folder comes after the limit. The daemon has the agents of the user and must not stop. |
 | 2026-12-23 | A save of a file on an SSH host writes only when the file still has the text that the editor read (`files/saveFile`). Else the editor shows a conflict. A save of a local file has no check. | An agent on the host can change the file while the link is slow or down, so the editor can have old text. Local users see no change in behavior. |
 
 ## The old name (Yardmaster)
@@ -1386,8 +1386,9 @@ for each repository and worktree.
     local worktree does not, so the user can open a link to a file outside the worktree.
   - **Watch.** `files/watch` starts a `FileWatchService` watch (`host-runtime/file-watch.ts`), and the app gets
     `files/changed` notifications. `SshWorkspaceHost` sends them to the page on `files:changed` with the `sw-ssh://` root.
-    After a reconnect, it watches the roots again and sends an event with `full`. At the inotify limit, the event has a
-    `warning`, and the Files tab shows it.
+    The first watch of a root ends with an event with `full`. After a reconnect, it watches the roots again and sends an
+    event with `full`. When the watch cannot get more inotify watches, the event has a `warning`, and the Files tab shows
+    it.
   - **Cache.** `renderer/src/files/file-queries.ts` keeps the folders and the file information of a remote worktree in
     the TanStack Query cache. An event reads only the folders that changed and patches the cache.
   - **Save.** `DocumentStore` saves a remote file with `files/saveFile` and the hash of the text that it read. A conflict
