@@ -17,6 +17,7 @@ vi.mock('./servers', () => ({
         name: 'Sorbet or ruby-lsp',
         languages: ['ruby'],
         installable: false,
+        installHint: 'Run "gem install ruby-lsp".',
         resolve: async () => server.command
     })
 }));
@@ -169,5 +170,29 @@ describe('LspManager', () => {
 
         await expect(manager.ensure('sw-ssh://h1/tmp', 'ruby')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
         expect(messages).toEqual([]);
+    });
+
+    it('names the host of a missing server and tells how to install it there', async () => {
+        const manager = new LspManager(() => undefined, Promise.resolve(), {} as ServerInstaller, {
+            resolve: () => ({
+                host: {
+                    lsp: { resolve: async () => undefined },
+                    serverInstallTarget: () => ({ id: 'h1', name: 'devbox' })
+                } as unknown as WorkspaceHost,
+                path: '/srv/app'
+            })
+        });
+        const missing = await manager.missing('sw-ssh://h1/srv/app', 'ruby');
+        expect(missing).toMatchObject({ serverId: 'ruby', host: { id: 'h1', name: 'devbox' } });
+        expect(missing?.unavailable).toContain('Do this on "devbox".');
+
+        const local = new LspManager(() => undefined, Promise.resolve(), {} as ServerInstaller, {
+            resolve: () => ({ host: { lsp: { resolve: async () => undefined } } as unknown as WorkspaceHost, path: '/r' })
+        });
+        expect(await local.missing('/r', 'ruby')).toEqual({
+            serverId: 'ruby',
+            name: 'Sorbet or ruby-lsp',
+            unavailable: 'Run "gem install ruby-lsp". Then restart ShipWarden.'
+        });
     });
 });

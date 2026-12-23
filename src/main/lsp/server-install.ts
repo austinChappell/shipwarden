@@ -7,15 +7,25 @@ import * as tls from 'tls';
 import { createGunzip } from 'zlib';
 import type { LspInstallPlan, LspInstallState } from '@shared/lsp';
 import { CERTIFICATE_HINT, networkErrorDetail } from '@shared/network';
-import { managedPaths, which } from './servers';
+import { managedPaths, nativeTypeScriptPackage, which } from './servers';
 
 const RUST_ANALYZER_RELEASE_API = 'https://api.github.com/repos/rust-lang/rust-analyzer/releases/latest';
-const BASEDPYRIGHT_REGISTRY_URL = 'https://registry.npmjs.org/basedpyright/latest';
+const LEGACY_TYPESCRIPT_PACKAGE = 'typescript-language-server';
 const GOPLS_PACKAGE = 'golang.org/x/tools/gopls@latest';
 /** The subfolder of the managed folder for each server. It must agree with `managedPaths`. */
-const SERVER_FOLDERS: Record<string, string> = { 'rust-analyzer': 'rust-analyzer', python: 'basedpyright', gopls: 'gopls' };
+const SERVER_FOLDERS: Record<string, string> = {
+    typescript: 'typescript',
+    'rust-analyzer': 'rust-analyzer',
+    python: 'basedpyright',
+    gopls: 'gopls'
+};
 /** The time limit of "go install". The command compiles gopls, and that can take a few minutes. */
 const GO_INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
+
+/** Returns the URL of the latest version of an npm package. */
+function npmRegistryUrl(name: string): string {
+    return `https://registry.npmjs.org/${name}/latest`;
+}
 
 /**
  * Returns the Rust target of the rust-analyzer release for the platform and CPU, or undefined.
@@ -168,6 +178,7 @@ export interface InstallerOptions {
 /**
  * Installs language servers into a folder of the app, or on an SSH host (`ServerInstallTarget`). It never installs a server without a request from the user.
  * - rust-analyzer: the binary of the latest GitHub release. The installer checks its size and SHA-256.
+ * - TypeScript, only for an SSH host: the npm packages of TypeScript 7 and typescript-language-server, with the same check.
  * - basedpyright: the npm package. The installer checks its integrity value. Electron runs it, so Node is not necessary.
  * - gopls: "go install" with GOBIN in the folder. Go must be in the PATH.
  * For an SSH host, the Mac makes the same files for the system of the host, and uploads them. Go on the Mac compiles gopls
@@ -190,6 +201,15 @@ export class ServerInstaller {
         const paths = managedPaths(target?.folder ?? this.options.folder);
         const upload = target ? ` Then it sends the server to "${target.name}".` : '';
         switch (serverId) {
+            case 'typescript':
+                if (!target) break;
+                return {
+                    install: {
+                        description: `ShipWarden downloads TypeScript 7 and ${LEGACY_TYPESCRIPT_PACKAGE} from the npm registry. A worktree with an older TypeScript uses ${LEGACY_TYPESCRIPT_PACKAGE}.${upload}`,
+                        source: npmRegistryUrl(nativeTypeScriptPackage(platform, arch)),
+                        folder: path.join(target.folder, SERVER_FOLDERS.typescript)
+                    }
+                };
             case 'rust-analyzer': {
                 const rustTarget = rustAnalyzerTarget(platform, arch);
                 if (!rustTarget) {
@@ -207,7 +227,7 @@ export class ServerInstaller {
                 return {
                     install: {
                         description: `ShipWarden downloads the latest basedpyright package from the npm registry.${upload}`,
-                        source: BASEDPYRIGHT_REGISTRY_URL,
+                        source: npmRegistryUrl('basedpyright'),
                         folder: path.dirname(paths.basedpyrightPackage)
                     }
                 };
@@ -239,9 +259,8 @@ export class ServerInstaller {
                         folder: paths.goBin
                     }
                 };
-            default:
-                return { unavailable: 'ShipWarden cannot install this language server.' };
         }
+        return { unavailable: 'ShipWarden cannot install this language server.' };
     }
 
     /**
@@ -276,6 +295,9 @@ export class ServerInstaller {
             report('Waiting for the network settings');
             await this.options.ready;
             switch (serverId) {
+                case 'typescript':
+                    if (target) await this.installTypeScript(staging, report, target);
+                    break;
                 case 'rust-analyzer':
                     await this.installRustAnalyzer(staging, report, target);
                     break;
@@ -330,36 +352,61 @@ export class ServerInstaller {
         await fs.rm(gzip);
     }
 
+    /** Gets the two TypeScript servers for an SSH host. The app includes them for this Mac. The paths agree with `managedPaths`. */
+    private async installTypeScript(staging: string, report: (step: string, progress?: number) => void, target: ServerInstallTarget): Promise<void> {
+        const native = path.join(staging, 'native');
+        const legacy = path.join(staging, 'legacy');
+        await fs.mkdir(native);
+        await fs.mkdir(legacy);
+        await this.unpackNpmPackage(nativeTypeScriptPackage(target.platform, target.arch), 'TypeScript', path.join('lib', 'tsc'), native, report);
+        await fs.chmod(path.join(native, 'package', 'lib', 'tsc'), 0o755);
+        await this.unpackNpmPackage(LEGACY_TYPESCRIPT_PACKAGE, LEGACY_TYPESCRIPT_PACKAGE, path.join('lib', 'cli.mjs'), legacy, report);
+    }
+
     private async installBasedpyright(staging: string, report: (step: string, progress?: number) => void): Promise<void> {
-        report('Reading the latest basedpyright version');
-        const metadata = (await (await request(BASEDPYRIGHT_REGISTRY_URL, 'application/json')).json()) as {
+        await this.unpackNpmPackage('basedpyright', 'basedpyright', 'langserver.index.js', staging, report);
+    }
+
+    /**
+     * Downloads the latest version of an npm package, checks its integrity value, and unpacks it into `<folder>/package`.
+     * @param label The name of the package in the messages.
+     * @param entry The file that the package must have.
+     */
+    private async unpackNpmPackage(
+        name: string,
+        label: string,
+        entry: string,
+        folder: string,
+        report: (step: string, progress?: number) => void
+    ): Promise<void> {
+        report(`Reading the latest ${label} version`);
+        const metadata = (await (await request(npmRegistryUrl(name), 'application/json')).json()) as {
             version?: string;
             dist?: { tarball?: string; integrity?: string };
         };
         const tarball = metadata.dist?.tarball;
         const integrity = parseIntegrity(metadata.dist?.integrity);
         if (!tarball || !integrity) {
-            throw new Error('The npm registry sent no download URL or integrity value for basedpyright.');
+            throw new Error(`The npm registry sent no download URL or integrity value for ${label}.`);
         }
-        const archive = path.join(staging, 'basedpyright.tgz');
+        const archive = path.join(folder, 'package.tgz');
         const digest = await download(tarball, archive, integrity.algorithm, undefined, progress =>
-            report(`Downloading basedpyright ${metadata.version ?? ''}`.trim(), progress)
+            report(`Downloading ${label} ${metadata.version ?? ''}`.trim(), progress)
         );
         if (digest.toString('base64') !== integrity.base64) {
-            throw new Error('The integrity value of the basedpyright download is not correct. ShipWarden did not install it.');
+            throw new Error(`The integrity value of the ${label} download is not correct. ShipWarden did not install it.`);
         }
-        report('Unpacking basedpyright');
+        report(`Unpacking ${label}`);
         // The npm package has all its files in the "package" folder.
-        await run('tar', ['-xzf', archive, '-C', staging], { cwd: staging, env: process.env, timeout: 5 * 60 * 1000 });
+        await run('tar', ['-xzf', archive, '-C', folder], { cwd: folder, env: process.env, timeout: 5 * 60 * 1000 });
         await fs.rm(archive);
-        const script = path.join(staging, 'package', 'langserver.index.js');
         if (
-            !(await fs.stat(script).then(
+            !(await fs.stat(path.join(folder, 'package', entry)).then(
                 stat => stat.isFile(),
                 () => false
             ))
         ) {
-            throw new Error('The basedpyright package has no langserver.index.js file.');
+            throw new Error(`The ${label} package has no ${path.basename(entry)} file.`);
         }
     }
 

@@ -17,7 +17,19 @@ import type {
     TextEdit,
     WorkspaceEdit
 } from 'vscode-languageserver-protocol';
-import { lspLanguageId, rootForPath, SERVER_CRASHED, sortChangesForLsp, type LspServerCrash, type LspServerInfo, type LspServerMessage } from '@shared/lsp';
+import type { HostConnectionState, HostStatus } from '@shared/hosts';
+import {
+    lspLanguageId,
+    rootForPath,
+    rootOfServerKey,
+    SERVER_CRASHED,
+    sortChangesForLsp,
+    type LspMissingServer,
+    type LspServerCrash,
+    type LspServerInfo,
+    type LspServerMessage
+} from '@shared/lsp';
+import { isRemoteWorkspacePath, pathOnHost, remoteHostOf } from '@shared/workspace-path';
 import { documents } from '../editor/documents';
 import { monaco } from '../editor/monaco';
 import { APPLY_CODE_ACTION_COMMAND, diagnosticsForMarkers, isCommand, needsResolve, toMonacoCodeAction } from './code-actions';
@@ -33,6 +45,7 @@ import {
     toMonacoRange,
     type ShipWardenCompletionItem
 } from './convert';
+import { filePathOf, isOnHostOf } from './file-uris';
 import { missingServers } from './missing-servers';
 import { serverCrashes } from './server-crashes';
 import { applyTextEdits, collectFileEdits, toMonacoEdits } from './workspace-edit';
@@ -64,7 +77,7 @@ type FileChange =
     /** The document store has the file. The edit goes to the model. A model without unsaved changes is saved. */
     | { kind: 'model'; path: string; model: monaco.editor.ITextModel; edits: TextEdit[]; save?: { root: string; file: string } }
     /** No model has the file. The new text goes to the disk. */
-    | { kind: 'disk'; path: string; root: string; file: string; text: string };
+    | { kind: 'disk'; path: string; root: string; file: string; text: string; oldText: string };
 
 const NO_SERVER = 'No language server is available for this file.';
 
@@ -89,13 +102,15 @@ export class LspBridge {
     private readonly tracking = new Map<string, Promise<void>>();
     private readonly synced = new Map<string, SyncedDocument>();
     /** Diagnostics that arrived before the model of the file existed. */
-    private readonly pendingDiagnostics = new Map<string, Diagnostic[]>();
+    private readonly pendingDiagnostics = new Map<string, { serverKey: string; diagnostics: Diagnostic[] }>();
     /** The last LSP diagnostics of each model, by URI. Code action requests send them back to the server. */
     private readonly diagnostics = new Map<string, Diagnostic[]>();
     private opener: FileOpener | undefined;
     private readonly api = window.shipwarden;
     /** The worktrees and languages for which a "missing server" check is in progress. */
     private readonly checking = new Set<string>();
+    /** The last known connection state of each SSH host. A host that is not in the map has no known state. */
+    private hostStates = new Map<string, HostConnectionState>();
 
     constructor() {
         // Language servers supply these features now. The built-in TypeScript worker sees only one file at a time.
@@ -123,7 +138,8 @@ export class LspBridge {
         this.registerProviders();
         this.registerOpener();
         this.api.lsp.onMessage(message => this.onServerMessage(message));
-        this.api.lsp.onInstallState(state => missingServers.setInstallState(state.serverId, state));
+        this.api.lsp.onInstallState(state => missingServers.setInstallState(state, state));
+        this.api.hosts.onChanged(list => this.onHostsChanged(list));
         monaco.editor.getModels().forEach(model => this.track(model));
         monaco.editor.onDidCreateModel(model => this.track(model));
     }
@@ -160,39 +176,73 @@ export class LspBridge {
         await (this.tracking.get(uri) ?? this.track(model));
     }
 
+    /**
+     * The language servers of a host stop when its link drops, and the main process sends "serverExited" for each server.
+     * When the host connects again, the open files of the host start their servers again.
+     */
+    private onHostsChanged(list: readonly HostStatus[]): void {
+        const previous = this.hostStates;
+        this.hostStates = new Map(list.map(status => [status.config.id, status.connection]));
+        const connected = new Set(
+            list.filter(status => status.connection === 'connected' && previous.get(status.config.id) !== 'connected').map(status => status.config.id)
+        );
+        if (connected.size === 0) return;
+        for (const model of monaco.editor.getModels()) {
+            const host = remoteHostOf(filePathOf(model.uri) ?? '');
+            if (host !== undefined && connected.has(host)) void this.trackAgain(model);
+        }
+    }
+
+    /** Tracks the model after a try that is in progress. That try can fail because it started before the host connected. */
+    private async trackAgain(model: monaco.editor.ITextModel): Promise<void> {
+        await this.tracking.get(model.uri.toString());
+        await this.track(model);
+    }
+
+    /** Returns true when the root is on an SSH host that is not connected now. */
+    private isOffline(root: string): boolean {
+        const state = this.hostStates.get(remoteHostOf(root) ?? '');
+        return state !== undefined && state !== 'connected';
+    }
+
+    /** Removes the results that are not on the host of the server. */
+    private onHost<T extends { uri: monaco.Uri }>(document: SyncedDocument, items: T[]): T[] {
+        return items.filter(item => isOnHostOf(document.root, item.uri));
+    }
+
     private allRoots(): string[] {
         return [...this.roots, ...this.extraRoots.keys()];
     }
 
     /**
-     * Installs a missing server into the folder of the app. Call it only after the user agrees.
-     * After the install, the open files of all worktrees connect to the server.
+     * Installs a missing server into the folder of the app, or on the SSH host that needs it. Call it only after the user agrees.
+     * After the install, the open files of all worktrees on that machine connect to the server.
      * The install state (progress and errors) goes to `missingServers`.
      */
-    async install(serverId: string): Promise<void> {
-        if (missingServers.isInstalling(serverId)) {
+    async install({ serverId, host }: Pick<LspMissingServer, 'serverId' | 'host'>): Promise<void> {
+        const place = { serverId, hostId: host?.id };
+        if (missingServers.isInstalling(place)) {
             return;
         }
-        missingServers.setInstallState(serverId, { serverId, status: 'running', step: 'Starting' });
+        missingServers.setInstallState(place, { ...place, status: 'running', step: 'Starting' });
         try {
-            await this.api.lsp.install(serverId);
+            await this.api.lsp.install(serverId, host?.id);
         } catch (error) {
-            const message = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-            missingServers.setInstallState(serverId, { serverId, status: 'error', error: message });
+            missingServers.setInstallState(place, { ...place, status: 'error', error: errorMessage(error) });
             return;
         }
-        const entry = missingServers.anyEntryOf(serverId);
+        const entry = missingServers.anyEntryOf(place);
         const server = entry ? await this.api.lsp.ensure(entry.root, entry.languageId).catch(() => undefined) : undefined;
         if (entry && !server) {
-            missingServers.setInstallState(serverId, {
-                serverId,
+            missingServers.setInstallState(place, {
+                ...place,
                 status: 'error',
                 error: 'The install is complete, but the server did not start. Look at the log for the reason.'
             });
             return;
         }
-        missingServers.setInstallState(serverId, undefined);
-        missingServers.deleteServer(serverId);
+        missingServers.setInstallState(place, undefined);
+        missingServers.deleteServer(place);
         monaco.editor.getModels().forEach(model => this.track(model));
     }
 
@@ -232,14 +282,15 @@ export class LspBridge {
 
     private async trackNow(model: monaco.editor.ITextModel): Promise<void> {
         const uri = model.uri.toString();
-        if (this.synced.has(uri) || model.uri.scheme !== 'file' || model.isDisposed()) {
+        const path = filePathOf(model.uri);
+        if (this.synced.has(uri) || path === undefined || model.isDisposed()) {
             return;
         }
-        const path = model.uri.path;
         const root = rootForPath(this.allRoots(), path);
         const languageId = lspLanguageId(path);
         // A server that crashed does not start again until the user clicks "Try again". This stops a crash loop.
-        if (!root || !languageId || serverCrashes.has(root, languageId)) {
+        // A host that is not connected runs no server. `onHostsChanged` tracks the model after the reconnect.
+        if (!root || !languageId || serverCrashes.has(root, languageId) || this.isOffline(root)) {
             return;
         }
         let server: LspServerInfo | undefined;
@@ -272,7 +323,7 @@ export class LspBridge {
         );
         const pending = this.pendingDiagnostics.get(uri);
         if (pending) {
-            this.setDiagnostics(model, pending);
+            this.setDiagnostics(model, pending.diagnostics);
             this.pendingDiagnostics.delete(uri);
         }
         this.scheduleDiagnostics(document);
@@ -354,11 +405,13 @@ export class LspBridge {
     private onServerMessage(message: LspServerMessage): void {
         if (message.method === 'textDocument/publishDiagnostics') {
             const params = message.params as PublishDiagnosticsParams;
-            const model = monaco.editor.getModel(monaco.Uri.parse(params.uri));
+            const uri = monaco.Uri.parse(params.uri);
+            if (!isOnHostOf(rootOfServerKey(message.key), uri)) return;
+            const model = monaco.editor.getModel(uri);
             if (model) {
                 this.setDiagnostics(model, params.diagnostics);
             } else {
-                this.pendingDiagnostics.set(params.uri, params.diagnostics);
+                this.pendingDiagnostics.set(uri.toString(), { serverKey: message.key, diagnostics: params.diagnostics });
             }
         } else if (message.method === 'workspace/diagnostic/refresh') {
             this.documentsOf(message.key).forEach(document => this.scheduleDiagnostics(document));
@@ -367,14 +420,21 @@ export class LspBridge {
         } else if (message.method === 'shipwarden/serverExited') {
             // The server stopped. Forget its documents, so that the next model change can start a new server.
             for (const document of this.documentsOf(message.key)) {
+                // A new server can get the same key, so a timer of the old document must not send to it.
+                clearTimeout(document.flushTimer);
+                clearTimeout(document.diagnosticsTimer);
                 document.disposables.forEach(disposable => disposable.dispose());
                 this.synced.delete(document.uri);
                 this.setDiagnostics(document.model, []);
             }
+            // The files can change before a new server starts, so its old diagnostics are not valid.
+            for (const [uri, pending] of this.pendingDiagnostics) {
+                if (pending.serverKey === message.key) this.pendingDiagnostics.delete(uri);
+            }
         } else if (message.method === 'workspace/applyEdit' && message.id !== undefined) {
             const id = message.id;
             const params = message.params as ApplyWorkspaceEditParams;
-            void this.applyWorkspaceEdit(params.edit)
+            void this.applyWorkspaceEdit(params.edit, rootOfServerKey(message.key))
                 .catch((error): ApplyWorkspaceEditResult => ({ applied: false, failureReason: errorMessage(error) }))
                 .then(result => this.api.lsp.respond(id, result));
         }
@@ -390,8 +450,9 @@ export class LspBridge {
      * A file in the document store gets the edit in its model. If the model had no unsaved changes, ShipWarden saves it.
      * Other files of a worktree get the edit on the disk.
      * ShipWarden checks all files before it changes one file.
+     * @param serverRoot The worktree of the server that made the edit. The edit can change only files on the same host.
      */
-    async applyWorkspaceEdit(edit: WorkspaceEdit): Promise<ApplyWorkspaceEditResult> {
+    async applyWorkspaceEdit(edit: WorkspaceEdit, serverRoot: string): Promise<ApplyWorkspaceEditResult> {
         const fail = (failureReason: string): ApplyWorkspaceEditResult => ({ applied: false, failureReason });
         const { files, resourceOperations } = collectFileEdits(edit);
         if (resourceOperations.length > 0) {
@@ -401,19 +462,20 @@ export class LspBridge {
         const changes: FileChange[] = [];
         for (const fileEdits of files) {
             const uri = monaco.Uri.parse(fileEdits.uri);
-            const path = uri.path;
-            if (uri.scheme !== 'file') {
-                return fail(`ShipWarden can change only local files. The edit has "${fileEdits.uri}".`);
+            const fullPath = filePathOf(uri);
+            if (fullPath === undefined || !isOnHostOf(serverRoot, uri)) {
+                return fail(`ShipWarden can change only files on the machine of the language server. The edit has "${fileEdits.uri}".`);
             }
+            const path = pathOnHost(fullPath);
             const synced = this.synced.get(uri.toString());
             if (typeof fileEdits.version === 'number' && synced && (synced.version !== fileEdits.version || synced.pending.length > 0)) {
                 return fail(`The file "${path}" changed after the server made the edit.`);
             }
-            const root = rootForPath(this.allRoots(), path);
+            const root = rootForPath(this.allRoots(), fullPath);
             if (!root) {
                 return fail(`The file "${path}" is not in a worktree. ShipWarden does not change it.`);
             }
-            const file = path.slice(root.length + 1);
+            const file = fullPath.slice(root.length + 1);
             const model = documents.get(root, file);
             try {
                 if (model) {
@@ -422,8 +484,8 @@ export class LspBridge {
                     const save = documents.isDirty(root, file) ? undefined : { root, file };
                     changes.push({ kind: 'model', path, model, edits: fileEdits.edits, save });
                 } else {
-                    const text = applyTextEdits(await this.api.files.read(root, file), fileEdits.edits);
-                    changes.push({ kind: 'disk', path, root, file, text });
+                    const oldText = await this.api.files.read(root, file);
+                    changes.push({ kind: 'disk', path, root, file, text: applyTextEdits(oldText, fileEdits.edits), oldText });
                 }
             } catch (error) {
                 return fail(`ShipWarden cannot change "${path}": ${errorMessage(error)}`);
@@ -442,6 +504,10 @@ export class LspBridge {
                     if (change.save) {
                         await documents.save(change.save.root, change.save.file);
                     }
+                } else if (isRemoteWorkspacePath(change.root)) {
+                    // An agent on the host can change the file after the read. The host then does not save.
+                    const result = await this.api.files.save(change.root, change.file, change.text, { text: change.oldText });
+                    if (result.status === 'conflict') throw new Error('The file changed on the host after ShipWarden read it.');
                 } else {
                     await this.api.files.write(change.root, change.file, change.text);
                 }
@@ -472,7 +538,7 @@ export class LspBridge {
             const resolveProvider = typeof provider === 'object' && !!provider.resolveProvider;
             const action = needsResolve(item, resolveProvider) ? ((await this.api.lsp.request(serverKey, 'codeAction/resolve', item)) as CodeAction) : item;
             if (action.edit) {
-                const result = await this.applyWorkspaceEdit(action.edit);
+                const result = await this.applyWorkspaceEdit(action.edit, rootOfServerKey(serverKey));
                 if (!result.applied) {
                     throw new Error(result.failureReason);
                 }
@@ -514,15 +580,17 @@ export class LspBridge {
         const unique = [...new Map(uris.map(uri => [uri.toString(), uri])).values()].slice(0, MAX_PRELOADED_MODELS);
         await Promise.all(
             unique.map(async uri => {
-                if (monaco.editor.getModel(uri) || uri.scheme !== 'file') {
+                const path = filePathOf(uri);
+                if (monaco.editor.getModel(uri) || path === undefined) {
                     return;
                 }
-                const root = rootForPath(this.allRoots(), uri.path);
+                const root = rootForPath(this.allRoots(), path);
                 try {
                     if (root) {
-                        await documents.open(root, uri.path.slice(root.length + 1));
+                        await documents.open(root, path.slice(root.length + 1));
                     } else if (!monaco.editor.getModel(uri)) {
-                        const content = await this.api.files.readExternal(uri.path);
+                        // An SSH host refuses this read: the app reads only the worktrees of a host.
+                        const content = await this.api.files.readExternal(path);
                         if (!monaco.editor.getModel(uri)) {
                             monaco.editor.createModel(content, undefined, uri);
                         }
@@ -546,7 +614,7 @@ export class LspBridge {
                 const result = await this.request<Location | Location[] | LocationLink[]>(document, 'textDocument/definition', {
                     position: toLspPosition(position)
                 });
-                const links = toLocationLinks(result);
+                const links = this.onHost(document, toLocationLinks(result));
                 await this.preloadModels(links.map(link => link.uri));
                 return links;
             }
@@ -561,7 +629,7 @@ export class LspBridge {
                 const result = await this.request<Location | Location[] | LocationLink[]>(document, 'textDocument/typeDefinition', {
                     position: toLspPosition(position)
                 });
-                const links = toLocationLinks(result);
+                const links = this.onHost(document, toLocationLinks(result));
                 await this.preloadModels(links.map(link => link.uri));
                 return links;
             }
@@ -576,7 +644,7 @@ export class LspBridge {
                 const result = await this.request<Location | Location[] | LocationLink[]>(document, 'textDocument/implementation', {
                     position: toLspPosition(position)
                 });
-                const links = toLocationLinks(result);
+                const links = this.onHost(document, toLocationLinks(result));
                 await this.preloadModels(links.map(link => link.uri));
                 return links;
             }
@@ -592,7 +660,7 @@ export class LspBridge {
                     position: toLspPosition(position),
                     context: { includeDeclaration: context.includeDeclaration }
                 });
-                const locations = toLocations(result);
+                const locations = this.onHost(document, toLocations(result));
                 await this.preloadModels(locations.map(location => location.uri));
                 return locations;
             }
@@ -713,7 +781,7 @@ export class LspBridge {
                     return { edits: [], rejectReason: 'The language server found no symbol to rename.' };
                 }
                 // ShipWarden applies the edit itself, because Monaco can change only files that have a model.
-                const result = await this.applyWorkspaceEdit(edit);
+                const result = await this.applyWorkspaceEdit(edit, document.root);
                 return result.applied ? { edits: [] } : { edits: [], rejectReason: result.failureReason };
             }
         });
@@ -743,7 +811,8 @@ export class LspBridge {
     private registerOpener(): void {
         monaco.editor.registerEditorOpener({
             openCodeEditor: (_source, resource, selectionOrPosition) => {
-                const root = rootForPath(this.allRoots(), resource.path);
+                const path = filePathOf(resource);
+                const root = path && rootForPath(this.allRoots(), path);
                 const opener = root && (this.extraRoots.get(root) ?? this.opener);
                 if (!root || !opener) {
                     return false;
@@ -757,7 +826,7 @@ export class LspBridge {
                     line = selectionOrPosition.lineNumber;
                     column = selectionOrPosition.column;
                 }
-                opener(root, resource.path.slice(root.length + 1), line, column);
+                opener(root, path.slice(root.length + 1), line, column);
                 return true;
             }
         });

@@ -14,6 +14,21 @@ export interface MissingServerState {
     install?: LspInstallState;
 }
 
+/** A language server on one machine. Each machine has its own installs. */
+export interface ServerPlace {
+    serverId: string;
+    /** The ID of the SSH host. Undefined for this Mac. */
+    hostId?: string;
+}
+
+function placeOf(server: LspMissingServer): ServerPlace {
+    return { serverId: server.serverId, hostId: server.host?.id };
+}
+
+function placeKey({ serverId, hostId }: ServerPlace): string {
+    return `${hostId ?? ''}\0${serverId}`;
+}
+
 function entryKey(root: string, languageId: string): string {
     return `${root}\0${languageId}`;
 }
@@ -43,10 +58,11 @@ export class MissingServerStore {
     /** Returns the state for the file, or undefined when the server is available or the user hid it. */
     get(root: string, languageId: string): MissingServerState | undefined {
         const entry = this.entries.get(entryKey(root, languageId));
-        if (!entry || this.dismissed.has(entry.server.serverId)) {
+        if (!entry) {
             return undefined;
         }
-        return { server: entry.server, install: this.installs.get(entry.server.serverId) };
+        const key = placeKey(placeOf(entry.server));
+        return this.dismissed.has(key) ? undefined : { server: entry.server, install: this.installs.get(key) };
     }
 
     set(root: string, languageId: string, server: LspMissingServer): void {
@@ -60,37 +76,38 @@ export class MissingServerStore {
         }
     }
 
-    /** Returns one worktree and language that need the server, or undefined. */
-    anyEntryOf(serverId: string): { root: string; languageId: string } | undefined {
-        return [...this.entries.values()].find(entry => entry.server.serverId === serverId);
+    /** Returns one worktree and language that need the server on the machine, or undefined. */
+    anyEntryOf(place: ServerPlace): { root: string; languageId: string } | undefined {
+        return [...this.entries.values()].find(entry => placeKey(placeOf(entry.server)) === placeKey(place));
     }
 
-    /** Removes the server from all worktrees, for example after an install. */
-    deleteServer(serverId: string): void {
+    /** Removes the server from all worktrees of the machine, for example after an install. */
+    deleteServer(place: ServerPlace): void {
         for (const [key, entry] of this.entries) {
-            if (entry.server.serverId === serverId) {
+            if (placeKey(placeOf(entry.server)) === placeKey(place)) {
                 this.entries.delete(key);
             }
         }
         this.changed();
     }
 
-    isInstalling(serverId: string): boolean {
-        return this.installs.get(serverId)?.status === 'running';
+    isInstalling(place: ServerPlace): boolean {
+        return this.installs.get(placeKey(place))?.status === 'running';
     }
 
     /** Sets the install state of the server. Undefined removes the state, for example after a successful install. */
-    setInstallState(serverId: string, state: LspInstallState | undefined): void {
+    setInstallState(place: ServerPlace, state: LspInstallState | undefined): void {
         if (state) {
-            this.installs.set(serverId, state);
+            this.installs.set(placeKey(place), state);
         } else {
-            this.installs.delete(serverId);
+            this.installs.delete(placeKey(place));
         }
         this.changed();
     }
 
-    dismiss(serverId: string): void {
-        this.dismissed.add(serverId);
+    /** Hides the server for the worktrees of its machine. The same server on another machine still shows. */
+    dismiss(server: LspMissingServer): void {
+        this.dismissed.add(placeKey(placeOf(server)));
         this.changed();
     }
 

@@ -406,7 +406,7 @@ The `lsp/` group (`LspService` in `src/main/host-runtime/lsp-service.ts`) carrie
   `file:///<path>`. The app uses `sw-ssh:/<host id>/<path>`, which is the URI of the Monaco model of the file.
 - `ServerInstaller` makes the Linux build on the Mac and uploads it with a second `ssh` command. The host checks the
   SHA-256 and replaces the old server. rust-analyzer comes from GitHub, and basedpyright comes from the npm registry. The
-  Node of the runtime runs basedpyright. gopls has no release builds, so Go on the Mac compiles it for the host.
+  Node of the runtime runs basedpyright. TypeScript 7 and `typescript-language-server` come from the npm registry too. gopls has no release builds, so Go on the Mac compiles it for the host.
 
 ### Authentication and known hosts
 
@@ -978,7 +978,7 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 | 1 | **Done.** **Terminal-only remote worktrees.** Settings › Hosts (add, check, remove). The runtime build in CI for linux x64 and arm64. Download, upload, and versions. `swr daemon` with systemd and `setsid`. `SshWorkspaceHost` with `terminals` and `worktrees`. A remote repository in a project. Create and remove worktrees. Agent tabs and shell tabs with hook states. Reconnect and replay. The Docker test job. | L | Yes: agents run on the host, and the user sees their state and output |
 | 2 | **Done.** **Git.** The `WorkspaceHost` move of `gitChanges`, checkpoints, and the git users in review providers. Changes tab, diffs, commit, push, rebase, branch summaries, and checkpoints for remote worktrees. | L | Yes: review and ship the work of a remote agent |
 | 3 | **Done.** **Files.** File explorer, editor (read and write), search, file watch (one `fs.watch` for each folder), media files through `files/readRange`. | M | Yes |
-| 4 | **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
+| 4 | **Done.** **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
 | 5 | **Done.** **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
 | 6 | **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
 
@@ -1134,6 +1134,28 @@ Differences from the design above:
   agents, and the worktree root of the call.
 - The plan chat still reads only the repositories of the Mac. The chat agent runs on the Mac and reads local folders, so
   it cannot use the `files/` group.
+
+### Phase 4 (done)
+
+Phase 4 came after phase 3. It shipped in three pull requests:
+
+1. `LspTransport`, with the local `spawn` and stdio behind it (#386).
+2. The `lsp/` group of the runtime, `SshLspTransport`, and the server install on a host (#387).
+3. The language features in the editor of a remote worktree, the install banner for a host, the TypeScript servers for a
+   host, the user guide, the architecture notes, and the manual tests.
+
+Differences from the design above:
+
+- The app does not send a command to the host. It sends a language, and the runtime finds the command in its fixed list.
+- gopls has no release builds, so Go on the Mac compiles it for the host. Without Go on the Mac, the banner tells the user
+  to install Go or to install gopls on the host.
+- The app includes the TypeScript servers for the Mac, but the runtime package does not have them. The user installs them
+  on a host with the same banner as the other servers.
+- The servers stop with the link, and the runtime does not keep them for a reconnect. A new server reads the project again.
+- A server on a host can name only the files of that host. The page ignores the other URIs, so a host cannot read or change
+  a file of the Mac through an LSP message.
+- `files/readExternal` still does not run on a host. So a definition outside the worktree does not open and has no preview.
+- The install of a language server has no operation, for a host or for the Mac. It is a setup step with a consent dialog.
 
 ### Test strategy
 

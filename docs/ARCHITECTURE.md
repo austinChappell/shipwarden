@@ -1622,7 +1622,7 @@ Done:
   It answers the server's requests (configuration, workspace folders) and sends diagnostics to the UI.
   It sends `workspace/applyEdit` requests to the UI with an `id` and waits up to 30 seconds for `lsp.respond`.
 - Servers:
-  - TypeScript and JavaScript: `tsc --lsp --stdio` from TypeScript 7. ShipWarden uses the worktree's own TypeScript if it is version 7 or later. If not, it uses the TypeScript 7 that ShipWarden includes.
+  - TypeScript and JavaScript: `tsc --lsp --stdio` from TypeScript 7. ShipWarden uses the worktree's own TypeScript if it is version 7 or later. If not, it uses the TypeScript 7 that ShipWarden includes. The runtime of an SSH host includes no TypeScript, so `ServerInstaller` installs it there.
   - Rust: `rust-analyzer`. Python: `basedpyright-langserver` or `pyright-langserver`. Go: `gopls`.
   - The launcher looks first in `<userData>/language-servers`, and then in the PATH.
 - Install of a missing server (`main/lsp/server-install.ts`):
@@ -1633,6 +1633,19 @@ Done:
   - Each install writes to a staging folder first, and then moves it into place.
   - Downloads wait for `networkReady`, so the CA certificates of Settings › Network apply. `go install` gets `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`.
   - The banner shows the step, the download progress and the error.
+  - For an SSH host, `lsp.install(serverId, hostId)` uses the `ServerInstallTarget` of the host: the Mac downloads or
+    compiles the Linux build and uploads it. `LspMissingServer.host` and `LspInstallState.hostId` name the host, so
+    `MissingServerStore` keeps the install state and "Not now" of each machine separate.
+- Remote worktrees (`docs/ssh-hosts-design.md`, sections 5 and 11). The bridge uses the same code for local and remote files:
+  - `filePathOf` (`renderer/src/lsp/file-uris.ts`) changes the URI of a model to the path that the app uses. A
+    `sw-ssh:/<host id>/<path>` URI becomes a `sw-ssh://<host id>/<path>` path, so `rootForPath` finds the worktree.
+  - `isOnHostOf` limits a server to its own machine. The bridge ignores a location, a diagnostic, or a workspace edit of a
+    server on a host for a file of the Mac or of another host.
+  - When the link drops, `LspManager` sends `shipwarden/serverExited`. The bridge forgets the documents of the server and
+    removes their markers. While the host is not connected, the bridge starts no server. When `hosts.onChanged` gives
+    "connected" again, the bridge opens the models of the host on new servers.
+  - A workspace edit of a file without a model uses `files.save` with the old text, not `files.write`. So it does not
+    replace a change of an agent on the host.
 - The main process reads the PATH of the login shell at start. An app that starts from Finder does not get it.
 - `LspBridge` (renderer) syncs each Monaco model in a worktree with incremental changes.
   It registers Monaco providers for definition, type definition, implementation, references, hover, document highlights,

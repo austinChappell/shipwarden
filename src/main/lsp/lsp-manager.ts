@@ -135,7 +135,7 @@ export class LspManager {
      */
     async missing(root: string, languageId: string): Promise<LspMissingServer | undefined> {
         const definition = serverForLanguage(languageId);
-        if (!definition || (!definition.installable && !definition.installHint)) {
+        if (!definition || (!definition.installable && !definition.installableOnHost && !definition.installHint)) {
             return undefined;
         }
         await this.ready;
@@ -143,10 +143,17 @@ export class LspManager {
         if (await host.lsp.resolve(languageId, hostRoot)) {
             return undefined;
         }
-        if (!definition.installable) {
-            return { serverId: definition.id, name: definition.name, unavailable: definition.installHint };
+        const target = host.serverInstallTarget?.();
+        const server = { serverId: definition.id, name: definition.name, ...(target ? { host: { id: target.id, name: target.name } } : {}) };
+        if (definition.installable || (target && definition.installableOnHost)) {
+            return { ...server, ...(await this.installer.plan(definition.id, target)) };
         }
-        return { serverId: definition.id, name: definition.name, ...(await this.installer.plan(definition.id, host.serverInstallTarget?.())) };
+        if (!definition.installHint) {
+            return undefined;
+        }
+        // The runtime on a host reads the PATH again after one minute. The app reads it only at the start.
+        const lastStep = target ? `Do this on "${target.name}". After one minute, close the file and open it again.` : 'Then restart ShipWarden.';
+        return { ...server, unavailable: `${definition.installHint} ${lastStep}` };
     }
 
     request(key: string, method: string, params: unknown): Promise<unknown> {

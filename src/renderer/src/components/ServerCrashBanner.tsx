@@ -28,7 +28,7 @@ export function ServerCrashBanner({ crash }: Props) {
                 <Button size="sm" onClick={() => lspBridge.retry(crash.root, crash.serverId)}>
                     Try again
                 </Button>
-                <Button size="sm" onClick={() => serverCrashes.dismiss(crash.serverId)}>
+                <Button size="sm" onClick={() => serverCrashes.dismiss(crash)}>
                     Not now
                 </Button>
             </div>

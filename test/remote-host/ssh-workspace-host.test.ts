@@ -34,7 +34,7 @@ import { loadPackage } from './runtime-package';
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
  * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, the shipwarden command, the files of
- * a worktree, the transcript readers, and a language server on the host. The language server comes from the npm registry, so
+ * a worktree, the transcript readers, and two language servers on the host. The language servers come from the npm registry, so
  * the machine of the test needs the internet. It needs the runtime package (see
  * runtime-install.test.ts).
  */
@@ -571,6 +571,67 @@ describe('SshWorkspaceHost on the plain test host', () => {
             // A stop that the user asked for is not a crash.
             expect(messages.filter(message => message.method.startsWith('shipwarden/'))).toEqual([]);
         } finally {
+            await rm(folder, { recursive: true, force: true });
+        }
+    }, 300_000);
+
+    it('installs TypeScript on the host, gives a definition, and starts again after the link drops', async () => {
+        if (host.state !== 'connected') await host.start();
+        const uri = 'sw-ssh://docker/home/tester/ts-app';
+        const text = "import { b } from './b';\nexport const a: number = b;\n";
+        const setup = [
+            'mkdir -p /home/tester/ts-app /home/tester/old-app/node_modules/typescript/lib',
+            'cd /home/tester/ts-app',
+            `printf %s ${shellQuote(text)} > a.ts`,
+            `printf %s ${shellQuote("export const b = 'one';\n")} > b.ts`,
+            'cd /home/tester/old-app/node_modules/typescript',
+            `printf %s ${shellQuote('{"version":"5.9.3"}')} > package.json`,
+            'touch lib/tsserver.js'
+        ];
+        expect((await bulk.run(setup.join(' && '))).code).toBe(0);
+
+        const folder = await mkdtemp('/tmp/sw-lsp-');
+        const installer = new ServerInstaller({ folder, ready: Promise.resolve(), extraCertificateBundle: () => undefined, onState: () => undefined });
+        const messages: LspServerMessage[] = [];
+        const manager = new LspManager(message => messages.push(message), Promise.resolve(), installer, {
+            resolve: path => ({ host, path: path.slice('sw-ssh://docker'.length) })
+        });
+        const file = 'sw-ssh:/docker/home/tester/ts-app/a.ts';
+        const check = async () => {
+            const info = await manager.ensure(uri, 'typescript');
+            if (!info) throw new Error(`The language server did not start: ${JSON.stringify(messages)}`);
+            manager.notify(info.key, 'textDocument/didOpen', { textDocument: { uri: file, languageId: 'typescript', version: 1, text } });
+            const report = (await manager.request(info.key, 'textDocument/diagnostic', { textDocument: { uri: file } })) as { items: { message: string }[] };
+            expect(report.items.map(item => item.message).join('\n')).toContain('is not assignable to');
+            const position = { line: 1, character: 25 };
+            expect(JSON.stringify(await manager.request(info.key, 'textDocument/definition', { textDocument: { uri: file }, position }))).toContain(
+                'sw-ssh:/docker/home/tester/ts-app/b.ts'
+            );
+            expect(JSON.stringify(await manager.request(info.key, 'textDocument/hover', { textDocument: { uri: file }, position }))).toContain('one');
+        };
+        try {
+            // The runtime includes no TypeScript, so the UI offers the install.
+            expect(await manager.missing(uri, 'typescript')).toMatchObject({ host: { id: 'docker' }, install: {} });
+            await installer.install('typescript', host.serverInstallTarget());
+            expect(await manager.missing(uri, 'typescript')).toBeUndefined();
+            await check();
+
+            // A worktree with an older TypeScript gets typescript-language-server with its own tsserver.js.
+            const legacy = await host.lsp.resolve('typescript', '/home/tester/old-app');
+            expect(legacy?.args[0]).toBe('/home/tester/.shipwarden/host/language-servers/typescript/legacy/package/lib/cli.mjs');
+            expect(legacy?.initializationOptions).toMatchObject({ tsserver: { path: '/home/tester/old-app/node_modules/typescript/lib/tsserver.js' } });
+
+            // The app loses the server with the link. This is not a crash, and the same worktree gets a new server.
+            channels.at(-1)?.close();
+            await until(() => host.state === 'reconnecting');
+            await until(() => messages.length > 0);
+            expect(messages.map(message => message.method)).toEqual(['shipwarden/serverExited']);
+            await expect(manager.ensure(uri, 'typescript')).rejects.toThrow('is reconnecting');
+            await until(() => host.state === 'connected');
+            await check();
+            expect(messages).toHaveLength(1);
+        } finally {
+            await manager.stopAll();
             await rm(folder, { recursive: true, force: true });
         }
     }, 300_000);

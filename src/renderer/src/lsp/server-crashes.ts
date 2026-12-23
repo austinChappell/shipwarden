@@ -1,8 +1,14 @@
 import { useSyncExternalStore } from 'react';
 import { lspLanguageId, type LspServerCrash } from '@shared/lsp';
+import { remoteHostOf } from '@shared/workspace-path';
 
 function entryKey(root: string, languageId: string): string {
     return `${root}\0${languageId}`;
+}
+
+/** The key of "Not now". It hides a server on one machine: this Mac or one SSH host. */
+function dismissKey(root: string, serverId: string): string {
+    return `${remoteHostOf(root) ?? ''}\0${serverId}`;
 }
 
 /**
@@ -31,7 +37,7 @@ export class ServerCrashStore {
     /** Returns the crash for the banner, or undefined when no crash occurred or the user hid it. */
     get(root: string, languageId: string): LspServerCrash | undefined {
         const crash = this.entries.get(entryKey(root, languageId));
-        return crash && !this.dismissed.has(crash.serverId) ? crash : undefined;
+        return crash && !this.dismissed.has(dismissKey(root, crash.serverId)) ? crash : undefined;
     }
 
     /** Adds the crash for all languages of the server. */
@@ -49,12 +55,12 @@ export class ServerCrashStore {
                 this.entries.delete(key);
             }
         }
-        this.dismissed.delete(serverId);
+        this.dismissed.delete(dismissKey(root, serverId));
         this.changed();
     }
 
-    dismiss(serverId: string): void {
-        this.dismissed.add(serverId);
+    dismiss({ root, serverId }: Pick<LspServerCrash, 'root' | 'serverId'>): void {
+        this.dismissed.add(dismissKey(root, serverId));
         this.changed();
     }
 

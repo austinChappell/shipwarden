@@ -223,4 +223,33 @@ describe('ServerInstaller for an SSH host', () => {
         expect(uploads).toEqual([]);
         expect(states.at(-1)).toMatchObject({ hostId: 'h1', status: 'error' });
     });
+
+    it('sends both TypeScript servers to a host, and never installs them on this Mac', async () => {
+        const source = mkdtempSync(join(tmpdir(), 'sw-npm-'));
+        mkdirSync(join(source, 'package', 'lib'), { recursive: true });
+        for (const name of ['tsc', 'cli.mjs']) writeFileSync(join(source, 'package', 'lib', name), name, { mode: 0o644 });
+        const tarball = execFileSync('tar', ['-czf', '-', '-C', source, 'package']);
+        rmSync(source, { recursive: true, force: true });
+        const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
+        const urls: string[] = [];
+        vi.stubGlobal('fetch', async (url: string) => {
+            urls.push(url);
+            return url.endsWith('.tgz')
+                ? new Response(new Uint8Array(tarball))
+                : Response.json({ version: '7.1.2', dist: { tarball: 'https://registry.example/p.tgz', integrity } });
+        });
+        await installer.install('typescript', target);
+        // The CPU of the host selects the package, not the CPU of this Mac.
+        expect(urls).toContain('https://registry.npmjs.org/@typescript/typescript-linux-x64/latest');
+        expect(urls).toContain('https://registry.npmjs.org/typescript-language-server/latest');
+        const [{ data, folder: name }] = uploads;
+        expect(name).toBe('typescript');
+        const listing = execFileSync('tar', ['-tvzf', '-'], { input: data }).toString();
+        expect(listing).toMatch(/-rwxr-xr-x.* native\/package\/lib\/tsc/);
+        expect(listing).toContain('legacy/package/lib/cli.mjs');
+        expect(listing).not.toContain('.tgz');
+
+        expect((await installer.plan('typescript', target)).install?.folder).toBe('/home/me/.shipwarden/host/language-servers/typescript');
+        await expect(installer.install('typescript')).rejects.toThrow('cannot install');
+    });
 });

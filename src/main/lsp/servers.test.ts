@@ -67,6 +67,8 @@ describe('managed servers', () => {
 
     it('puts each server in its own folder', () => {
         expect(managedPaths('/data/language-servers')).toEqual({
+            typescript: '/data/language-servers/typescript/native/package/lib/tsc',
+            typescriptLegacy: '/data/language-servers/typescript/legacy/package/lib/cli.mjs',
             rustAnalyzer: '/data/language-servers/rust-analyzer/rust-analyzer',
             basedpyrightPackage: '/data/language-servers/basedpyright/package',
             basedpyright: '/data/language-servers/basedpyright/package/langserver.index.js',
@@ -75,7 +77,15 @@ describe('managed servers', () => {
         });
     });
 
+    it('finds the TypeScript 7 that an SSH host gets', async () => {
+        const { typescript } = managedPaths(temp);
+        await fs.mkdir(path.dirname(typescript), { recursive: true });
+        await fs.writeFile(typescript, '', { mode: 0o755 });
+        expect(await resolveManaged('typescript', temp)).toEqual({ command: typescript, args: ['--lsp', '--stdio'] });
+    });
+
     it('returns undefined when the managed folder has no server', async () => {
+        expect(await resolveManaged('typescript', temp)).toBeUndefined();
         expect(await resolveManaged('rust-analyzer', temp)).toBeUndefined();
         expect(await resolveManaged('python', temp)).toBeUndefined();
         expect(await resolveManaged('gopls', temp)).toBeUndefined();
