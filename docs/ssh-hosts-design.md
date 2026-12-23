@@ -1,7 +1,9 @@
 # Design: remote worktrees on SSH hosts
 
 Plan item 2.4. Status: phase 1 is done (pull requests #348 to #357). Phase 2 is done (pull requests #363 to #367, and
-the docs). Phases 3 to 6 are not started. Each phase in "Phased delivery" is a separate set of pull requests. The user guide is [remote-hosts.md](remote-hosts.md).
+the docs). Phase 5 is done (pull requests #369 to #373, and the docs). Phase 3 is done (pull requests #382 to #384, and
+the docs). Phases 4 and 6 are not started. Each phase in "Phased delivery" is a separate set of pull requests. The user
+guide is [remote-hosts.md](remote-hosts.md).
 
 ## 1. Summary
 
@@ -783,7 +785,7 @@ do:
   log. `get_checks` does the same with `logTail`. The Review view first finds the clone where it opens the worktree of
   the pull request, and uses the path of that clone to select the form of the log.
 - The plan chat still gets only the repositories of the Mac (`localPromptRepos`). The chat agent runs on the Mac and
-  reads the files of its folders. It cannot read the files on a host before phase 3. `chat_send` for a project with
+  reads the files of its folders. It cannot read the files on a host, also after phase 3. `chat_send` for a project with
   only remote repositories refuses before the approval, as in phase 1.
 - `plan.step.add` and `plan.step.update` accept the `sw-ssh://` key of a repository. A folder name that two
   repositories of the project have (for example a clone on the Mac and a clone on a host) gives an error with the full
@@ -883,7 +885,7 @@ phase can move a group without a change for local users.
 
 ### The transcript readers (phase 5)
 
-Phase 3 is not done, so the transcript readers do not use the `files/` group. They use a small `agentFiles/` group
+Phase 5 came before phase 3, so the transcript readers do not use the `files/` group. They use a small `agentFiles/` group
 (`AgentFilesService` in `src/main/host-runtime/agent-files.ts`):
 
 - `agentFiles/stat`, `agentFiles/readRange` (base64), `agentFiles/list` (the items with their sizes and times), and
@@ -951,16 +953,16 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 | 0 | This design doc. **Done.** | S | Decisions for review |
 | 1 | **Done.** **Terminal-only remote worktrees.** Settings › Hosts (add, check, remove). The runtime build in CI for linux x64 and arm64. Download, upload, and versions. `swr daemon` with systemd and `setsid`. `SshWorkspaceHost` with `terminals` and `worktrees`. A remote repository in a project. Create and remove worktrees. Agent tabs and shell tabs with hook states. Reconnect and replay. The Docker test job. | L | Yes: agents run on the host, and the user sees their state and output |
 | 2 | **Done.** **Git.** The `WorkspaceHost` move of `gitChanges`, checkpoints, and the git users in review providers. Changes tab, diffs, commit, push, rebase, branch summaries, and checkpoints for remote worktrees. | L | Yes: review and ship the work of a remote agent |
-| 3 | **Files.** File explorer, editor (read and write), search, file watch (recursive `fs.watch` on Linux, Node 20 and newer), media files through `files/readRange`. | M | Yes |
+| 3 | **Done.** **Files.** File explorer, editor (read and write), search, file watch (one `fs.watch` for each folder), media files through `files/readRange`. | M | Yes |
 | 4 | **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
 | 5 | **Done.** **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
 | 6 | **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
 
 [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md) gives the status and the order of the phases at a high level.
 
-Phase 1 is the smallest useful slice. Until the later phases, a remote worktree shows "Not available for remote
-worktrees yet" in the Files tab. The Changes tab (until phase 2) and the chat view of an agent tab (until phase 5) showed
-it too.
+Phase 1 is the smallest useful slice. Until the later phases, a remote worktree showed "Not available for remote
+worktrees yet" in the Changes tab (until phase 2), in the chat view of an agent tab (until phase 5), and in the Files tab
+(until phase 3).
 
 ### Phase 1 (done)
 
@@ -1058,10 +1060,56 @@ Differences from the design above:
   `ssh` process on the host of the target worktree.
 - The PR groups now find the clones on the hosts. The Review view, the review checkouts, and `ask_agent` with only a
   repository still use the clones on the Mac.
-- The plan chat still reads only the repositories of the Mac (`localPromptRepos`). It waits for phase 3.
+- The plan chat still reads only the repositories of the Mac (`localPromptRepos`). Phase 3 did not change this.
 - The browser tools use the browser of the app on the Mac. A server on `localhost` of the host is not reachable from
   that browser. Port forwarding is not in a phase yet.
 - An agent tab that started before phase 5 has no MCP config. It must start again to get the tools.
+
+### Phase 3 (done)
+
+Phase 3 came after phase 5. It shipped in four pull requests:
+
+1. The `files` group of `WorkspaceHost`, with the local file service and the local watch behind it (#382).
+2. The `files/` methods and the file watch of the runtime, and the proxies of `SshWorkspaceHost` (#383).
+3. The Files tab, the editor, the media files, and the `file.*` operations for remote worktrees (#384).
+4. The user guide, the architecture notes, and the manual tests.
+
+Differences from the design above:
+
+- The host does not use the recursive `fs.watch`. On Linux, the recursive watch of Node 24 throws an uncaught `ENOSPC`
+  error when a new folder comes after the inotify limit, and the daemon must not stop. `FileWatchService`
+  (`src/main/host-runtime/file-watch.ts`) uses one `fs.watch` for each folder. It skips `.git`, `node_modules`,
+  and the folders that git ignores.
+- The daemon uses at most half of `fs.inotify.max_user_watches` for all its trees. At that limit, a tree keeps its
+  watches. When the system has no free watch, the tree stops half of its watches, so other programs can add watches. The
+  watch polls the open folders without a watch each 2 seconds, at most 200 folders for each root. The open folders are the
+  folders that the app listed. The event has a `warning` with the command that raises the limit, and the Files tab shows
+  it. The warning stays until the watch of the root starts again.
+- The host does not run `readExternal` (a file outside the worktree) and `copyIn` (files of the Mac). They reject with
+  `REMOTE_NOT_AVAILABLE`.
+- A save on a host uses a new method, `files/saveFile`. It compares the SHA-256 of the file with the text that the editor
+  read, and writes only when they are the same. Else the editor shows a conflict. A save of a local file does not have
+  this check, as before.
+- `delete` on a host moves the files to `~/.shipwarden/host/trash`, as `discard` does.
+- `files/readRange` reads at most 8 MiB for each call and gives base64. The `shipwarden-file:` handler reads 128 KiB
+  first, so the result comes on the main channel. It then reads parts of 2 MiB, only when the page needs them.
+- A result of `files/` larger than 256 KiB goes through a bulk file, as the results of `git/` do.
+- After a reconnect, the app watches the roots again. The change event has the new field `full`, and the page reads the
+  open folders and the open files again, because the watch was off. The page also gets `full` when the first watch of a
+  root ends, because a change before that can give no event.
+- The page keeps the folders and the file information of a remote worktree in the TanStack Query cache. An event reads
+  only the folders that changed. An offline host shows this data.
+- The status of a remote worktree still loads each 8 seconds. An event of the file watch loads it at once. The app
+  watches a worktree only while the Files tab or a file of the worktree is open.
+- The Finder, the external editors, the default app, and a drop from the Finder are not available for a remote worktree.
+- The design had no operations for files. Phase 3 adds `file.list`, `file.read`, `file.search`, `file.write`,
+  `file.create`, `file.move`, and `file.delete`, for local and remote worktrees. A request from a host can use only the
+  worktrees of that host.
+- `REMOTE_PROTOCOL` stays 2, because the new methods change no other method.
+- The transcript readers keep the `agentFiles/` group. The two groups have different allow lists: the data folders of the
+  agents, and the worktree root of the call.
+- The plan chat still reads only the repositories of the Mac. The chat agent runs on the Mac and reads local folders, so
+  it cannot use the `files/` group.
 
 ### Test strategy
 
@@ -1098,7 +1146,7 @@ Differences from the design above:
 | node-pty on Linux | The addon does not load on an old or unusual host | Build with glibc 2.28. The preflight check reads the glibc version and refuses older hosts with a clear message. |
 | logind stops the `setsid` daemon at logout | Agents stop overnight | The preflight warning with the `loginctl enable-linger` command. |
 | Latency | File views and diffs feel slow on a far host | Keep the TanStack Query cache in the page. Batch reads. Move the file watch events, not file polls. |
-| The inotify watch limit on Linux | The file watch fails on a large repository | The runtime skips the folders that git ignores and uses at most half of the watches of the user. When it cannot get more watches, it polls the open folders and tells the user to raise `fs.inotify.max_user_watches`. |
+| The inotify watch limit on Linux | The file watch fails on a large repository | The runtime skips the folders that git ignores and uses at most half of the watches of the user. When it cannot get more watches, it polls the open folders that have no watch, and the Files tab tells the user to raise `fs.inotify.max_user_watches`. |
 | Path strings everywhere | A `sw-ssh://` path reaches a local `fs` call | A lint rule or a runtime guard in `LocalWorkspaceHost` that throws for a `sw-ssh://` path. |
 | Corporate bastions with a second factor | Reconnects ask for a code each time | `ControlPersist=10m` keeps the master. "Connect in terminal" for the code. |
 | The download of the runtime through a work VPN | The download fails | Use `TrustedCertificates`. Allow a manual install from a file. |

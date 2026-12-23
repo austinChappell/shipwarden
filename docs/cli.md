@@ -221,6 +221,10 @@ branch, or a name. See [remote-hosts.md](remote-hosts.md).
   wait continues after the reconnect or ends at the timeout.
 - The `pr` and `review` commands, and `task pr link` without a pull request, work for a remote repository or worktree.
   ShipWarden reads the branch and the remote URL on the host, and calls the code host API from the Mac.
+- The `file` commands work for a remote worktree, and need a connected host. A path is relative to the worktree.
+  `file read` and `file write` use only text files, up to 5 MB. `file delete` moves the file to `~/.shipwarden/host/trash`
+  on the host for 7 days. On an SSH host, the `file` commands can use only the worktrees of that host. See
+  [remote-hosts.md](remote-hosts.md#files-on-the-host).
 - The CLI has no commit, push, or rebase command. The Changes tab of a remote worktree runs these on the host. A push
   on the host uses the git login of the host. See [remote-hosts.md](remote-hosts.md#the-git-login-of-the-host).
 - The `chat` commands refuse a plan whose repositories are all remote with "Not available for remote worktrees yet".

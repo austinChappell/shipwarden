@@ -16,8 +16,8 @@ connection. The Mac does not need a fast link or a strong CPU.
 | 1 | Terminal-only remote worktrees | Done (#348 to #357) | L |
 | 2 | Git | Done (#363 to #367, and the docs) | L |
 | 5 | Agent tools | Done (#369 to #373, and the docs) | M |
-| 3 | Files | Next | M |
-| 4 | LSP | Later | M |
+| 3 | Files | Done (#382 to #384, and the docs) | M |
+| 4 | LSP | Next | M |
 | 6 | Background work | Later | M |
 
 Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks.
@@ -62,11 +62,19 @@ session, else to the newest connected app.
 The plan chat, the Review view, and `ask_agent` with only a repository still use the clones on the Mac. The browser
 tools cannot reach a server on the host. The details are in section 11 of the design.
 
-### Phase 3: files
+### Phase 3: files (done)
 
 - The file explorer, the editor, and the search for remote worktrees.
 - File watch on the host.
-- Media files (images and PDFs) from the host.
+- Media files (images, PDFs, audio, and video) from the host.
+- The `file.*` operations for the CLI and the MCP server, for local and remote worktrees.
+
+With phase 3, the user can read, edit, and search the files of a remote worktree in the app.
+
+Differences from the plan: the host uses one watch for each folder, not a recursive watch. A save on a host checks that
+the file did not change after the editor read it. The Finder, the external editors, and a drop from the Finder do not
+work for a remote file. The plan chat still reads only the repositories of the Mac. The details are in section 11 of the
+design.
 
 ### Phase 4: LSP
 
@@ -119,11 +127,23 @@ Test phase 5 on a real host:
 
 The checklist is in the pull request of phase 5 step 6.
 
+## Before phase 4
+
+Test phase 3 on a real host:
+
+- An edit of a file on a far host.
+- A large repository with many folders, also at the inotify limit.
+- An image from the host.
+- A save while an agent changes the same file.
+
+The checklist is in the pull request of phase 3 step 4.
+
 ## After the phases
 
 These items are not in a phase yet:
 
 - **macOS hosts**, for example a Mac mini. They need the launchd code and a separate `cli.json` path.
+- **The plan chat** with the files of a repository on a host. The chat agent runs on the Mac and reads local folders.
 - **Usage of the logins on the host** in the usage view.
 - **Port forwarding**, so the browser tools reach a server that an agent starts on the host.
 - **Teams.** Each SSH user gets a separate runtime today. A shared server for a team needs more work: a headless core
