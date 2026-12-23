@@ -55,6 +55,7 @@ function fakeFileService() {
         searchContents: vi.fn(async () => ({ matches: [], truncated: false })),
         info: vi.fn(async () => ({ kind: 'text', size: 0 })),
         readFile: vi.fn(async () => 'text'),
+        readRange: vi.fn(async () => Buffer.alloc(0)),
         readExternal: vi.fn(async () => 'text'),
         writeFile: vi.fn(async () => undefined),
         createFile: vi.fn(async () => undefined),

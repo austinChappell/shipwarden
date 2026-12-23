@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from '@shared/hosts';
 import type { AgentUpdate } from '@shared/agents';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
+import type { FilesChangedEvent } from '@shared/files';
+import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
 import { runMcpShim } from '../host-runtime/mcp-shim';
@@ -23,6 +25,7 @@ import { startRuntimeDaemon } from '../host-runtime/daemon';
 import {
     CHANGES_METHODS,
     CHECKPOINT_METHODS,
+    FILE_METHODS,
     RELAY_NOT_CONNECTED,
     relaySocketPath,
     runtimePaths,
@@ -41,8 +44,10 @@ import { sshTransport, type HostChannel, type HostTransport } from './ssh-channe
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
 import { listSocketsScript, parseSockets } from './outdated-daemon';
 import {
+    bulkParamsRequest,
     changesProxy,
     checkpointProxy,
+    filesProxy,
     hostAsk,
     hostAskScript,
     hostAskStopScript,
@@ -88,6 +93,20 @@ function relay(socketPath: string, line: unknown): Promise<unknown> {
         socket.on('error', reject);
         socket.write(`${JSON.stringify(line)}\n`);
     });
+}
+
+/**
+ * Writes a file again each 200 ms until the test is true. On macOS, FSEvents can miss a change just after a watch
+ * starts, mostly on a busy machine. Linux hosts use inotify, which does not have this delay.
+ */
+async function writeUntil(file: string, test: () => boolean, timeout = 10_000): Promise<void> {
+    const deadline = Date.now() + timeout;
+    for (let index = 0; !test(); index++) {
+        if (Date.now() > deadline) throw new Error(`No change of ${file} came in time.`);
+        writeFileSync(file, `change ${index}\n`);
+        const next = Date.now() + 200;
+        while (!test() && Date.now() < next) await new Promise(resolve => setTimeout(resolve, 20));
+    }
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -223,6 +242,66 @@ describe('the git changes and checkpoint proxies', () => {
         expect((await checkpoints.rewind('/home/me/app', 'r', { reset: false })).checkpoint.worktree).toBe('sw-ssh://h1/home/me/app');
         expect(await checkpoints.removeWorktree('sw-ssh://h1/home/me', 'sw-ssh://h1/home/me/app')).toBe(2);
         expect(calls.map(([, params]) => params)).toEqual([['/home/me/app'], ['/home/me/app', 'r', { reset: false }], ['/home/me', '/home/me/app']]);
+    });
+
+    it('sends files/<method> with the root on the host, gives the bytes of readRange, and has no readExternal or copyIn', async () => {
+        const calls: [string, unknown[]][] = [];
+        const files = filesProxy(
+            async (method, params) => {
+                calls.push([method, params]);
+                if (method === 'files/readRange') return { value: Buffer.from('abc').toString('base64') };
+                return method === 'files/readFile' ? { value: 'text' } : {};
+            },
+            noBulk,
+            H1_PATHS
+        );
+        expect(Object.keys(files).sort()).toEqual([...FILE_METHODS, 'copyIn', 'readExternal'].sort());
+        expect(await files.readFile('sw-ssh://h1/home/me/app', 'a.ts')).toBe('text');
+        expect((await files.readRange('/home/me/app', 'a.png', 0, 3)).toString('utf8')).toBe('abc');
+        // An undefined argument goes as null, and the host then uses the default value.
+        expect(await files.searchContents('sw-ssh://h1/home/me/app', 'x', undefined)).toBeUndefined();
+        expect(calls).toEqual([
+            ['files/readFile', ['/home/me/app', 'a.ts']],
+            ['files/readRange', ['/home/me/app', 'a.png', 0, 3]],
+            ['files/searchContents', ['/home/me/app', 'x', null]]
+        ]);
+        await expect(files.readExternal('/etc/hosts')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+        await expect(files.copyIn('/home/me/app', ['/Users/me/a.png'], '')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+    });
+
+    it('sends large params through a bulk file, and keeps the order of the saves of one file', async () => {
+        const calls: [string, unknown[]][] = [];
+        const uploads: { id: string; json: string; finish: () => void; fail: (error: Error) => void }[] = [];
+        const request = bulkParamsRequest(
+            async (method, params) => {
+                calls.push([method, params]);
+                return {};
+            },
+            (id, json) => new Promise<void>((resolve, reject) => uploads.push({ id, json, finish: resolve, fail: reject })),
+            100
+        );
+        const large = ['/w', 'a.ts', 'é'.repeat(100)];
+        const first = request('files/writeFile', large);
+        const second = request('files/writeFile', ['/w', 'a.ts', 'new']);
+        // A different file does not wait.
+        await request('files/writeFile', ['/w', 'b.ts', 'b']);
+        expect(calls).toEqual([['files/writeFile', ['/w', 'b.ts', 'b']]]);
+        expect(JSON.parse(uploads[0].json)).toEqual(large);
+        uploads[0].finish();
+        await Promise.all([first, second]);
+        expect(calls.slice(1)).toEqual([
+            ['files/writeFile', [{ bulk: { id: uploads[0].id, bytes: Buffer.byteLength(uploads[0].json) } }]],
+            ['files/writeFile', ['/w', 'a.ts', 'new']]
+        ]);
+
+        // An upload that fails sends no request, and the next save continues.
+        const failed = request('files/writeFile', large);
+        const next = request('files/writeFile', ['/w', 'a.ts', 'next']);
+        uploads[1].fail(new Error('ssh failed'));
+        await expect(failed).rejects.toThrow('ssh failed');
+        await next;
+        expect(calls.length).toBe(4);
+        expect(calls[3][1]).toEqual(['/w', 'a.ts', 'next']);
     });
 
     it('reads a large result with readBulk, and refuses a result that is not valid', async () => {
@@ -471,10 +550,11 @@ interface Recorded {
     sessionLists: string[][];
     /** The data chunks and the replays in the order of the events, with their sequence numbers. */
     order: ['data' | 'replay', string, number][];
+    filesChanged: FilesChangedEvent[];
 }
 
 function recorder(): { events: TerminalEvents; recorded: Recorded } {
-    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [], sessionLists: [], order: [] };
+    const recorded: Recorded = { data: {}, exits: [], states: [], replays: [], hostStates: [], sessionLists: [], order: [], filesChanged: [] };
     return {
         recorded,
         events: {
@@ -547,7 +627,8 @@ describe('SshWorkspaceHost', () => {
                 recorded.order.push(['replay', id, replay.seq]);
             },
             onState: state => recorded.hostStates.push(state),
-            onSessions: sessions => recorded.sessionLists.push(sessions.map(session => session.id))
+            onSessions: sessions => recorded.sessionLists.push(sessions.map(session => session.id)),
+            onFilesChanged: event => recorded.filesChanged.push(event)
         });
         hosts.push(host);
         return { host, recorded };
@@ -793,6 +874,79 @@ describe('SshWorkspaceHost', () => {
         expect(reads.length).toBe(1);
         expect(reads[0].command).toMatch(/cat .*\/\.shipwarden\/host\/bulk\/[0-9a-f]{32}\.json/);
         expect(readdirSync(runtimePaths(link.home).bulk)).toEqual([]);
+    });
+
+    it('runs the files of a worktree on the host, reads a large file on a second ssh command, and watches the worktree', async () => {
+        const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [300, 200] });
+        const repo = join(link.home, 'repo');
+        mkdirSync(join(repo, 'src'), { recursive: true });
+        execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+        writeFileSync(join(repo, 'src', 'a.ts'), 'export const needle = 1;\n');
+        const big = 'x'.repeat(400_000);
+        writeFileSync(join(repo, 'big.txt'), big);
+        await host.start();
+        const uri = `sw-ssh://h1${repo}`;
+
+        expect((await host.files.listDirectory(uri, '')).map(entry => entry.path)).toEqual(['src', 'big.txt']);
+        expect(await host.files.readFile(uri, 'src/a.ts')).toBe('export const needle = 1;\n');
+        await host.files.writeFile(uri, 'src/b.ts', 'two\n');
+        expect(readFileSync(join(repo, 'src', 'b.ts'), 'utf8')).toBe('two\n');
+        expect((await host.files.searchContents(uri, 'NEEDLE')).matches).toEqual([{ path: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
+        expect((await host.files.readRange(uri, 'src/b.ts', 1, 2)).toString('utf8')).toBe('wo');
+        expect(await host.files.info(uri, 'big.txt')).toEqual({ size: 400_000, kind: 'text' });
+        await expect(host.files.readFile(uri, '../.shipwarden/host/token')).rejects.toThrow('outside the worktree');
+
+        // The contents of the big file come on a second ssh command, not on the main channel.
+        expect(await host.files.readFile(uri, 'big.txt')).toBe(big);
+        expect(link.runs.filter(run => run.command.includes('/bulk/')).length).toBe(1);
+        expect(readdirSync(runtimePaths(link.home).bulk)).toEqual([]);
+
+        // A large save goes to the host on a second ssh command too, and the runtime removes the bulk file.
+        const saved = 'é'.repeat(200_000);
+        await host.files.writeFile(uri, 'saved.txt', saved);
+        expect(readFileSync(join(repo, 'saved.txt'), 'utf8')).toBe(saved);
+        expect(link.runs.filter(run => run.command.includes('/bulk/') && run.input !== undefined).length).toBe(1);
+        expect(readdirSync(runtimePaths(link.home).bulk)).toEqual([]);
+        await expect(host.files.writeFile(uri, '../evil.txt', saved)).rejects.toThrow('outside the worktree');
+
+        // A change gives an event with the sw-ssh root. After a reconnect, the host watches the root again and tells the
+        // page to read the root again.
+        await host.files.watch(uri);
+        // A change before the end of the first walk gives no event, so the page reads all its files again.
+        expect(recorded.filesChanged).toContainEqual({ root: uri, directories: [''], full: true });
+        recorded.filesChanged.splice(0);
+        await writeUntil(join(repo, 'src', 'c.ts'), () => recorded.filesChanged.some(event => event.root === uri && event.directories.includes('src')));
+        link.channel.close();
+        await until(() => host.state === 'reconnecting');
+        await until(() => host.state === 'connected');
+        await until(() => recorded.filesChanged.some(event => event.root === uri && event.full === true));
+        recorded.filesChanged.splice(0);
+        await writeUntil(join(repo, 'src', 'd.ts'), () => recorded.filesChanged.some(event => event.directories.includes('src')));
+
+        // The last unwatch stops the watch on the host.
+        await host.files.unwatch(uri);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        recorded.filesChanged.splice(0);
+        writeFileSync(join(repo, 'src', 'e.ts'), 'e\n');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(recorded.filesChanged).toEqual([]);
+        await expect(host.files.watch(`sw-ssh://h1${join(link.home, 'missing')}`)).rejects.toThrow('is not a folder');
+    }, 20_000);
+
+    it('keeps the file watches when a new host replaces the host', async () => {
+        const first = makeHost();
+        const repo = join(link.home, 'repo');
+        mkdirSync(repo);
+        await first.host.start();
+        await first.host.files.watch(`sw-ssh://h1${repo}`);
+        const carryOver = first.host.handOff();
+        first.host.dispose();
+        const { host, recorded } = makeHost(FAST, undefined, true, carryOver);
+        await host.start();
+        // The first connect of the new host watches the root again and sends a change of the root.
+        await until(() => recorded.filesChanged.some(event => event.root === `sw-ssh://h1${repo}` && event.directories.includes('')));
+        recorded.filesChanged.splice(0);
+        await writeUntil(join(repo, 'a.txt'), () => recorded.filesChanged.some(event => event.directories.includes('')));
     });
 
     it('refuses the git changes while the host is not connected', async () => {

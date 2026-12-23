@@ -358,6 +358,11 @@ a big file), the daemon writes it to a 0600 file in `~/.shipwarden/host/bulk` an
 The app reads the file with a second `ssh` command (`cat` and then `rm`) and checks the size. The limit for one result
 is 64 MiB. The daemon refuses a larger result, and it removes a bulk file that the app did not read in 10 minutes.
 
+Large params go the same way. When the JSON of the params is larger than 256 KiB (a save of a big file), the app writes
+it to a file in the bulk folder with a second `ssh` command. The app then sends `{ bulk: { id, bytes } }` as the only
+param. The daemon checks the size, reads the file, and removes it. So a large save does not stop the terminal input and
+the `hello` ping. A later save of the same file waits for the upload.
+
 ### Reuse of the PTY host protocol
 
 `PtyHostServer` and `PtyHostClient` speak the same methods over a Unix socket today. The runtime keeps these methods
@@ -1092,7 +1097,7 @@ Differences from the design above:
 | node-pty on Linux | The addon does not load on an old or unusual host | Build with glibc 2.28. The preflight check reads the glibc version and refuses older hosts with a clear message. |
 | logind stops the `setsid` daemon at logout | Agents stop overnight | The preflight warning with the `loginctl enable-linger` command. |
 | Latency | File views and diffs feel slow on a far host | Keep the TanStack Query cache in the page. Batch reads. Move the file watch events, not file polls. |
-| The inotify watch limit on Linux | The file watch fails on a large repository | The runtime falls back to a poll of the open folders and tells the user to raise `fs.inotify.max_user_watches`. |
+| The inotify watch limit on Linux | The file watch fails on a large repository | The runtime skips the folders that git ignores and uses at most half of the watches of the user. When it cannot get more watches, it polls the open folders and tells the user to raise `fs.inotify.max_user_watches`. |
 | Path strings everywhere | A `sw-ssh://` path reaches a local `fs` call | A lint rule or a runtime guard in `LocalWorkspaceHost` that throws for a `sw-ssh://` path. |
 | Corporate bastions with a second factor | Reconnects ask for a code each time | `ControlPersist=10m` keeps the master. "Connect in terminal" for the code. |
 | The download of the runtime through a work VPN | The download fails | Use `TrustedCertificates`. Allow a manual install from a file. |

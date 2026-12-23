@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { posix } from 'path';
 import {
     createMessageConnection,
@@ -15,6 +15,7 @@ import type { CliResponse } from '@shared/cli';
 import type { CliRelayHost } from '../cli/cli-server';
 import type { CreateTerminalOptions, TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { WorktreeFiles } from '@shared/worktree-overlap';
+import type { FilesChangedEvent } from '@shared/files';
 import type { Worktree } from '@shared/worktrees';
 import { LOCAL_HOST, parseWorkspacePath, REMOTE_NOT_AVAILABLE, workspacePath } from '@shared/workspace-path';
 import {
@@ -27,7 +28,12 @@ import {
     changesMethod,
     CHECKPOINT_METHODS,
     checkpointMethod,
+    FILE_METHODS,
+    fileMethod,
+    FILES_CHANGED,
+    FileWatchMethods,
     MAX_RESULT_BYTES,
+    MAX_INLINE_RESULT_BYTES,
     maxSocketPathBytes,
     McpConfigMethods,
     RelayMethods,
@@ -37,6 +43,8 @@ import {
     type AgentFileChangedParams,
     type AgentFileEntry,
     type AgentFileStat,
+    type BulkParams,
+    type FilesChangedParams,
     type RelayCliParams,
     type RelayMcpParams,
     type RuntimeHello,
@@ -52,7 +60,6 @@ import type { HostChannel, HostTransport } from './ssh-channel';
 import type { TerminalRouter } from './terminal-router';
 import type { HostAgentFiles } from '../agents/agent-files';
 import { askAnswer, askScript, askTimeoutMessage, MAX_ASK_OUTPUT } from '../agents/ask-agent';
-import { FILE_PATHS } from './local-workspace-host';
 import type { HostAsk, HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees, WorkspaceHost } from './workspace-host';
 
 /** The time between two `hello` pings on a connected link. */
@@ -110,6 +117,8 @@ export interface HostCarryOver {
     everConnected: boolean;
     /** The transcript watches. The new host watches them on its first connect, and their stop functions act on it. */
     agentWatches?: AgentWatches;
+    /** The watched worktree roots on the host, with the number of watches of each root. The new host watches them on its first connect. */
+    fileWatches?: Map<string, number>;
 }
 
 /**
@@ -170,6 +179,11 @@ export interface SshWorkspaceHostOptions {
      * from. The signal aborts when the CLI goes away or when the link drops.
      */
     cli?(request: unknown, host: CliRelayHost, signal: AbortSignal): Promise<CliResponse>;
+    /**
+     * Called when files change in a watched worktree of the host (`files.watch`). The root is the `sw-ssh://` path of the
+     * worktree, as the page gave it. The main process sends the event to the page on `files:changed`.
+     */
+    onFilesChanged?(event: FilesChangedEvent): void;
 }
 
 /**
@@ -346,6 +360,52 @@ export async function remoteValue(result: unknown, readBulk: ReadBulk): Promise<
     return JSON.parse(await readBulk(id, bytes)) as unknown;
 }
 
+/** Writes a bulk file on the host. It gets the ID and the JSON text. */
+export type WriteBulk = (id: string, json: string) => Promise<void>;
+
+/**
+ * Returns a request function that sends large params through a bulk file (`BulkParams`). `writeBulk` writes the file with a
+ * second `ssh` command, so a save of a big file does not stop the terminal input and the ping on the main channel.
+ *
+ * A small request is faster than an upload. So a later call of the same method for the same first two params (the root and
+ * the file) waits for the upload. Else an old large save could replace a newer small save.
+ */
+export function bulkParamsRequest(
+    request: (method: string, params: unknown[]) => Promise<unknown>,
+    writeBulk: WriteBulk,
+    inlineBytes = MAX_INLINE_RESULT_BYTES
+): (method: string, params: unknown[]) => Promise<unknown> {
+    const uploads = new Map<string, Promise<unknown>>();
+    const sendLarge = async (method: string, json: string, bytes: number) => {
+        const id = randomBytes(16).toString('hex');
+        await writeBulk(id, json);
+        const reference: BulkParams = { bulk: { id, bytes } };
+        return request(method, [reference]);
+    };
+    return async (method, params) => {
+        const json = JSON.stringify(params);
+        const bytes = Buffer.byteLength(json);
+        const large = bytes > inlineBytes;
+        if (bytes > MAX_RESULT_BYTES) {
+            const mb = (count: number) => Math.ceil(count / (1024 * 1024));
+            throw new Error(`The data of ${method} is ${mb(bytes)} MB. The limit for one request is ${mb(MAX_RESULT_BYTES)} MB.`);
+        }
+        if (!large && uploads.size === 0) return request(method, params);
+        const key = JSON.stringify([method, params[0], params[1]]);
+        const before = uploads.get(key);
+        if (!large && !before) return request(method, params);
+        const send = () => (large ? sendLarge(method, json, bytes) : request(method, params));
+        // An error of the call before does not stop this call.
+        const call = before ? before.then(send, send) : send();
+        uploads.set(key, call);
+        try {
+            return await call;
+        } finally {
+            if (uploads.get(key) === call) uploads.delete(key);
+        }
+    };
+}
+
 /** Changes a path of the app to a path on the host, and a path on the host to a `sw-ssh://` path of the app. */
 export interface HostPaths {
     toHost(path: string): string;
@@ -427,9 +487,37 @@ export function checkpointProxy(request: (method: string, params: unknown[]) => 
 }
 
 /**
+ * Returns the file methods of a host, without the watches. A call sends `files/<method>` with the root on the host. The
+ * runtime runs the same `FileService` and has the same allow list (`FILE_METHODS`). A large result (a big file or many
+ * search matches) comes on a second `ssh` command, and large params (a save of a big file) go on one. `readRange` gets the bytes as base64. The host does not have
+ * `readExternal` (a file outside the worktree) and `copyIn` (files of the Mac): they reject with `REMOTE_NOT_AVAILABLE`.
+ */
+export function filesProxy(
+    request: (method: string, params: unknown[]) => Promise<unknown>,
+    readBulk: ReadBulk,
+    paths: Pick<HostPaths, 'toHost'>
+): Omit<HostFiles, 'watch' | 'unwatch'> {
+    const group = resultGroup<Record<string, (...params: unknown[]) => Promise<unknown>>, (typeof FILE_METHODS)[number]>(
+        FILE_METHODS,
+        fileMethod,
+        request,
+        readBulk,
+        (_name, params) => {
+            const [root, ...rest] = params;
+            return [typeof root === 'string' ? paths.toHost(root) : root, ...rest];
+        },
+        (name, value) => (name === 'readRange' ? Buffer.from(String(value), 'base64') : value)
+    );
+    return {
+        ...group,
+        ...unavailableGroup<Pick<HostFiles, 'readExternal' | 'copyIn'>>(['readExternal', 'copyIn'])
+    } as unknown as Omit<HostFiles, 'watch' | 'unwatch'>;
+}
+
+/**
  * The services of one SSH host (`docs/ssh-hosts-design.md`, sections 5, 6, and 8). The terminals, the worktrees, the git
  * changes, and the checkpoints use one JSON-RPC connection on the stdin and stdout of `ssh host swr connect`. Large data
- * (uploads, big diffs, and big file contents) uses a second `ssh` command on the same ControlMaster.
+ * (uploads, big diffs, and big file contents in both directions) uses a second `ssh` command on the same ControlMaster.
  *
  * The host watches the link: a `hello` ping each 30 seconds must get an answer in 10 seconds. When the link drops,
  * the host tries again after 1, 2, 4, 8, and 16 seconds, and then each 30 seconds. After a reconnect, it calls `list`,
@@ -446,8 +534,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     readonly changes: HostChanges;
     /** The checkpoints of the worktrees on the host. */
     readonly checkpoints: HostCheckpoints;
-    /** The files of the worktrees on the host. Each method rejects with `REMOTE_NOT_AVAILABLE` until the runtime has them. */
-    readonly files: HostFiles = unavailableGroup<HostFiles>(Object.keys(FILE_PATHS));
+    /** The files of the worktrees on the host: the explorer, the editor, the search, the media files, and the watches. */
+    readonly files: HostFiles;
     /** The files in the data folders of the agents on the host, for the transcript readers. */
     readonly agentFiles: HostAgentFiles;
     /** The questions of `ask_agent` to agents in the worktrees of the host. */
@@ -504,11 +592,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private readonly killed = new Set<string>();
     /** The transcript watches. The host watches them again after a reconnect. */
     private readonly agentWatches: AgentWatches;
+    /** The watched worktree roots on the host, with the number of watches of each root. */
+    private readonly fileWatches: Map<string, number>;
 
     constructor(private readonly options: SshWorkspaceHostOptions) {
         this.id = options.id;
         this.agentWatches = options.carryOver?.agentWatches ?? { files: new Map(), owner: this };
         this.agentWatches.owner = this;
+        this.fileWatches = options.carryOver?.fileWatches ?? new Map();
         this.timing = { ...DEFAULT_TIMING, ...options.timing };
         const { events } = options;
         // The same functions get the events of the current daemon and of the outdated daemons.
@@ -640,8 +731,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         const readBulk: ReadBulk = (id, bytes) => this.readBulk(id, bytes);
         const paths: HostPaths = { toHost: path => this.toHostPath(path), toApp: path => this.toAppPath(path) };
         this.worktrees = worktreeProxy(request);
-        this.changes = changesProxy(request, readBulk, paths);
-        this.checkpoints = checkpointProxy(request, readBulk, paths);
+        const bulkRequest = bulkParamsRequest(request, (id, json) => this.writeBulk(id, json));
+        this.changes = changesProxy(bulkRequest, readBulk, paths);
+        this.checkpoints = checkpointProxy(bulkRequest, readBulk, paths);
+        this.files = {
+            ...filesProxy(bulkRequest, readBulk, paths),
+            watch: async root => this.watchFiles(root),
+            unwatch: async root => this.unwatchFiles(root)
+        };
         this.agentFiles = {
             roots: () => {
                 if (!this.hello?.agentRoots) throw this.notConnected();
@@ -731,7 +828,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
             seqs: [...this.seqs],
             outdatedBuilds: [...this.outdatedBuilds],
             everConnected: this.everConnected,
-            agentWatches: this.agentWatches
+            agentWatches: this.agentWatches,
+            fileWatches: this.fileWatches
         };
     }
 
@@ -867,6 +965,70 @@ export class SshWorkspaceHost implements WorkspaceHost {
         }
     }
 
+    /**
+     * Watches a worktree root on the host. The first watch of a root sends `files/watch`. While the host is not connected,
+     * the function keeps the watch and returns. `rewatchFiles` then starts it after the connect.
+     *
+     * The page can read a file before the host watches its folder, and a change between them gives no event. So the page
+     * gets a full change after the walk of the host, and it reads the open folders and the open files again.
+     * @throws An `Error` when the runtime cannot watch the root, for example when the root is not a folder.
+     */
+    private async watchFiles(root: string): Promise<void> {
+        const hostPath = posix.normalize(this.toHostPath(root));
+        const count = this.fileWatches.get(hostPath) ?? 0;
+        this.fileWatches.set(hostPath, count + 1);
+        if (count > 0) return;
+        try {
+            await this.request(FileWatchMethods.watch, [hostPath]);
+        } catch (error) {
+            if (this.currentState !== 'connected') return;
+            this.unwatchFiles(root, false);
+            throw error;
+        }
+        if (this.fileWatches.has(hostPath)) this.sendFullChange(hostPath);
+    }
+
+    /** Tells the page that each file of a watched root can have a change. */
+    private sendFullChange(hostPath: string): void {
+        this.options.onFilesChanged?.({ root: this.toAppPath(hostPath), directories: [''], full: true });
+    }
+
+    /** Removes one watch of a root. The last watch of a root sends `files/unwatch` when the host is connected. */
+    private unwatchFiles(root: string, send = true): void {
+        const hostPath = posix.normalize(this.toHostPath(root));
+        const count = this.fileWatches.get(hostPath);
+        if (!count) return;
+        if (count > 1) {
+            this.fileWatches.set(hostPath, count - 1);
+            return;
+        }
+        this.fileWatches.delete(hostPath);
+        if (send && this.currentState === 'connected') void this.request(FileWatchMethods.unwatch, [hostPath]).catch(() => undefined);
+    }
+
+    /**
+     * Sends the watches of the worktree roots again on a new connection. The files can have changed while the link was
+     * down, so the page gets a full change and reads the open folders and the open files again.
+     */
+    private rewatchFiles(): void {
+        for (const hostPath of this.fileWatches.keys()) {
+            void this.request(FileWatchMethods.watch, [hostPath]).then(
+                () => this.sendFullChange(hostPath),
+                error => console.warn(`[hosts] No watch of ${hostPath} on "${this.options.name}": ${error instanceof Error ? error.message : String(error)}`)
+            );
+        }
+    }
+
+    /** Gives a change of a watched root to the app. The app drops a root that it does not watch. */
+    private filesChanged(params: FilesChangedParams | undefined): void {
+        const root = typeof params?.root === 'string' ? posix.normalize(params.root) : '';
+        if (!this.fileWatches.has(root) || !Array.isArray(params?.directories)) return;
+        const directories = params.directories.filter((item): item is string => typeof item === 'string');
+        const warning = typeof params.warning === 'string' ? params.warning : undefined;
+        if (warning) console.warn(`[hosts] ${this.options.name}: ${warning}`);
+        this.options.onFilesChanged?.({ root: this.toAppPath(root), directories, ...(warning ? { warning } : {}) });
+    }
+
     private agentFileChanged(params: AgentFileChangedParams | undefined): void {
         const file = typeof params?.file === 'string' ? params.file : '';
         this.agentWatches.files.get(file)?.forEach(listener => listener());
@@ -896,6 +1058,16 @@ export class SshWorkspaceHost implements WorkspaceHost {
             throw new Error(`The large result from "${this.options.name}" is not complete. Try again.`);
         }
         return result.stdout;
+    }
+
+    /**
+     * Writes the large params of a request to a bulk file on the host. The runtime reads the file and removes it.
+     * @throws An `Error` when the host is not connected, when `ssh` fails, or when the host cannot write the file.
+     */
+    private async writeBulk(id: string, json: string): Promise<void> {
+        const home = this.hello?.home;
+        if (!home || this.currentState !== 'connected') throw this.notConnected();
+        await this.upload(bulkFilePath(home, id), json);
     }
 
     private setState(state: HostConnectionState): void {
@@ -1154,6 +1326,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.setState('connected');
             this.schedulePing();
             this.rewatchAgentFiles();
+            this.rewatchFiles();
             await this.reconcile([...sessions, ...outdated], reconnect, seen);
             this.options.onSessions?.([...this.sessions.values()]);
         } catch (error) {
@@ -1232,6 +1405,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
      */
     private listenRelay(connection: MessageConnection): void {
         connection.onNotification(AGENT_FILE_CHANGED, (params: AgentFileChangedParams) => this.agentFileChanged(params));
+        connection.onNotification(FILES_CHANGED, (params: FilesChangedParams) => this.filesChanged(params));
         connection.onRequest(RelayMethods.mcp, (params: RelayMcpParams, cancel: CancellationToken) => this.relayMcp(params, cancel, connection));
         connection.onRequest(
             RelayMethods.cli,

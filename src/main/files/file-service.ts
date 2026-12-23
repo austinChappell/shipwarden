@@ -6,6 +6,8 @@ import { kindFromExtension, MAX_TEXT_FILE_SIZE, sniffKind, type FileInfo, type F
 
 /** ShipWarden does not open text files that are larger than this limit. */
 export const MAX_FILE_SIZE = MAX_TEXT_FILE_SIZE;
+/** The largest read of one `readRange` call. A media viewer reads a large file in parts. */
+export const MAX_RANGE_BYTES = 8 * 1024 * 1024;
 /** The number of bytes at the start of a file that the kind test reads. */
 const SNIFF_BYTES = 8000;
 const MAX_CONTENT_MATCHES = 500;
@@ -20,7 +22,8 @@ interface GitResult {
     code: number;
 }
 
-function git(cwd: string, args: string[], input?: string): Promise<GitResult> {
+/** Runs git in a folder. The result has the exit code. The Promise rejects when git cannot run. */
+export function git(cwd: string, args: string[], input?: string): Promise<GitResult> {
     return new Promise((resolve, reject) => {
         const child = execFile('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
             const code =
@@ -258,6 +261,37 @@ export class FileService {
             throw new Error(`The file "${file}" is a binary file. ShipWarden does not open it.`);
         }
         return buffer.toString('utf8');
+    }
+
+    /**
+     * Reads at most `length` bytes of a file from the byte `start`. A read after the end of the file gives fewer bytes.
+     * The viewers of media files on an SSH host use it. The real path of the file must be in the real path of the root,
+     * so a symbolic link cannot give a file outside the worktree.
+     * @throws An `Error` when the path is outside the root, when the path is not a file, or when the range is not valid.
+     */
+    async readRange(root: string, file: string, start: number, length: number): Promise<Buffer> {
+        if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0) {
+            throw new Error('The start and the length of the read must be integers that are 0 or more.');
+        }
+        if (length > MAX_RANGE_BYTES) {
+            throw new Error(`A read can have at most ${MAX_RANGE_BYTES} bytes. Read the file in smaller parts.`);
+        }
+        const absolute = resolveInside(root, file);
+        const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(absolute)]);
+        if (!isInside(realRoot, realFile)) {
+            throw new Error(`The path "${file}" is outside the worktree.`);
+        }
+        const handle = await fs.open(realFile, 'r');
+        try {
+            if (!(await handle.stat()).isFile()) {
+                throw new Error(`The path "${file}" is not a file.`);
+            }
+            const buffer = Buffer.alloc(length);
+            const { bytesRead } = await handle.read(buffer, 0, length, start);
+            return buffer.subarray(0, bytesRead);
+        } finally {
+            await handle.close();
+        }
     }
 
     /** Reads a text file at an absolute path. The same size and binary limits apply. */

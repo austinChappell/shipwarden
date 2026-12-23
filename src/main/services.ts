@@ -434,7 +434,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         cli: async (request, host, signal): Promise<CliResponse> => {
             if (!(await hostStore.get(host.id))?.settings.appTools) return { ok: false, error: { code: 'denied', message: appToolsOffText(host.name) } };
             return cli.relay(request, host, signal);
-        }
+        },
+        // The page gets the changes of a remote worktree as the changes of a local worktree, with the sw-ssh:// root.
+        onFilesChanged: event => window.send(IpcChannels.filesChanged, event)
     });
     hostSettings = new HostSettings({
         store: hostStore,
