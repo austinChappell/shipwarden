@@ -11,6 +11,7 @@ import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import type { FilesChangedEvent } from '@shared/files';
 import { textHash } from '../files/file-service';
 import { REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
+import type { LspTransport } from '../lsp/lsp-transport';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
 import { runMcpShim } from '../host-runtime/mcp-shim';
@@ -585,11 +586,19 @@ function fakeLocal(): LocalWorkspaceHost {
         worktrees: {} as HostWorktrees,
         changes: {} as HostChanges,
         checkpoints: {} as HostCheckpoints,
-        files: {} as HostFiles
+        files: {} as HostFiles,
+        lsp: {} as LspTransport
     });
 }
 
 describe('SshWorkspaceHost', () => {
+    it('has no language servers yet', async () => {
+        const host = new SshWorkspaceHost({ id: 'h1', name: 'devbox' } as ConstructorParameters<typeof SshWorkspaceHost>[0]);
+        await expect(host.lsp.resolve('go', '/home/me/app')).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+        const start = { root: '/home/me/app', command: { command: 'gopls', args: [] }, onStderr: () => undefined };
+        await expect(host.lsp.start(start)).rejects.toThrow(REMOTE_NOT_AVAILABLE);
+    });
+
     const link = new FakeLink();
     const hosts: SshWorkspaceHost[] = [];
 

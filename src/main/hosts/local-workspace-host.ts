@@ -2,6 +2,7 @@ import { isRemoteWorkspacePath, LOCAL_HOST } from '@shared/workspace-path';
 import type { FileWatcher } from '../files/file-watcher';
 import type { HostChanges, HostCheckpoints, HostFiles, HostTerminals, HostWorktrees, Remote, WorkspaceHost } from './workspace-host';
 import type { FileService } from '../files/file-service';
+import type { LspTransport } from '../lsp/lsp-transport';
 
 /**
  * For each method of a service, a function that returns the path arguments of a call. The guard checks only these
@@ -113,6 +114,12 @@ export const FILE_PATHS: PathArgs<HostFiles> = {
     unwatch: root => [root]
 };
 
+/** The path arguments of the language server methods. The environment and the arguments of a command are not paths of a worktree. */
+export const LSP_PATHS: PathArgs<LspTransport> = {
+    resolve: (_languageId, root) => [root],
+    start: options => [options.root]
+};
+
 /** Returns the files group of this Mac. It calls the file service and the file watcher with no change in behavior. */
 export function localFiles(files: Remote<FileService>, watcher: Pick<FileWatcher, 'start' | 'stop'>): HostFiles {
     return {
@@ -172,7 +179,7 @@ export function localOnly<T extends object>(target: T, group: string, paths: Par
 
 /**
  * The services of this Mac. It uses the PTY host client, the worktree service, the git changes service, the checkpoint
- * functions, and the files group (`localFiles`) of the app, with no change in behavior.
+ * functions, the files group (`localFiles`), and the language server transport of the app, with no change in behavior.
  */
 export class LocalWorkspaceHost implements WorkspaceHost {
     readonly id = LOCAL_HOST;
@@ -182,12 +189,21 @@ export class LocalWorkspaceHost implements WorkspaceHost {
     readonly changes: HostChanges;
     readonly checkpoints: HostCheckpoints;
     readonly files: HostFiles;
+    readonly lsp: LspTransport;
 
-    constructor(services: { terminals: HostTerminals; worktrees: HostWorktrees; changes: HostChanges; checkpoints: HostCheckpoints; files: HostFiles }) {
+    constructor(services: {
+        terminals: HostTerminals;
+        worktrees: HostWorktrees;
+        changes: HostChanges;
+        checkpoints: HostCheckpoints;
+        files: HostFiles;
+        lsp: LspTransport;
+    }) {
         this.terminals = localOnly(services.terminals, 'terminals', TERMINAL_PATHS, SYNC_TERMINAL_METHODS);
         this.worktrees = localOnly(services.worktrees, 'worktrees', WORKTREE_PATHS);
         this.changes = localOnly(services.changes, 'git changes', CHANGES_PATHS);
         this.checkpoints = localOnly(services.checkpoints, 'checkpoints', CHECKPOINT_PATHS);
         this.files = localOnly(services.files, 'files', FILE_PATHS);
+        this.lsp = localOnly(services.lsp, 'language servers', LSP_PATHS);
     }
 }
