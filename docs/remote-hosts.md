@@ -223,7 +223,8 @@ runtime, the worktrees, and the running agents stay on the host. To stop the age
 host. To remove the runtime, remove the folder `~/.shipwarden/host` on the host.
 
 ShipWarden also deletes the session text of the host from the search index of the Mac. The transcripts stay on the
-host.
+host. ShipWarden also removes the approvals of the host and the saved "owner/name" of its repositories. So a new host
+with the same name does not get them. Add the repositories of the new host to a project again.
 
 ## CLI and MCP tools
 

@@ -7,7 +7,7 @@ import { PassThrough } from 'stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from '@shared/hosts';
 import type { AgentUpdate } from '@shared/agents';
-import type { TerminalReplay } from '@shared/terminal';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { mcpStdioConfig } from '@shared/mcp';
 import { runBridge } from '../host-runtime/bridge';
 import { runMcpShim } from '../host-runtime/mcp-shim';
@@ -869,6 +869,67 @@ describe('SshWorkspaceHost', () => {
         await second.host.start();
         expect(second.recorded.sessionLists).toEqual([[session.id]]);
         expect(router.hostOf(session.id)).toBe(second.host);
+    });
+
+    it('drops the events and the list entries of sessions on the Mac or on a different host', async () => {
+        const router = new TerminalRouter(fakeLocal(), id => id === 'mac-1');
+        router.record('other-1', { id: 'h2' } as SshWorkspaceHost);
+        const { host, recorded } = makeHost(FAST, router);
+        await host.start();
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        const internals = host as unknown as {
+            hostEvents: TerminalEvents;
+            whileWaiting<T>(run: () => Promise<T>): Promise<T>;
+            remember(sessions: TerminalSession[]): TerminalSession[];
+            sessions: Map<string, TerminalSession>;
+        };
+        const events = internals.hostEvents;
+        const done = { state: 'done' as const, at: 1 };
+
+        // A changed runtime sends events with the IDs of a session on the Mac, of a session on a different host, and of
+        // an unknown session. The app gets none of them.
+        for (const id of ['mac-1', 'other-1', 'unknown']) {
+            events.agentState(id, done);
+            events.exit(id, 0);
+            events.data(id, 'x', 1);
+        }
+        expect(recorded.states.map(([id]) => id)).not.toContain('mac-1');
+        expect(recorded.exits).toEqual([]);
+        expect(Object.keys(recorded.data)).not.toContain('mac-1');
+        expect(recorded.states.some(([id]) => id === 'other-1' || id === 'unknown')).toBe(false);
+
+        // The events of a session of this host go to the app.
+        events.agentState(session.id, done);
+        expect(recorded.states).toContainEqual([session.id, done]);
+
+        // An event that comes before its session is known waits for the create, and then goes to the app.
+        const late = { ...session, id: 'late-1' };
+        await internals.whileWaiting(async () => {
+            events.agentState('late-1', done);
+            events.agentState('never-1', done);
+            expect(recorded.states.some(([id]) => id === 'late-1')).toBe(false);
+            internals.sessions.set('late-1', late);
+        });
+        expect(recorded.states).toContainEqual(['late-1', done]);
+        expect(recorded.states.some(([id]) => id === 'never-1')).toBe(false);
+
+        // A list of the host does not take a session of the Mac or of a different host.
+        const listed = internals.remember([
+            { ...session, id: 'mac-1' },
+            { ...session, id: 'other-1' },
+            { ...session, id: 'mine-1' }
+        ]);
+        expect(listed.map(item => item.id)).toEqual(['mine-1']);
+        expect(router.hostOf('other-1').id).toBe('h2');
+        expect(host.knownSession('mac-1')).toBeUndefined();
+    });
+
+    it('gives the exit of a killed session that comes after the kill', async () => {
+        const { host, recorded } = makeHost();
+        await host.start();
+        const session = await host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        await host.terminals.kill(session.id);
+        await until(() => recorded.exits.some(([id]) => id === session.id));
     });
 
     it('shows the sessions of a daemon of an older build as outdated, and sends their input to it', async () => {

@@ -11,6 +11,8 @@ export const MAX_AGENT_FILE_READ_BYTES = 8 * 1024 * 1024;
 export interface AgentFileApp {
     sendNotification(method: string, params: AgentFileChangedParams): Promise<void>;
     onClose(listener: () => void): unknown;
+    /** The server disposes a connection after an error. The connection then can send no close event. */
+    onDispose?(listener: () => void): unknown;
 }
 
 /** Returns the real path of a path. A missing path gives the real path of its nearest parent, with the rest of the path. */
@@ -39,6 +41,10 @@ export class AgentFilesService {
     private readonly watcher: TranscriptWatcher;
     /** The watched files of each app, with the number of watches of each file. */
     private readonly watches = new Map<AgentFileApp, Map<string, number>>();
+    /** The apps that have the close and dispose listeners. */
+    private readonly tracked = new WeakSet<AgentFileApp>();
+    /** The apps whose connection closed. A watch of such an app does not start. */
+    private readonly gone = new WeakSet<AgentFileApp>();
 
     constructor(readonly roots: AgentFileRoots) {
         this.allRoots = [...roots.claude, ...roots.codex];
@@ -94,15 +100,29 @@ export class AgentFilesService {
      * @throws An `Error` when the path is not a transcript in an agent data folder, or when the folder cannot be watched.
      */
     async watch(app: AgentFileApp, file: unknown): Promise<void> {
+        // The listeners come before the check, so a close during the check also stops the watch.
+        this.track(app);
         const checked = await this.check(file);
+        if (this.gone.has(app)) return;
         this.watcher.start(checked);
         let files = this.watches.get(app);
         if (!files) {
             files = new Map();
             this.watches.set(app, files);
-            app.onClose(() => this.stopApp(app));
         }
         files.set(checked, (files.get(checked) ?? 0) + 1);
+    }
+
+    /** Adds the close and dispose listeners of an app one time. */
+    private track(app: AgentFileApp): void {
+        if (this.tracked.has(app)) return;
+        this.tracked.add(app);
+        const stop = () => {
+            this.gone.add(app);
+            this.stopApp(app);
+        };
+        app.onClose(stop);
+        app.onDispose?.(stop);
     }
 
     /** Stops one watch of a transcript for an app. A file that the app does not watch does nothing. */
@@ -130,9 +150,22 @@ export class AgentFilesService {
         }
     }
 
+    /**
+     * Sends a change to each app that watches the file. A send to a closed connection can throw at once or fail later.
+     * In both cases the service stops the watches of that app, and the other apps still get the change.
+     */
     private changed(file: string): void {
-        for (const [app, files] of this.watches) {
-            if (files.has(file)) void app.sendNotification(AGENT_FILE_CHANGED, { file }).catch(() => undefined);
+        for (const [app, files] of [...this.watches]) {
+            if (!files.has(file)) continue;
+            const failed = () => {
+                this.gone.add(app);
+                this.stopApp(app);
+            };
+            try {
+                void app.sendNotification(AGENT_FILE_CHANGED, { file }).catch(failed);
+            } catch {
+                failed();
+            }
         }
     }
 

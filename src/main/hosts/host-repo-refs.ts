@@ -1,6 +1,6 @@
 import { sameRepoRef, type RepoRef } from '@shared/github';
 import type { KnownRemote } from '@shared/projects';
-import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, remoteHostOf } from '@shared/workspace-path';
 import { JsonStore } from '../tasks/json-store';
 
 type Saved = Record<string, RepoRef>;
@@ -111,6 +111,16 @@ export class HostRepoRefs {
             );
         }
         return saved;
+    }
+
+    /**
+     * Removes the saved repositories of all paths on a host. A new host can get the ID of a removed host, and it must not
+     * get the repositories of the removed host.
+     */
+    async removeHost(hostId: string): Promise<void> {
+        const saved = await this.store.get();
+        if (!Object.keys(saved).some(key => remoteHostOf(key) === hostId)) return;
+        await this.store.update(current => Object.fromEntries(Object.entries(current).filter(([key]) => remoteHostOf(key) !== hostId)));
     }
 
     /** Returns the saved repository on the code host of a repository on an SSH host, or undefined. */

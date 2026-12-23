@@ -122,4 +122,44 @@ describe('HostRepoRefs', () => {
         await expect(refs.check('sw-ssh://build-1/home/me/x', REMOTE)).rejects.toThrow('is not on a code host');
         expect(await refs.get(REMOTE)).toEqual({ owner: 'o', name: 'api' });
     });
+
+    it('removes the values of a removed host, of a repository that no project has, and of an add with a failed read', async () => {
+        const dir = await tempFolder();
+        let remote: RepoRef | null = { owner: 'o', name: 'api' };
+        const refs = new HostRepoRefs(join(dir, 'refs.json'), async () => {
+            if (!remote) throw new Error('The host is not connected.');
+            return remote;
+        });
+        const projects = new ProjectStore(
+            join(dir, 'projects.json'),
+            join(dir, 'state.json'),
+            async uri => uri,
+            (root, known) => refs.record(root, known),
+            root => refs.remove(root)
+        );
+        const other = 'sw-ssh://build-2/home/me/src/api';
+        const state = await projects.load();
+        const second = (await projects.create('Second')).projects.find(project => project.name === 'Second')?.id ?? '';
+        await projects.addRepo(state.activeId, REMOTE);
+        await projects.addRepo(second, REMOTE);
+        await projects.addRepo(state.activeId, other);
+
+        // The repository stays in the second project, so its value stays. Without a project, the value goes.
+        await projects.removeRepo(state.activeId, REMOTE);
+        expect(await refs.get(REMOTE)).toEqual({ owner: 'o', name: 'api' });
+        await projects.delete(second);
+        expect(await refs.get(REMOTE)).toBeUndefined();
+
+        // An add with a failed read does not keep the value of an old add.
+        await refs.record(REMOTE, { owner: 'old', name: 'repo' });
+        remote = null;
+        await refs.record(REMOTE);
+        expect(await refs.get(REMOTE)).toBeUndefined();
+
+        // The removal of a host removes only the values of that host.
+        await refs.record(REMOTE, { owner: 'o', name: 'api' });
+        await refs.removeHost('build-1');
+        expect(await refs.get(REMOTE)).toBeUndefined();
+        expect(await refs.get(other)).toEqual({ owner: 'o', name: 'api' });
+    });
 });

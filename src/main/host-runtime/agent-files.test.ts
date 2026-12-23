@@ -74,4 +74,54 @@ describe('AgentFilesService', () => {
         await new Promise(resolve => setTimeout(resolve, 200));
         expect([first.files.length, second.files.length]).toEqual(counts);
     });
+
+    it('stops the watches of an app whose connection closes during the check, or is disposed without a close', async () => {
+        const closing = fakeApp();
+        const watching = service.watch(closing, transcript);
+        closing.close();
+        await watching;
+
+        const disposeListeners: (() => void)[] = [];
+        const disposed = { ...fakeApp(), onDispose: (listener: () => void) => disposeListeners.push(listener) };
+        await service.watch(disposed, transcript);
+        disposeListeners.forEach(listener => listener());
+
+        const live = fakeApp();
+        await service.watch(live, transcript);
+        await fs.appendFile(transcript, '{"b":2}\n');
+        await until(() => live.files.length > 0);
+        expect(closing.files).toEqual([]);
+        expect(disposed.files).toEqual([]);
+    });
+
+    it('sends the change to the other apps when the send to a closed connection throws, and stops the closed one', async () => {
+        let sends = 0;
+        const broken: AgentFileApp = {
+            sendNotification: () => {
+                sends++;
+                throw new Error('The connection is disposed.');
+            },
+            onClose: () => undefined
+        };
+        const rejecting: AgentFileApp = {
+            sendNotification: async () => {
+                sends++;
+                throw new Error('The connection is closed.');
+            },
+            onClose: () => undefined
+        };
+        const live = fakeApp();
+        await service.watch(broken, transcript);
+        await service.watch(rejecting, transcript);
+        await service.watch(live, transcript);
+        await fs.appendFile(transcript, '{"b":2}\n');
+        await until(() => live.files.length > 0);
+        expect(sends).toBe(2);
+
+        // The failed apps have no watches now. Only the live app gets the next change.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        await fs.appendFile(transcript, '{"c":3}\n');
+        await until(() => live.files.length > 1);
+        expect(sends).toBe(2);
+    });
 });

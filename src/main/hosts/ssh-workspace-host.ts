@@ -61,6 +61,8 @@ export const RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 16_00
 export const STEADY_RETRY_MS = 30_000;
 /** The time for the `hello` and the `list` of a new channel. */
 const ATTACH_TIMEOUT_MS = 30_000;
+/** The most events of unknown sessions that the host holds while a create or a connect is in progress. */
+const MAX_EARLY_EVENTS = 2000;
 /**
  * The time for a `list` on a connected link. After it, the list gives the last known sessions. So a stalled link does
  * not stop the callers that also need the local sessions.
@@ -391,6 +393,16 @@ export class SshWorkspaceHost implements WorkspaceHost {
      * replay first, and then these chunks.
      */
     private held: Map<string, [string, number][]> | undefined;
+    /**
+     * The events of sessions that this host does not know yet. An event can arrive before `create` returns, or before the
+     * list of a connect. The host sends them when the session is known, and drops them when no create or connect is in
+     * progress.
+     */
+    private early: { id: string; send: () => void }[] = [];
+    /** The number of creates and connects in progress. */
+    private waits = 0;
+    /** The sessions that a `kill` removed. Their exit event can come after the kill, and the app still gets it. */
+    private readonly killed = new Set<string>();
     /** The transcript watches. The host watches them again after a reconnect. */
     private readonly agentWatches: AgentWatches;
 
@@ -401,7 +413,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         this.timing = { ...DEFAULT_TIMING, ...options.timing };
         const { events } = options;
         // The same functions get the events of the current daemon and of the outdated daemons.
-        const hostEvents: TerminalEvents = {
+        const deliver: TerminalEvents = {
             data: (id, data, seq) => {
                 const held = this.held?.get(id);
                 if (held) {
@@ -440,6 +452,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
             },
             commandEnd: (id, exitCode) => events.commandEnd?.(id, exitCode)
         };
+        // A changed runtime can send events with the ID of a session of the Mac or of a different host. The app gets only
+        // the events of the sessions of this host.
+        const hostEvents: TerminalEvents = {
+            data: (id, data, seq) => this.gate(id, () => deliver.data(id, data, seq)),
+            exit: (id, exitCode) => {
+                if (this.killed.delete(id)) deliver.exit(id, exitCode);
+                else this.gate(id, () => deliver.exit(id, exitCode));
+            },
+            agentState: (id, update) => this.gate(id, () => deliver.agentState(id, update)),
+            commandEnd: (id, exitCode) => this.gate(id, () => deliver.commandEnd?.(id, exitCode))
+        };
         this.hostEvents = hostEvents;
         this.client = new PtyHostClient({
             // The label of the link in the log. The client opens no socket with the connect option.
@@ -459,9 +482,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 // the same login. Without forwarding, the session gets no key and no agent.
                 const { agentKey } = this.options;
                 const sessionEnv = agentKey ? { ...env, [AGENT_KEY_ENV]: agentKey } : env;
-                const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
-                this.sessions.set(session.id, session);
-                return session;
+                return this.whileWaiting(async () => {
+                    const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
+                    if (this.belongsToOther(session.id)) {
+                        throw new Error(`The host "${this.options.name}" gave the ID of a session that is not on this host.`);
+                    }
+                    this.sessions.set(session.id, session);
+                    return session;
+                });
             },
             list: () => this.listSessions(),
             replay: async id => {
@@ -471,6 +499,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
             kill: async id => {
                 if (this.currentState !== 'connected') throw this.notConnected();
                 await this.ownerOf(id).kill(id);
+                // An exit that came before the answer is in the session. Only a session without it waits for its exit.
+                if (this.sessions.get(id)?.exited === false) this.killed.add(id);
                 this.sessions.delete(id);
                 this.seqs.delete(id);
                 this.outdatedOwners.delete(id);
@@ -801,11 +831,12 @@ export class SshWorkspaceHost implements WorkspaceHost {
             this.sessions.clear();
             router?.forgetHost(this.id);
         }
-        sessions.forEach(session => {
+        const own = this.ownSessions(sessions);
+        own.forEach(session => {
             this.sessions.set(session.id, session);
             router?.record(session.id, this);
         });
-        return sessions;
+        return own;
     }
 
     /**
@@ -835,6 +866,48 @@ export class SshWorkspaceHost implements WorkspaceHost {
             )
         ]);
         return lists.flat();
+    }
+
+    /** Returns true when the session belongs to the Mac or to a different host. */
+    private belongsToOther(id: string): boolean {
+        return this.options.router?.belongsToOther(id, this.id) ?? false;
+    }
+
+    /** Returns the sessions of a list without the sessions that belong to the Mac or to a different host. */
+    private ownSessions(sessions: TerminalSession[]): TerminalSession[] {
+        return sessions.filter(session => {
+            if (!this.belongsToOther(session.id)) return true;
+            console.warn(`[hosts] "${this.options.name}" listed the session ${session.id} of a different host. The app ignores it.`);
+            return false;
+        });
+    }
+
+    /**
+     * Sends the event of a session of this host. The event of an unknown session waits while a create or a connect is in
+     * progress, because its session can come with the result. Otherwise the host drops it.
+     */
+    private gate(id: string, send: () => void): void {
+        if (this.sessions.has(id)) {
+            send();
+            return;
+        }
+        if (this.waits > 0 && this.early.length < MAX_EARLY_EVENTS) this.early.push({ id, send });
+    }
+
+    /** Runs a create or a connect. After it, the host sends the held events of the known sessions. */
+    private async whileWaiting<T>(run: () => Promise<T>): Promise<T> {
+        this.waits++;
+        try {
+            return await run();
+        } finally {
+            this.waits--;
+            const early = this.early;
+            this.early = [];
+            for (const event of early) {
+                if (this.sessions.has(event.id)) event.send();
+                else if (this.waits > 0) this.early.push(event);
+            }
+        }
     }
 
     /** Returns the client of the daemon that has the session. */
@@ -909,7 +982,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private connectNow(): Promise<void> {
         clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
-        this.connecting ??= this.tryConnect().finally(() => {
+        this.connecting ??= this.whileWaiting(() => this.tryConnect()).finally(() => {
             this.connecting = undefined;
         });
         return this.connecting;
@@ -1128,7 +1201,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
      */
     private async reconcile(sessions: TerminalSession[], reconnect: boolean, seen: ReadonlyMap<string, number>): Promise<void> {
         const before = new Map(this.sessions);
-        this.remember(sessions, true);
+        sessions = this.remember(sessions, true);
         if (!reconnect) return;
         const { events } = this.options;
         const now = new Map(sessions.map(session => [session.id, session]));

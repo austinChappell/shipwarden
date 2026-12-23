@@ -372,7 +372,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
      */
     const hostStore = new HostStore(join(userData, 'hosts.json'));
     const localHost = new LocalWorkspaceHost({ terminals: ptyHost, worktrees: localWorktrees, changes: gitChanges, checkpoints: checkpointApi });
-    const terminalRouter = new TerminalRouter(localHost);
+    const terminalRouter = new TerminalRouter(localHost, id => ptyHost.has(id));
     /** The runtime packages for the SSH hosts, from the GitHub release of this app version. */
     const hostRuntimes = new HostRuntimeStore({
         folder: join(userData, 'host-runtime'),
@@ -450,6 +450,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             // A new host can get the same ID. Its agents and its CLI must not get the approvals of the removed host.
             // The MCP host starts later in this function. A remove comes after the start.
             void mcp.approvals.revokeHost(id).catch(error => console.warn(`[mcp] The approvals of the host ${id} were not removed: ${String(error)}`));
+            // The trusted "owner/name" of the repositories of the host must not go to a new host with the same ID.
+            void hostRepoRefs
+                .removeHost(id)
+                .catch(error => console.warn(`[hosts] The saved repositories of the host ${id} were not removed: ${String(error)}`));
         },
         onChanged: list => window.send(IpcChannels.hostsChanged, list)
     });

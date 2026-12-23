@@ -9,7 +9,21 @@ import type { HostTerminals, WorkspaceHost } from './workspace-host';
 export class TerminalRouter {
     private readonly owners = new Map<string, WorkspaceHost>();
 
-    constructor(private readonly local: WorkspaceHost) {}
+    constructor(
+        private readonly local: WorkspaceHost,
+        /** Returns true when the session is a session of the local host. */
+        private readonly isLocal: (sessionId: string) => boolean = () => false
+    ) {}
+
+    /**
+     * Returns true when the session belongs to a host that is not `hostId`: a different SSH host, or the local host. A
+     * host must not give the events or the list entries of such a session.
+     */
+    belongsToOther(sessionId: string, hostId: string): boolean {
+        const owner = this.owners.get(sessionId);
+        if (owner) return owner.id !== hostId;
+        return hostId !== this.local.id && this.isLocal(sessionId);
+    }
 
     /** Returns the host of a session. */
     hostOf(sessionId: string): WorkspaceHost {
