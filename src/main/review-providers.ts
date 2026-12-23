@@ -158,8 +158,8 @@ export class ReviewProviders {
     /**
      * The git of the provider services. For a worktree on an SSH host, it reads the "origin" remote from the cache of
      * `remoteOf`, and runs the other commands with `git`. A process on the host can change the remote. So all services and
-     * the check of the repository (`HostRepos`) must use the same read, else a tool can use a repository that the user did
-     * not approve.
+     * the check of the repository (`HostRepoRefs.check`) must use the same read, else a tool can use a repository that is
+     * not the saved repository.
      */
     private readonly serviceGit: RunGit = (root, args) =>
         isRemoteWorkspacePath(root) && args.length === 3 && args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin'
