@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { useQueries, type UseQueryResult } from '@tanstack/react-query';
 import type { BranchSummary, RepoRef } from '@shared/github';
 import type { ViewRoute } from '@shared/nav-history';
-import type { HostCloneTarget, ProjectsState, PullRepoTarget } from '@shared/projects';
+import type { HostCloneTarget, KnownRemote, ProjectsState, PullRepoTarget } from '@shared/projects';
 import type { SplitGroups } from '@shared/panes';
 import type { Worktree } from '@shared/worktrees';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
@@ -228,11 +228,12 @@ export function useProjects(options: Options) {
     /**
      * Adds the repository of a folder to a project, without a dialog: a local path, or a `sw-ssh://` URI of a folder on
      * an SSH host. The "Add a folder on a host" dialog and the `project.repo.add` operation use it. Resolves the key of
-     * the new repository, or undefined when the project has it already. Throws the error of the main process.
+     * the new repository, or undefined when the project has it already. Throws the error of the main process. `known` is
+     * the repository on the code host that the approval of the operation showed.
      */
-    const addRepoFolder = async (projectId: string, folder: string): Promise<string | undefined> => {
+    const addRepoFolder = async (projectId: string, folder: string, known?: KnownRemote): Promise<string | undefined> => {
         const before = projects?.projects.find(item => item.id === projectId)?.repos ?? [];
-        const state = await api.projects.addRepo(projectId, folder);
+        const state = await api.projects.addRepo(projectId, folder, known);
         const added = (state.projects.find(item => item.id === projectId)?.repos ?? []).filter(repo => !before.includes(repo));
         setProjects(state);
         if (projectId === state.activeId && added.length > 0) {

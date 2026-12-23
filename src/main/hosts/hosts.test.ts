@@ -205,9 +205,11 @@ describe('HostStore', () => {
 
     it('keeps, replaces, and removes hosts', async () => {
         const store = new HostStore(file);
-        await store.save({ id: 'h1', alias: 'box', displayName: 'Box', architecture: 'x64', settings: { agentForwarding: false } });
-        await store.save({ id: 'h1', alias: 'box', displayName: 'Build box', settings: { agentForwarding: true } });
-        expect(await new HostStore(file).list()).toEqual([{ id: 'h1', alias: 'box', displayName: 'Build box', settings: { agentForwarding: true } }]);
+        await store.save({ id: 'h1', alias: 'box', displayName: 'Box', architecture: 'x64', settings: { agentForwarding: false, shipwardenCommand: false } });
+        await store.save({ id: 'h1', alias: 'box', displayName: 'Build box', settings: { agentForwarding: true, shipwardenCommand: false } });
+        expect(await new HostStore(file).list()).toEqual([
+            { id: 'h1', alias: 'box', displayName: 'Build box', settings: { agentForwarding: true, shipwardenCommand: false } }
+        ]);
         await store.remove('h1');
         expect(await new HostStore(file).list()).toEqual([]);
     });
@@ -223,12 +225,14 @@ describe('HostStore', () => {
                 ]
             })
         );
-        expect(await new HostStore(file).list()).toEqual([{ id: 'h3', alias: 'dev', displayName: 'dev', settings: { agentForwarding: false } }]);
+        expect(await new HostStore(file).list()).toEqual([
+            { id: 'h3', alias: 'dev', displayName: 'dev', settings: { agentForwarding: false, shipwardenCommand: false } }
+        ]);
     });
 
     it('keeps all changes of calls at the same time', async () => {
         const store = new HostStore(file);
-        const settings = { agentForwarding: false };
+        const settings = { agentForwarding: false, shipwardenCommand: false };
         await store.save({ id: 'h1', alias: 'one', displayName: 'One', settings });
         await store.save({ id: 'h2', alias: 'two', displayName: 'Two', settings });
         await Promise.all([
@@ -244,8 +248,8 @@ describe('HostStore', () => {
     });
 
     it('rejects a host that is not valid', async () => {
-        await expect(new HostStore(file).save({ id: 'local', alias: 'box', displayName: 'Box', settings: { agentForwarding: false } })).rejects.toThrow(
-            /not valid/
-        );
+        await expect(
+            new HostStore(file).save({ id: 'local', alias: 'box', displayName: 'Box', settings: { agentForwarding: false, shipwardenCommand: false } })
+        ).rejects.toThrow(/not valid/);
     });
 });

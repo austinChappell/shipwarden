@@ -101,7 +101,7 @@ import { SetupChecks } from './setup-checks';
 import { McpHost } from './mcp/mcp-host';
 import { worktreesFromSnapshot } from './mcp/worktree-list';
 import { isCliWriteAction, writeToolLabel } from '@shared/mcp';
-import { CLI_NAME, type CliPageRequest, type CliPageResult } from '@shared/cli';
+import { CLI_NAME, type CliPageRequest, type CliPageResult, type CliResponse } from '@shared/cli';
 import { CliActions } from './cli/cli-actions';
 import { OP_HANDLERS, OpsRunner } from './ops';
 import automationsReference from '../../docs/automations.md?raw';
@@ -145,15 +145,23 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const localWorktrees = new GitWorktreeService();
     // The worktree methods of the hosts come later in this function. The store calls them only after the start.
     // The review providers come later in this function. The store reads a remote only after the start.
-    const hostRepoRefs = new HostRepoRefs(join(userData, 'host-repo-refs.json'), root => reviewProviders.repoFor(root));
+    const hostRepoRefs = new HostRepoRefs({
+        file: join(userData, 'host-repo-refs.json'),
+        read: root => reviewProviders.repoFor(root),
+        forget: roots => reviewProviders.forgetRemotes(roots),
+        worktrees: async root => (await hostWorktrees.list(root)).map(item => item.path)
+    });
+    /** The main worktree of the repository of a folder on an SSH host, as a `sw-ssh://` URI. The host runs git. */
+    const hostRepoRoot = async (uri: string) => {
+        const list = await hostWorktrees.list(uri);
+        return list.find(item => item.isMain)?.path ?? list[0]?.path ?? uri;
+    };
     const projects = new ProjectStore(
         join(userData, 'projects.json'),
         join(userData, 'state.json'),
-        async uri => {
-            const list = await hostWorktrees.list(uri);
-            return list.find(item => item.isMain)?.path ?? list[0]?.path ?? uri;
-        },
-        (root, known) => hostRepoRefs.record(root, known)
+        hostRepoRoot,
+        (root, known) => hostRepoRefs.record(root, known),
+        root => hostRepoRefs.remove(root)
     );
     const files = new FileService(file => shell.trashItem(file));
 
@@ -406,8 +414,20 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
         mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal),
         // The `shipwarden` command on the hosts runs with the same handler as the local command. A write on a worktree
-        // that is not on the host asks at each call.
-        cli: (request, host, signal) => cli.relay(request, host, signal)
+        // that is not on the host asks at each call. The command of a host works only when Settings › Hosts permits it:
+        // the read commands ask nothing.
+        cli: async (request, host, signal): Promise<CliResponse> => {
+            if (!(await hostStore.get(host.id))?.settings.shipwardenCommand) {
+                return {
+                    ok: false,
+                    error: {
+                        code: 'denied',
+                        message: `The shipwarden command is off for the host "${host.name}". Ask the user to turn on "shipwarden command" for this host in Settings › Hosts of ShipWarden.`
+                    }
+                };
+            }
+            return cli.relay(request, host, signal);
+        }
     });
     hostSettings = new HostSettings({
         store: hostStore,
@@ -1010,6 +1030,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             worktrees: async () => worktreesFromSnapshot(await remoteSnapshot.build(), '', true),
             projects: async () => (await projects.get()).projects,
             hostRepoRef: repo => hostRepoRefs.get(repo),
+            hostRepoOf: async folder => {
+                const root = await hostRepoRoot(folder);
+                return { root, repo: await hostRepoRefs.readFresh(root), saved: await hostRepoRefs.get(root) };
+            },
             hosts: async () =>
                 (await hostSettings.list()).map(status => ({
                     id: status.config.id,

@@ -12,9 +12,9 @@ import {
     removeRepo,
     renameProject,
     setActiveProject,
+    type KnownRemote,
     type ProjectsState
 } from '@shared/projects';
-import type { RepoRef } from '@shared/github';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { JsonStore } from './tasks/json-store';
 
@@ -37,9 +37,11 @@ export class ProjectStore {
         private readonly remoteRoot?: (uri: string) => Promise<string>,
         /**
          * Saves the repository on the code host of a repository on an SSH host that a project gets. `known` is the
-         * repository of a clone. Requests from the host use the saved value (`HostRepoRefs`).
+         * repository that the user saw. Requests from the host use the saved value (`HostRepoRefs`).
          */
-        private readonly remoteAdded?: (root: string, known?: RepoRef) => Promise<void>
+        private readonly remoteAdded?: (root: string, known?: KnownRemote) => Promise<void>,
+        /** Removes the saved repository on the code host of a repository on an SSH host that no project has now. */
+        private readonly remoteRemoved?: (root: string) => Promise<void>
     ) {
         this.store = new JsonStore<Partial<ProjectsState>>(file, () => ({}));
     }
@@ -89,10 +91,10 @@ export class ProjectStore {
     /**
      * Adds the repository that contains the folder to a project. A folder that is not in a git repository goes into the
      * project as it is. A `sw-ssh://` folder is on an SSH host, and the host finds its repository. Throws an error when
-     * the path is not a folder, or when the host is not connected. `known` is the repository on the code host of a clone
-     * on an SSH host.
+     * the path is not a folder, or when the host is not connected. `known` is the repository on the code host of a folder
+     * on an SSH host that the user saw before the add.
      */
-    async addRepo(id: string, folder: string, known?: RepoRef): Promise<ProjectsState> {
+    async addRepo(id: string, folder: string, known?: KnownRemote): Promise<ProjectsState> {
         const remote = isRemoteWorkspacePath(folder);
         const root = remote ? await this.remoteRepoRoot(folder) : ((await mainWorktreeRoot(folder)) ?? (await plainFolder(folder)));
         if (remote) await this.remoteAdded?.(root, known);
@@ -105,7 +107,9 @@ export class ProjectStore {
     }
 
     async removeRepo(id: string, repo: string): Promise<ProjectsState> {
-        return this.save(removeRepo(await this.get(), id, repo));
+        const state = await this.save(removeRepo(await this.get(), id, repo));
+        if (isRemoteWorkspacePath(repo) && !state.projects.some(project => project.repos.includes(repo))) await this.remoteRemoved?.(repo);
+        return state;
     }
 
     async move(id: string, toIndex: number): Promise<ProjectsState> {

@@ -38,6 +38,8 @@ import type { UploadFile } from './screenshots/screenshot-upload';
  */
 export interface SourceHost {
     readonly kind: SourceHostKind;
+    /** Removes the cached remote of a worktree, so the next call reads the "origin" remote again. */
+    forgetRemote(root: string): void;
     /** Returns the branch, its pull request and the commit for checks. Returns null when the worktree has no remote of this host. */
     branchStatus(root: string): Promise<BranchStatus | null>;
     branchSummaries(root: string): Promise<Record<string, BranchSummary>>;
@@ -119,6 +121,9 @@ export class GitHubHost implements SourceHost {
         private readonly repoOf: (target: RepoTarget) => Promise<RepoRef>
     ) {}
 
+    forgetRemote(root: string) {
+        this.github.forgetRemote(root);
+    }
     branchStatus(root: string) {
         return this.github.branchStatus(root);
     }

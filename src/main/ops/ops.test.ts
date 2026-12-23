@@ -66,6 +66,8 @@ function plan(change: Partial<Plan> = {}): Plan {
 interface SetupOptions {
     /** The saved repositories on the code host of the project repositories on SSH hosts. */
     hostRepoRefs?: Record<string, RepoRef>;
+    /** The repository on the code host of the "origin" remote of a folder on a host. Null: not on a code host. */
+    hostRepo?: RepoRef | null;
     deny?: boolean;
     /** The saved scripts of /r/app. */
     scripts?: RepoScript[];
@@ -183,6 +185,11 @@ function setup(options: SetupOptions = {}) {
         // The snapshot has no worktrees of a host that is not connected.
         worktrees: async () => (options.remote && (options.hostState ?? 'connected') === 'connected' ? [...worktrees, ...remoteWorktrees] : worktrees),
         projects: async () => [{ id: 'p1', name: 'Shop', repos: options.repos ?? ['/r/app', '/r/api', ...(options.remote ? [REMOTE_REPO] : [])] }],
+        hostRepoOf: async folder => ({
+            root: folder,
+            repo: options.hostRepo === undefined ? { owner: 'o', name: 'web' } : options.hostRepo,
+            ...(options.hostRepoRefs?.[folder] ? { saved: options.hostRepoRefs[folder] } : {})
+        }),
         hostRepoRef: async repo => (options.hostRepoRefs ?? { [REMOTE_REPO]: { owner: 'o', name: 'app' } })[repo],
         hosts: async () => [
             {
@@ -574,10 +581,18 @@ describe('the core operations', () => {
         await runFromHost('project.repo.add', { folder: '/home/me/src/web', project: 'Shop' }, '');
         expect(approvals).toMatchObject([
             { worktree: REMOTE_WORKTREE, tool: 'cli_agent_start' },
-            { summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop"', once: true }
+            {
+                summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop". Its repository on the code host is o/web.',
+                once: true
+            }
         ]);
         expect(approvals[0].once).toBeUndefined();
-        expect(pages.at(-1)).toEqual({ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' });
+        expect(pages.at(-1)).toEqual({
+            action: 'project.repo.add',
+            projectId: 'p1',
+            folder: 'sw-ssh://build-1/home/me/src/web',
+            known: { repo: { owner: 'o', name: 'web' } }
+        });
     });
 
     it('sends a prompt from a host to the worktree of the session, and refuses a session of another worktree', async () => {
@@ -1908,9 +1923,31 @@ describe('remote repositories and worktrees', () => {
     it('adds a folder on an SSH host to a project through the page', async () => {
         const { run, approvals, pages } = setup();
         const result = await run('project.repo.add', { folder: '/home/me/src/web/', host: 'Build 1', project: 'Shop' });
-        expect(approvals).toMatchObject([{ summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop"' }]);
-        expect(pages).toEqual([{ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' }]);
+        expect(approvals).toMatchObject([
+            { summary: 'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop". Its repository on the code host is o/web.' }
+        ]);
+        // The add saves exactly the repository of the dialog. It does not read the remote on the host again.
+        expect(pages).toEqual([
+            { action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web', known: { repo: { owner: 'o', name: 'web' } } }
+        ]);
         expect(result).toMatchObject({ project: 'p1' });
+    });
+
+    it('shows the saved repository and the new repository when the remote of a host folder changed', async () => {
+        const web = 'sw-ssh://build-1/home/me/src/web';
+        const { run, approvals, pages } = setup({ hostRepoRefs: { [web]: { owner: 'o', name: 'web' } }, hostRepo: { owner: 'org', name: 'private' } });
+        await run('project.repo.add', { folder: web });
+        expect(approvals[0]).toMatchObject({
+            summary:
+                'Add the repository "sw-ssh://build-1/home/me/src/web" to the project "Shop". Its repository on the code host is org/private. ShipWarden saved o/web for this repository before. This approval replaces it with org/private.',
+            once: true
+        });
+        expect(pages[0]).toMatchObject({ known: { repo: { owner: 'org', name: 'private' }, replace: true } });
+        // A remote that is not on a code host saves nothing.
+        const none = setup({ hostRepo: null });
+        await none.run('project.repo.add', { folder: web });
+        expect(none.approvals[0].summary).toContain('Its "origin" remote is not on a code host.');
+        expect(none.pages[0]).toMatchObject({ known: { repo: null } });
     });
 
     it('adds a local folder or a sw-ssh:// URI without "host"', async () => {
@@ -1937,7 +1974,15 @@ describe('remote repositories and worktrees', () => {
         const result = await run('project.repo.clone', { repo: 'acme/web', host: 'Build 1', folder: '~/src/', project: 'Shop' });
         expect(approvals).toMatchObject([{ summary: 'Clone acme/web to ~/src/web on the host "Build 1" and add it to the project "Shop"' }]);
         expect(clones).toEqual([{ repo: 'acme/web', host: { host: 'build-1', folder: '~/src' } }]);
-        expect(pages).toEqual([{ action: 'project.repo.add', projectId: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' }]);
+        // The add gets the cloned repository. It does not read the remote on the host.
+        expect(pages).toEqual([
+            {
+                action: 'project.repo.add',
+                projectId: 'p1',
+                folder: 'sw-ssh://build-1/home/me/src/web',
+                known: { repo: { owner: 'acme', name: 'web' } }
+            }
+        ]);
         expect(result).toMatchObject({ project: 'p1', folder: 'sw-ssh://build-1/home/me/src/web' });
     });
 

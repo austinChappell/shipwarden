@@ -123,6 +123,11 @@ export interface OpsService {
      * the repository. It is undefined when ShipWarden has no saved value.
      */
     hostRepoRef(repo: string): Promise<RepoRef | undefined>;
+    /**
+     * Finds the repository of a folder on an SSH host: its main worktree, the repository on the code host of its "origin"
+     * remote (read without the cache, null when no code host knows it), and the saved repository (`hostRepoRef`).
+     */
+    hostRepoOf(folder: string): Promise<{ root: string; repo: RepoRef | null; saved?: RepoRef }>;
     /** The SSH hosts of Settings › Hosts, with the states of their connections. */
     hosts(): Promise<OpsHost[]>;
     /** The code folder of Settings › Worktrees. It is undefined when it is not set. */

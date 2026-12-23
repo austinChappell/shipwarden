@@ -243,8 +243,10 @@ See [cli.md](cli.md) and [mcp-server.md](mcp-server.md).
 
 ### What a connected host can read
 
-While ShipWarden is connected to a host, the agents on the host can use the `shipwarden` command and the ShipWarden
-MCP tools. A write asks you first. When it acts outside the host, it asks at each call. A read does not ask. So each
+While ShipWarden is connected to a host, the agents on the host can use the ShipWarden MCP tools. They can also use the
+`shipwarden` command when **shipwarden command** is on for the host in Settings › Hosts. This switch is on for a new
+host, and off for a host that you added before this version. When you turn it on, ShipWarden asks you to confirm. A
+write asks you first. When it acts outside the host, it asks at each call. A read does not ask. So each
 process on the host that can read `~/.shipwarden/cli.json` or the MCP config of an agent can read the data of
 ShipWarden without a dialog. This data includes:
 
@@ -258,14 +260,19 @@ ShipWarden without a dialog. This data includes:
 
   For a repository on a host, ShipWarden uses the "owner/name" that it saved when you added the repository to a
   project. It does not read the "origin" remote on the host again, because the host can change it. The write dialogs
-  show this "owner/name". If ShipWarden has no saved value, for example for a repository that you added before this
-  version, the command fails. Remove the repository from the project and add it again.
+  show this "owner/name". `project repo add` reads it before the dialog, shows it, and saves exactly that value. A
+  clone saves the repository that you cloned. When a repository already has a different saved value, only an add with
+  a dialog that shows the old and the new value changes it. If ShipWarden has no saved value, for example for a
+  repository that you added before this version, the command fails. Remove the repository from all projects and add it
+  again. When the remote of a worktree is different, the command fails. Set the remote back, and the next command reads
+  it again.
 - The chats of the plans (`chat get`) and the agent reviews of the pull requests (`review get`).
 - The full JSON of each automation (`automation get`). This includes a token that you typed directly into a web
   address or a header of an automation. The host gets `•••` for the value of each secret.
 
 The root user of the host can read these files too. Connect only a host that you trust with this data. Settings ›
-Hosts shows this notice too. A host that you added before this version gets this access at its next connect.
+Hosts shows this notice too. With **shipwarden command** off, the command on the host fails with a message that tells
+the agent to ask you.
 
 Do not type a token directly into an automation. Use a secret, for example `{{secret.CI_TOKEN}}` (see
 [automations.md](automations.md)). When the host saves an automation with `•••` as the value of a secret, the secret

@@ -152,6 +152,19 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
             return;
         await run(() => api.setAgentForwarding(config.id, on));
     };
+    const setCommand = async (on: boolean) => {
+        if (
+            on &&
+            !(await confirmDialog({
+                title: 'Turn on the shipwarden command?',
+                message:
+                    'Then each process on the host that can read ~/.shipwarden/cli.json can use the shipwarden command. A read asks nothing, so the host can read the data of all projects: the agents with their prompts and messages, the worktrees, the projects, the plans and their chats, the PR groups, the tasks, the pull requests of your projects, and the automations. A change asks you first.\n\nRoot on the host can use the command too while ShipWarden is connected. Turn this on only for a host that you trust.',
+                confirmLabel: 'Turn on'
+            }))
+        )
+            return;
+        await run(() => api.setShipwardenCommand(config.id, on));
+    };
     const connectInTerminal = () =>
         run(async () => {
             onLogin(await api.connectInTerminal(config.id));
@@ -218,6 +231,17 @@ function HostRow({ status, terminal, loginSession, onList, onLogin }: HostRowPro
                         checked={config.settings.agentForwarding}
                         title={config.settings.agentForwarding ? 'On' : 'Off'}
                         onChange={on => void setForwarding(on)}
+                    />
+                }
+            />
+            <SettingsRow
+                label="shipwarden command"
+                description="Agents and shells on the host can use the shipwarden command. A read asks nothing, so the host can read the data of all projects, for example the prompts of the agents, the tasks, and the chats. A change asks you first. It is off for a host that you added before this version."
+                control={
+                    <Switch
+                        checked={config.settings.shipwardenCommand}
+                        title={config.settings.shipwardenCommand ? 'On' : 'Off'}
+                        onChange={on => void setCommand(on)}
                     />
                 }
             />
@@ -299,7 +323,7 @@ export function HostsSettings({ terminal }: Props) {
             </SettingsGroup>
             <SettingsGroup
                 title="Hosts"
-                description="ShipWarden checks each host, and connects when the check is good. The agents continue to run on the host when this Mac sleeps. While a host is connected, the agents and the shipwarden command on the host can read the data of ShipWarden without a question, for example the agents, the plans, and the pull requests of your projects. A change asks you first. Connect only a host that you trust."
+                description="ShipWarden checks each host, and connects when the check is good. The agents continue to run on the host when this Mac sleeps. While a host is connected, the agents and the shipwarden command on the host can read the data of ShipWarden without a question: the agents with their prompts and messages, the worktrees, the projects, the plans and their chats, the PR groups, the tasks, the pull requests of your projects, and the automations. A change asks you first. Connect only a host that you trust."
                 card
             >
                 {listQuery.isSuccess && hosts.length === 0 && <div className="settings-row-description device-empty">No hosts yet. Add a host above.</div>}

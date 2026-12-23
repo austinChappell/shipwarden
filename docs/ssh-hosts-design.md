@@ -647,6 +647,11 @@ after the agent got the error, also when the user approves later.
   which runs `swr cli` with the full path. This folder has no other command. Each new session gets it at the start of
   its `PATH` (`remoteSessionEnv`). A login profile that sets the `PATH` again can remove it. The full path then still
   works. `shipwarden skill install` works on the host too: it writes the skill into `~/.claude/skills` of the host.
+- Each host has the setting `shipwardenCommand` (Settings › Hosts). The app answers a relayed CLI request only when it
+  is on. Else it answers `denied` with the reason. The read operations ask nothing and give the data of all projects,
+  so a host that the user added before this version gets the value false (`normalizeHostConfig`). A new host gets true
+  (`DEFAULT_HOST_SETTINGS`). The switch asks for a confirmation that names the data: the prompts and the messages of
+  the agents, the tasks, the chats, the pull requests, and the automations.
 - The runtime checks the token and sends the request without the token as `relay/cli` to the app. `CliHost.relay` in
   the app runs it with the same handler as a local request. `SshWorkspaceHost` changes the `cwd` of the request to the
   `sw-ssh://` path of the host (`relayedCliRequest`). A `cwd` that is not absolute becomes empty, so a host never gives
@@ -677,12 +682,21 @@ after the agent got the error, also when the user approves later.
 - The app uses the code host token of the Mac for the pull request calls. So a request from a host can use only a
   repository of a project. For a repository on a host, the app does not trust the "origin" remote: the host can change
   it. `HostRepoRefs` (`src/main/hosts/host-repo-refs.ts`) saves the repository on the code host when the user adds the
-  repository to a project (the remote at that time, or the repository of a clone). `projectRepoRef` gives this value
+  repository to a project. `project.repo.add` reads the remote without the cache before the approval
+  (`OpsService.hostRepoOf`), shows "owner/name" in the dialog, and sends exactly that value to the page and the store
+  (`KnownRemote`). `project.repo.clone` and a clone of the Review view send the cloned repository. An add without a
+  known value (the "Add a folder on an SSH host" dialog) reads the remote without the cache. A different value does
+  not replace a saved value, except with `KnownRemote.replace`: `project.repo.add` sets it only after a dialog that
+  shows the old and the new value, and that dialog asks at each call. When no project has the repository, the saved
+  value goes, so the user can add it again with a new remote. Each add removes the cached remotes of the repository and
+  its worktrees (`ReviewProviders.forgetRemotes`, also in each provider service). When `HostRepoRefs.check` finds a
+  different repository, it reads the remote of that worktree again before it fails, so a remote that the user set back
+  passes without a restart of the app. `projectRepoRef` gives this value
   for a request from a host. `placeOf` then sends the call to that `RepoRef`, not to the path, and its label is
   "owner/name", so each dialog names the repository that changes. With a worktree and no number, a branch status of a
   different repository fails. `checkHostRepo` applies the same rule to "owner/name" of `pr`, `group create`,
   `group pr add`, `task pr link`, and the pull requests of a plan. A repository without a saved value fails, and the
-  user must add it again.
+  user must remove it from all projects and add it again.
 - Automations and factories support only repositories on the Mac until phase 6. The store removes a `sw-ssh://`
   repository without an error, and an automation without repositories acts on all repositories. So the operations
   refuse a repository on a host before the approval (`checkLocalRepo`).

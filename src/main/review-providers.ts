@@ -693,6 +693,18 @@ export class ReviewProviders {
         return { kind: 'github', organization: parseGitHubRemote(url)?.owner };
     }
 
+    /**
+     * Removes the cached "origin" remote of the worktrees, in this class and in each provider service. The next call reads
+     * the remote again. Use it only when the user adds a repository, or when a check finds a different repository: the
+     * cache keeps the remote that the check of a host repository approved.
+     */
+    forgetRemotes(roots: readonly string[]): void {
+        for (const root of roots) {
+            this.remotes.delete(root);
+            for (const runtime of this.runtimes.values()) runtime.host.forgetRemote(root);
+        }
+    }
+
     private remoteOf(root: string): Promise<string> {
         let remote = this.remotes.get(root);
         if (!remote) {

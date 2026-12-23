@@ -8,6 +8,11 @@ export type HostArchitecture = 'x64' | 'arm64';
 export interface HostSettings {
     /** True to forward the SSH agent of this Mac to the host. It is off by default. */
     agentForwarding: boolean;
+    /**
+     * True to let the `shipwarden` command on the host send requests to the app. The read commands ask nothing, so the
+     * host can then read the data of all projects. It is on for a new host, and off for a host from an earlier version.
+     */
+    shipwardenCommand: boolean;
 }
 
 /** One SSH host in `<app data>/hosts.json` (`docs/ssh-hosts-design.md`, section 8). */
@@ -40,7 +45,7 @@ export const HOST_CONNECTION_STATE_LABELS: Record<HostConnectionState, string> =
     offline: 'Offline'
 };
 
-export const DEFAULT_HOST_SETTINGS: HostSettings = { agentForwarding: false };
+export const DEFAULT_HOST_SETTINGS: HostSettings = { agentForwarding: false, shipwardenCommand: true };
 
 /** Returns a valid host from a value of the file, or undefined when the value is not a valid host. */
 export function normalizeHostConfig(value: unknown): HostConfig | undefined {
@@ -54,7 +59,8 @@ export function normalizeHostConfig(value: unknown): HostConfig | undefined {
         alias: item.alias.trim(),
         displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : item.alias.trim(),
         ...(item.architecture === 'x64' || item.architecture === 'arm64' ? { architecture: item.architecture } : {}),
-        settings: { agentForwarding: settings.agentForwarding === true }
+        // A host from an earlier version has no value. Its command stays off until the user turns it on.
+        settings: { agentForwarding: settings.agentForwarding === true, shipwardenCommand: settings.shipwardenCommand === true }
     };
 }
 

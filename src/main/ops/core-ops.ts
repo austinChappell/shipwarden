@@ -3,8 +3,8 @@ import { choicesText } from '@shared/agent-dialog';
 import { manualTarget } from '@shared/automations';
 import type { CliPageResult, CliResult } from '@shared/cli';
 import { HOST_CONNECTION_STATE_LABELS, missingAgentError } from '@shared/hosts';
-import { parseRepoId, repoLabel, type RepoRef } from '@shared/github';
-import type { HostCloneTarget } from '@shared/projects';
+import { parseRepoId, repoLabel, sameRepoRef, type RepoRef } from '@shared/github';
+import type { HostCloneTarget, KnownRemote } from '@shared/projects';
 import { checkRepoRef } from '@shared/review-checkout';
 import type { TerminalSession } from '@shared/terminal';
 import { parseRepoInput } from '@shared/welcome';
@@ -194,8 +194,24 @@ export const CORE_OPS: Record<string, OpHandler> = {
         const folder = await folderOf(call);
         const project = await projectOf(call);
         if (project.repos.includes(folder)) throw new CliError('badRequest', `The project "${project.name}" has the repository "${folder}" already.`);
-        await call.approve(`Add the repository "${folder}" to the project "${project.name}"`);
-        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder })), project: project.id };
+        if (!isRemoteWorkspacePath(folder)) {
+            await call.approve(`Add the repository "${folder}" to the project "${project.name}"`);
+            return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder })), project: project.id };
+        }
+        // ShipWarden trusts the repository on the code host that the user sees here, for each later request from the host
+        // (`HostRepoRefs`). So it reads the remote before the approval, shows it, and saves exactly that value.
+        const { root, repo, saved } = await call.service.hostRepoOf(folder);
+        if (project.repos.includes(root)) throw new CliError('badRequest', `The project "${project.name}" has the repository "${root}" already.`);
+        const replace = !!saved && !!repo && !sameRepoRef(saved, repo);
+        const code = repo ? `Its repository on the code host is ${repoLabel(repo)}.` : 'Its "origin" remote is not on a code host.';
+        const change =
+            replace && saved && repo
+                ? ` ShipWarden saved ${repoLabel(saved)} for this repository before. This approval replaces it with ${repoLabel(repo)}.`
+                : '';
+        // A change of the saved repository asks at each call, also with a saved approval.
+        await call.approve(`Add the repository "${root}" to the project "${project.name}". ${code}${change}`, undefined, replace);
+        const known: KnownRemote = { repo, ...(replace ? { replace: true } : {}) };
+        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder, known })), project: project.id };
     },
 
     async 'project.repo.clone'(call) {
@@ -237,7 +253,13 @@ export const CORE_OPS: Record<string, OpHandler> = {
         if (project.repos.includes(root)) {
             return { message: `The project "${project.name}" has the repository "${root}" already.`, project: project.id, folder: root };
         }
-        return { ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder: root })), project: project.id, folder: root };
+        // The clone comes from the repository of the dialog. The add saves it, and does not read the remote on the host.
+        const known: KnownRemote | undefined = isRemoteWorkspacePath(root) ? { repo } : undefined;
+        return {
+            ...(await call.page({ action: 'project.repo.add', projectId: project.id, folder: root, ...(known ? { known } : {}) })),
+            project: project.id,
+            folder: root
+        };
     },
 
     async 'worktree.list'(call) {

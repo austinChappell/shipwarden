@@ -1211,14 +1211,14 @@ describe('SshHosts', () => {
                 run: async () => ({ code: 0, stdout: '', stderr: '' })
             })
         });
-        const config = { id: 'h1', alias: 'devbox', displayName: 'devbox', settings: { agentForwarding: false } };
+        const config = { id: 'h1', alias: 'devbox', displayName: 'devbox', settings: { agentForwarding: false, shipwardenCommand: false } };
         hosts.sync([config]);
         expect(hosts.list().map(host => host.id)).toEqual(['h1']);
         expect(watch).toHaveBeenCalledTimes(1);
         const first = hosts.get('h1');
         hosts.sync([{ ...config, displayName: 'Dev box' }]);
         expect(hosts.get('h1')).toBe(first);
-        hosts.sync([{ ...config, settings: { agentForwarding: true } }]);
+        hosts.sync([{ ...config, settings: { agentForwarding: true, shipwardenCommand: false } }]);
         expect(hosts.get('h1')).not.toBe(first);
         return until(() => opens.length >= 2).then(async () => {
             await until(() => hosts.get('h1')?.state === 'connecting' && opens.length === 2);

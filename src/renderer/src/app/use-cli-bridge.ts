@@ -4,6 +4,7 @@ import { branchMatches, manualTarget } from '@shared/automations';
 import type { CliPageRequest, CliPageResult } from '@shared/cli';
 import { applyPlanEdit } from '@shared/plan-edits';
 import { normalizePlan } from '@shared/plans';
+import type { KnownRemote } from '@shared/projects';
 import { pluralize } from '@shared/format';
 import { withPullRequest } from '@shared/pr-groups';
 import type { RepoScript } from '@shared/settings';
@@ -56,7 +57,7 @@ export interface CliBridgeActions extends Pick<PhoneStartActions, 'startTaskQuie
     /** Stops the agent of a terminal session and closes its tab. */
     stopAgent(session: TerminalSession): Promise<void>;
     /** Adds the repository of a folder to a project, as "Add a folder on a host" does. Resolves the new repository key. */
-    addRepoFolder(projectId: string, folder: string): Promise<string | undefined>;
+    addRepoFolder(projectId: string, folder: string, known?: KnownRemote): Promise<string | undefined>;
     /** Adds a script to a repository, or changes the script with the same ID. */
     saveScript(repoPath: string, script: RepoScript): Promise<void>;
     /** Links a new worktree to a task and moves the task to its start status. See `useWorktreeActions`. */
@@ -129,7 +130,7 @@ export async function runCliRequest(
             await actions.unlinkTask(request.worktreePath);
             return { message: `Removed the task link of ${request.worktreePath}.`, worktreePath: request.worktreePath };
         case 'project.repo.add': {
-            const repo = await actions.addRepoFolder(request.projectId, request.folder);
+            const repo = await actions.addRepoFolder(request.projectId, request.folder, request.known);
             return { message: repo ? `Added the repository ${repo}.` : `The project has the repository of ${request.folder} already.` };
         }
         case 'script.save':

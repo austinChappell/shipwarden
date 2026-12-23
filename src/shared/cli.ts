@@ -11,6 +11,7 @@ import type { SwarmStep } from './review-swarm';
 import { findOp } from './ops';
 import type { PlanEdit } from './plan-edits';
 import type { Plan, PromptRepo } from './plans';
+import type { KnownRemote } from './projects';
 import type { GroupPullRequest, PrGroup } from './pr-groups';
 import type { RemoteTaskChoice } from './remote';
 import type { RepoScript } from './settings';
@@ -151,8 +152,11 @@ export type CliPageRequest =
            */
           task?: { connectionId: string; pluginId: string; id: string; status?: string | null };
       }
-    /** Adds the repository of a folder to a project. `folder` is a local path or a `sw-ssh://` URI. */
-    | { action: 'project.repo.add'; projectId: string; folder: string }
+    /**
+     * Adds the repository of a folder to a project. `folder` is a local path or a `sw-ssh://` URI. `known` is the
+     * repository on the code host of a folder on an SSH host that the approval showed. The add saves exactly this value.
+     */
+    | { action: 'project.repo.add'; projectId: string; folder: string; known?: KnownRemote }
     /** Adds a script to a repository, or changes the script with the same ID. */
     | { action: 'script.save'; repoPath: string; script: RepoScript }
     | { action: 'worktree.remove'; repoPath: string; worktreePath: string; deleteBranch: boolean }

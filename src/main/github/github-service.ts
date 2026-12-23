@@ -79,6 +79,11 @@ export class GitHubService {
         return (await this.pullTarget(root))?.repo ?? null;
     }
 
+    /** Removes the cached pull request target of a worktree, so the next call reads the "origin" remote again. */
+    forgetRemote(root: string): void {
+        this.targets.delete(root);
+    }
+
     /** Returns the pull request target of the worktree. A failed lookup is not kept, so the next call tries again. */
     private pullTarget(root: string): Promise<PullTarget | null> {
         let target = this.targets.get(root);
