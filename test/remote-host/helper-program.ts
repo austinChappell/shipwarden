@@ -22,6 +22,7 @@ const helper = new HelperHosts({
     configFile,
     local: helperLocalHost({ list: async () => [], isConnected: () => false } as unknown as HostTerminals),
     isLocalSession: () => false,
+    allowed: async () => true,
     runtimes: new HostRuntimeStore({ folder: join(userData, 'host-runtime'), localFolder, version, ready: Promise.resolve(), token: async () => undefined }),
     events: { data: (id, data) => send({ type: 'data', id, data }), exit: () => undefined, agentState: () => undefined },
     log: message => console.log(`[helper] ${message}`),

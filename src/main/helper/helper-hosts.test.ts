@@ -42,7 +42,7 @@ describe('HelperHosts', () => {
     });
 
     /** Makes the helper hosts with a fake `ssh`. By default, a channel opens and never answers. */
-    function make(open?: () => Promise<never>) {
+    function make(open?: () => Promise<never>, allowed: () => Promise<boolean> = async () => true) {
         const opens: string[] = [];
         const closes: string[] = [];
         const targets: SshTarget[] = [];
@@ -51,6 +51,7 @@ describe('HelperHosts', () => {
             userData,
             local: helperLocalHost(terminals),
             isLocalSession: () => false,
+            allowed,
             runtimes: { get: () => Promise.reject(new Error('no runtime in this test')) },
             events: { data: () => undefined, exit: () => undefined, agentState: () => undefined },
             log: () => undefined,
@@ -94,6 +95,24 @@ describe('HelperHosts', () => {
         expect(helper.hosts.resolve('/Users/me/app').host.id).toBe('local');
         // The app reads the same install ID, so the runtime sees one app.
         expect(readFileSync(join(userData, 'install-id'), 'utf8').trim()).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('connects to no host until the user permits it, and reads the setting again after the app closes', async () => {
+        await new HostStore(join(userData, 'hosts.json')).save(host('h1'));
+        let permitted = false;
+        const allowed = vi.fn(async () => permitted);
+        const { helper, opens } = make(undefined, allowed);
+        helper.start();
+        await vi.waitFor(() => expect(allowed).toHaveBeenCalledTimes(1));
+        await wait(40);
+        expect(opens).toEqual([]);
+        expect(helper.hosts.all().map(item => item.id)).toEqual(['local']);
+
+        // The user opens the app and permits it.
+        helper.setAppConnected(true);
+        permitted = true;
+        helper.setAppConnected(false);
+        await vi.waitFor(() => expect(opens).toEqual(['h1']));
     });
 
     it('does not forward the SSH agent, also for a host with agent forwarding on', async () => {

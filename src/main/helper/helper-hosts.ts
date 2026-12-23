@@ -69,6 +69,11 @@ export interface HelperHostsOptions extends Pick<SshHostsOptions, 'configFile' |
     /** Returns true when the session is a session of this Mac. */
     isLocalSession(id: string): boolean;
     runtimes: Pick<HostRuntimeStore, 'get'>;
+    /**
+     * Returns true when the user permits the SSH connections of the helper (`RemoteSettings.connectHosts`). The helper
+     * calls it before each connect. Only the app changes the setting, and the helper connects only after the app closes.
+     */
+    allowed(): Promise<boolean>;
     /** The events of the sessions on the SSH hosts. */
     events: TerminalEvents;
     log(message: string): void;
@@ -110,7 +115,7 @@ export class HelperHosts {
         this.hosts = new WorkspaceHostRegistry(options.local, () => this.ssh.list(), router);
     }
 
-    /** Connects to the hosts after the handover time, when no app is connected then. */
+    /** Connects to the hosts after the handover time, when no app is connected then and the user permits it. */
     start(): void {
         this.started = true;
         this.schedule();
@@ -146,6 +151,7 @@ export class HelperHosts {
     }
 
     private async connect(): Promise<void> {
+        if (!(await this.options.allowed())) return;
         // Read the file again at each handover, because the app changes it.
         const configs = await new HostStore(join(this.options.userData, 'hosts.json')).list();
         // The app can connect, or the helper can stop, during the read.

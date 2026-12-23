@@ -175,6 +175,7 @@ const helperHosts = new HelperHosts({
     userData,
     local: localHost,
     isLocalSession: id => terminals.has(id),
+    allowed: async () => (await readSettings()).remote.connectHosts,
     runtimes: new HostRuntimeStore({
         folder: join(userData, 'host-runtime'),
         version,

@@ -2114,12 +2114,17 @@ default) runs the phone server in a background helper. The page asks before it t
 - **SSH hosts.** `HelperHosts` (`src/main/helper/helper-hosts.ts`) has a `WorkspaceHostRegistry` with the local host and an
   `SshWorkspaceHost` for each host of `hosts.json` with a known CPU type. No feature of the helper uses the SSH hosts yet:
   the phone, Slack, the automations, and the task queue see only the repositories of this Mac.
+  - **Permission.** The helper connects only when `settings.remote.connectHosts` is on. It reads the setting before each
+    connect. The dialog of `keepRunning` names the SSH connections and turns both settings on. A user who turned
+    `keepRunning` on before this setting existed did not agree, so the setting is off for that user. Settings › Mobile
+    then shows it as a switch with its own dialog.
   - **Owner.** `hostOwner` selects the process with the connection: the app while it is connected to the helper socket,
     else the helper. The helper closes its connections at the `hello` of the app, before it answers. It connects 30
     seconds after its start, or after the last app disconnects (`HOST_HANDOVER_MS`), and reads `hosts.json` again.
   - **App start.** `HostSettings.start` waits for `releaseHelperHosts` before the first connection. Else the app sees the
     helper as another app on a runtime of an older build, and does not show the sessions of that runtime. Without a
-    helper, there is no wait. With a helper that does not answer, the wait is 2 seconds.
+    helper, there is no wait. With a helper that does not answer, the wait is 2 seconds. When the helper closes its links
+    during the search for older runtimes, it also closes the link to the runtime that it is checking (`discoverOutdated`).
   - **Both connected.** Both processes can be connected to one runtime for a short time. Both then get the output and can
     send input. The helper sends `background` in `hello`, so the runtime sends the MCP messages and the CLI requests only
     to the app. While only the helper is connected, the agents get the "not connected" error.
