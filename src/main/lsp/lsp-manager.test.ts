@@ -5,7 +5,7 @@ import { SERVER_CRASHED, type LspServerCrash, type LspServerMessage } from '@sha
 import { LOCAL_HOST, parseWorkspacePath, REMOTE_NOT_AVAILABLE } from '@shared/workspace-path';
 import { unavailableGroup } from '../hosts/ssh-workspace-host';
 import type { WorkspaceHost } from '../hosts/workspace-host';
-import type { LspTransport } from './lsp-transport';
+import type { LspServerExit, LspTransport } from './lsp-transport';
 import type { ServerInstaller } from './server-install';
 
 // By default, a server that writes to stderr and stops with exit code 3 before it answers "initialize".
@@ -112,6 +112,30 @@ describe('LspManager', () => {
 
         expect(messages[0]).toMatchObject({ method: SERVER_CRASHED, params: { reason: 'exit code 4', output: 'it broke' } });
         expect(messages[1]).toEqual({ key: info!.key, method: 'shipwarden/serverExited', params: { code: 4 } });
+    });
+
+    it('does not report a crash when the app loses the link to the host of the server', async () => {
+        const messages: LspServerMessage[] = [];
+        const local = new LocalLspTransport();
+        let lose: () => void = () => undefined;
+        const lsp: LspTransport = {
+            resolve: async () => ({ command: process.execPath, args: ['-e', WORKING_SERVER] }),
+            start: async options => {
+                const process = await local.start(options);
+                const exit = new Promise<LspServerExit>(resolve => {
+                    lose = () => resolve({ code: null, signal: null, lost: 'ssh was killed.' });
+                });
+                return { ...process, exit };
+            }
+        };
+        const manager = new LspManager(message => messages.push(message), Promise.resolve(), {} as ServerInstaller, {
+            resolve: () => ({ host: hostWith(lsp), path: '/tmp' })
+        });
+        const info = await manager.ensure('sw-ssh://h1/tmp', 'ruby');
+        manager.notify(info!.key, 'exit', {});
+        lose();
+        await vi.waitFor(() => expect(messages).toHaveLength(1));
+        expect(messages[0]).toEqual({ key: 'ruby:sw-ssh://h1/tmp', method: 'shipwarden/serverExited', params: { code: null } });
     });
 
     it('does not start a local server for a worktree on an SSH host', async () => {

@@ -39,6 +39,14 @@ async function isExecutable(file: string): Promise<boolean> {
     }
 }
 
+/** The PATH that the resolvers use. Undefined: the PATH of this process. */
+let searchPath: string | undefined;
+
+/** Sets the PATH that the resolvers use. The runtime on an SSH host sets the PATH of the login shell. */
+export function setSearchPath(value: string | undefined): void {
+    searchPath = value;
+}
+
 /**
  * Finds a command in the PATH, like the `which` command.
  * A command with a slash is a path. It must be an executable file. A leading "~/" is the home folder.
@@ -48,7 +56,7 @@ export async function which(command: string): Promise<string | undefined> {
         const file = command.startsWith('~/') ? path.join(os.homedir(), command.slice(2)) : command;
         return path.isAbsolute(file) && (await isExecutable(file)) ? file : undefined;
     }
-    for (const folder of (process.env.PATH ?? '').split(':').filter(Boolean)) {
+    for (const folder of (searchPath ?? process.env.PATH ?? '').split(':').filter(Boolean)) {
         const candidate = path.join(folder, command);
         if (await isExecutable(candidate)) {
             return candidate;
@@ -198,7 +206,7 @@ interface Candidate extends ServerCommand {
 /** Returns true when the command exits with code 0 in 5 seconds. */
 function runsWithoutError(command: string, args: string[]): Promise<boolean> {
     return new Promise(resolve => {
-        execFile(command, args, { timeout: 5000 }, error => resolve(!error));
+        execFile(command, args, { timeout: 5000, ...(searchPath ? { env: { ...process.env, PATH: searchPath } } : {}) }, error => resolve(!error));
     });
 }
 

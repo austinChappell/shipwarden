@@ -51,6 +51,7 @@ import {
     fileMethod,
     FILES_CHANGED,
     FileWatchMethods,
+    LspMethods,
     McpConfigMethods,
     RELAY_NOT_CONNECTED,
     relaySocketPath,
@@ -157,6 +158,12 @@ describe('the allow lists of the method groups', () => {
     it('has each public method of FileService, except readExternal and copyIn', () => {
         const methods = publicMethods(FileService.prototype, '../files/file-service.ts').filter(name => name !== 'readExternal' && name !== 'copyIn');
         expect([...FILE_METHODS].sort()).toEqual(methods);
+    });
+
+    it('has the language server methods, and the daemon has a handler for each of them', async () => {
+        expect(Object.values(LspMethods).sort()).toEqual(['lsp/resolve', 'lsp/send', 'lsp/start', 'lsp/stop']);
+        const daemon = readFileSync(join(__dirname, 'daemon.ts'), 'utf8');
+        for (const name of Object.keys(LspMethods)) expect(daemon).toContain(`[LspMethods.${name}]:`);
     });
 
     it('gives each method the prefix of its group', () => {

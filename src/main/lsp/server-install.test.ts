@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LspInstallState } from '@shared/lsp';
 import {
     certificateEnv,
     goInstallEnv,
+    goTarget,
     lastLines,
     parseIntegrity,
     rustAnalyzerAssetName,
@@ -9,7 +16,9 @@ import {
     selectReleaseAsset,
     ServerInstaller,
     withCertificateHint,
-    type ReleaseAsset
+    type ReleaseAsset,
+    type ServerArchive,
+    type ServerInstallTarget
 } from './server-install';
 
 describe('rustAnalyzerTarget', () => {
@@ -133,5 +142,85 @@ describe('ServerInstaller.plan', () => {
 
     it('cannot install an unknown server', async () => {
         expect((await installer('darwin', 'arm64').plan('typescript')).install).toBeUndefined();
+    });
+});
+
+describe('ServerInstaller for an SSH host', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'sw-install-'));
+    const uploads: ServerArchive[] = [];
+    const target: ServerInstallTarget = {
+        id: 'h1',
+        name: 'devbox',
+        platform: 'linux',
+        arch: 'x64',
+        folder: '/home/me/.shipwarden/host/language-servers',
+        upload: async archive => void uploads.push(archive)
+    };
+    const states: LspInstallState[] = [];
+    // The installer runs on an arm64 Mac. The host decides the build.
+    const installer = new ServerInstaller({
+        folder,
+        ready: Promise.resolve(),
+        extraCertificateBundle: () => undefined,
+        onState: state => states.push(state),
+        platform: 'darwin',
+        arch: 'arm64'
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        rmSync(folder, { recursive: true, force: true });
+        uploads.length = 0;
+        states.length = 0;
+    });
+
+    it('plans the Linux build and the folder on the host', async () => {
+        const { install } = await installer.plan('rust-analyzer', target);
+        expect(install?.source).toContain('rust-analyzer-x86_64-unknown-linux-gnu.gz');
+        expect(install?.folder).toBe('/home/me/.shipwarden/host/language-servers/rust-analyzer');
+        expect(install?.description).toContain('Then it sends the server to "devbox".');
+        expect(goTarget('linux', 'x64')).toEqual({ GOOS: 'linux', GOARCH: 'amd64' });
+        expect(goTarget('linux', 'arm64')).toEqual({ GOOS: 'linux', GOARCH: 'arm64' });
+        expect(goTarget('linux', 'ia32')).toBeUndefined();
+    });
+
+    it('tells the fix for gopls when this Mac has no Go', async () => {
+        vi.stubEnv('PATH', '/no/such/folder');
+        expect((await installer.plan('gopls', target)).unavailable).toContain('Go is not in the PATH of this Mac');
+    });
+
+    /** Gives the files of a fake npm registry to `fetch`. */
+    function stubRegistry(integrityOf: (tarball: Buffer) => string): void {
+        const source = mkdtempSync(join(tmpdir(), 'sw-npm-'));
+        mkdirSync(join(source, 'package'));
+        writeFileSync(join(source, 'package', 'langserver.index.js'), 'server');
+        const tarball = execFileSync('tar', ['-czf', '-', '-C', source, 'package']);
+        rmSync(source, { recursive: true, force: true });
+        const dist = { tarball: 'https://registry.example/b.tgz', integrity: integrityOf(tarball) };
+        vi.stubGlobal('fetch', async (url: string) =>
+            url.endsWith('.tgz') ? new Response(new Uint8Array(tarball)) : Response.json({ version: '1.2.3', dist })
+        );
+    }
+
+    it('downloads basedpyright on the Mac, checks it, and uploads it', async () => {
+        stubRegistry(tarball => `sha512-${createHash('sha512').update(tarball).digest('base64')}`);
+        await installer.install('python', target);
+        expect(uploads).toHaveLength(1);
+        const [{ data, sha256, folder: name }] = uploads;
+        expect(name).toBe('basedpyright');
+        expect(sha256).toBe(createHash('sha256').update(data).digest('hex'));
+        expect(execFileSync('tar', ['-xzOf', '-', 'package/langserver.index.js'], { input: data }).toString()).toBe('server');
+        // The Mac keeps no copy, and its own servers do not change.
+        expect(readdirSync(folder)).toEqual([]);
+        expect(states.at(-1)).toEqual({ serverId: 'python', hostId: 'h1', status: 'done' });
+        expect(states.map(state => state.step)).toContain('Sending the server to "devbox"');
+    });
+
+    it('uploads nothing when the integrity value is not correct', async () => {
+        stubRegistry(() => `sha512-${createHash('sha512').update('other').digest('base64')}`);
+        await expect(installer.install('python', target)).rejects.toThrow('integrity value');
+        expect(uploads).toEqual([]);
+        expect(states.at(-1)).toMatchObject({ hostId: 'h1', status: 'error' });
     });
 });

@@ -6,6 +6,7 @@ import type { FileService } from '../files/file-service';
 import type { CheckpointApi } from '../git/checkpoints';
 import type { GitChangesService } from '../git/git-changes-service';
 import type { LspTransport } from '../lsp/lsp-transport';
+import type { ServerInstallTarget } from '../lsp/server-install';
 import type { GitWorktreeService } from '../worktrees/git-worktree-service';
 
 /**
@@ -95,6 +96,12 @@ export interface WorkspaceHost {
     readonly files: HostFiles;
     /** Starts and stops the language servers of the worktrees. `LspManager` uses it. */
     readonly lsp: LspTransport;
+    /**
+     * Returns the target for `ServerInstaller` to install a language server on an SSH host. The local host has none:
+     * `ServerInstaller` then installs on this Mac.
+     * @throws An `Error` when the host is not connected.
+     */
+    serverInstallTarget?(): ServerInstallTarget;
     /**
      * The files in the data folders of the agents of an SSH host: the transcripts of the chat, the token counter, the
      * search index, and the pinned and the recent sessions. The local host has none: the readers read the files of

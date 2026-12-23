@@ -19,7 +19,9 @@ import { currentUid, ensurePrivateFolder, readTokenFile } from './files';
 import { McpConfigFiles } from './mcp-config';
 import { CLI_APP_ID_ENV } from '@shared/cli';
 import { agentDataRoots, mergeAgentRoots } from '../agents/agent-files';
-import { readLoginAgentEnv } from './login-env';
+import { readLoginAgentEnv, readLoginPath } from './login-env';
+import { LspService } from './lsp-service';
+import { setManagedFolder } from '../lsp/servers';
 import { AgentFilesService } from './agent-files';
 import { RelayServer, relayHasApp } from './relay';
 import {
@@ -35,6 +37,7 @@ import {
     FILE_METHODS,
     fileMethod,
     FileWatchMethods,
+    LspMethods,
     type FileMethodName,
     MAX_INLINE_RESULT_BYTES,
     McpConfigMethods,
@@ -83,6 +86,8 @@ export interface RuntimeDaemonOptions {
      * The default runs the login shell of the user.
      */
     loginEnv?: () => Promise<NodeJS.ProcessEnv>;
+    /** Reads the PATH of the login shell for the language servers. The default runs the login shell of the user. */
+    loginPath?: () => Promise<string | undefined>;
     /** The clock of the time in the `hello` answer. The default is `Date.now`. Tests give a clock that is wrong. */
     now?: () => number;
 }
@@ -330,8 +335,8 @@ export function remoteSessionEnv(
 
 /**
  * Starts the daemon of the runtime: the PTY host server, the hook server, the worktree methods, the git changes methods,
- * the checkpoint methods, the files of the worktrees and their watches, the agent files, the MCP config files, the relay
- * socket, and the config of the `shipwarden` command (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`. The
+ * the checkpoint methods, the files of the worktrees and their watches, the language servers, the agent files, the MCP
+ * config files, the relay socket, and the config of the `shipwarden` command (`docs/ssh-hosts-design.md`, sections 4, 5, and 7). Each app must send the token of the token file in `hello`. The
  * relay socket `relay-<buildId>.sock` is in the folder of the daemon socket.
  * @throws An `Error` when another daemon listens on the socket, when the socket folder is not safe, or when the token
  * file is missing or not safe.
@@ -380,6 +385,9 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
     // A file that the explorer deletes goes to the trash of the host, as a file of `git/discard`.
     const fileWatches = new FileWatchService();
     const fileTarget = hostFileTarget(new FileService(hostTrash(paths.trash), { confined: true }), fileWatches);
+    // The app uploads the language servers into this folder. The resolvers look there first, and then in the PATH.
+    setManagedFolder(paths.languageServers);
+    const lsp = new LspService({ bulk, loginPath: options.loginPath ?? (() => readLoginPath()) });
     const writeCli = () => void cli.write().catch(error => console.log(`The config of the shipwarden command was not written: ${String(error)}`));
     // At each hello of a current app, also a ping, the daemon takes the file again when the file is missing or when the
     // daemon in the file has no app, for example after the daemon of a different build stopped.
@@ -447,7 +455,11 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
             [AgentFileMethods.watch]: (app, file) => agentFiles.watch(app, file),
             [AgentFileMethods.unwatch]: (app, file) => agentFiles.unwatch(app, file),
             [FileWatchMethods.watch]: (app, root) => fileWatches.watch(app, root),
-            [FileWatchMethods.unwatch]: (app, root) => fileWatches.unwatch(app, root)
+            [FileWatchMethods.unwatch]: (app, root) => fileWatches.unwatch(app, root),
+            [LspMethods.resolve]: (_app, languageId, root) => lsp.resolve(languageId, root),
+            [LspMethods.start]: (app, params) => lsp.start(app, params),
+            [LspMethods.send]: (app, ...params) => lsp.send(app, params),
+            [LspMethods.stop]: (app, id) => lsp.stop(app, id)
         }
     });
     await server.start();
@@ -482,6 +494,7 @@ export async function startRuntimeDaemon(options: RuntimeDaemonOptions): Promise
         clearInterval(pruneTimer);
         agentFiles.dispose();
         fileWatches.dispose();
+        lsp.dispose();
         relay.stop();
         cli.remove();
         stopServer();

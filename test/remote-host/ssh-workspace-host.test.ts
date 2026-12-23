@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AgentUpdate } from '@shared/agents';
 import type { HostConnectionState } from '@shared/hosts';
 import type { FilesChangedEvent } from '@shared/files';
+import type { LspInstallState, LspServerMessage } from '@shared/lsp';
 import type { TerminalReplay } from '@shared/terminal';
 import { runPreflight } from '../../src/main/hosts/preflight';
 import { installRuntime } from '../../src/main/hosts/runtime-install';
@@ -20,6 +21,8 @@ import type { McpWorktree } from '../../src/main/mcp/tools';
 import { OP_HANDLERS } from '../../src/main/ops';
 import { OpsRunner, type OpsService } from '../../src/main/ops/ops-runner';
 import { textHash } from '../../src/main/files/file-service';
+import { LspManager } from '../../src/main/lsp/lsp-manager';
+import { ServerInstaller } from '../../src/main/lsp/server-install';
 import { agentFileHostsOf, remoteAgentFileHosts } from '../../src/main/agents/agent-files';
 import { readChatTranscript } from '../../src/main/agents/transcript-reader';
 import { ChatTranscriptWatcher } from '../../src/main/agents/transcript-watcher';
@@ -31,7 +34,8 @@ import { loadPackage } from './runtime-package';
  * The integration test of `SshWorkspaceHost` against a Docker host (docs/ssh-hosts-design.md, sections 5, 6, and 11):
  * connect, install the runtime, start a PTY that runs `echo`, send a hook event with `curl`, kill the `ssh` process,
  * reconnect, and check `replay`. It also runs git, checkpoints, a clone, the relay, the shipwarden command, the files of
- * a worktree, and the transcript readers on the host. It needs the runtime package (see
+ * a worktree, the transcript readers, and a language server on the host. The language server comes from the npm registry, so
+ * the machine of the test needs the internet. It needs the runtime package (see
  * runtime-install.test.ts).
  */
 
@@ -516,4 +520,58 @@ describe('SshWorkspaceHost on the plain test host', () => {
         const copied = await bulk.run(`cat /home/tester/.claude/projects/-home-tester-src/${session}.jsonl`);
         expect(copied.stdout).toContain('Second prompt');
     }, 180_000);
+
+    it('installs a language server on the host, gets a diagnostic of a file, and stops the server', async () => {
+        if (host.state !== 'connected') await host.start();
+        const uri = 'sw-ssh://docker/home/tester/py app';
+        const text = 'count: int = "one"\n';
+        expect((await bulk.run(`mkdir -p '/home/tester/py app' && printf %s ${shellQuote(text)} > '/home/tester/py app/main.py'`)).code).toBe(0);
+
+        // This machine downloads basedpyright and uploads it. The host downloads nothing.
+        const folder = await mkdtemp('/tmp/sw-lsp-');
+        const states: LspInstallState[] = [];
+        const installer = new ServerInstaller({
+            folder,
+            ready: Promise.resolve(),
+            extraCertificateBundle: () => undefined,
+            onState: state => states.push(state)
+        });
+        const messages: LspServerMessage[] = [];
+        const manager = new LspManager(message => messages.push(message), Promise.resolve(), installer, {
+            resolve: path => ({ host, path: path.slice('sw-ssh://docker'.length) })
+        });
+        try {
+            expect(await manager.missing(uri, 'python')).toMatchObject({
+                serverId: 'python',
+                install: { folder: '/home/tester/.shipwarden/host/language-servers/basedpyright' }
+            });
+            await installer.install('python', host.serverInstallTarget());
+            expect(states.at(-1)).toEqual({ serverId: 'python', hostId: 'docker', status: 'done' });
+            expect(await manager.missing(uri, 'python')).toBeUndefined();
+
+            const info = await manager.ensure(uri, 'python');
+            if (!info) throw new Error(`The language server did not start: ${JSON.stringify(messages)}`);
+            const file = 'sw-ssh:/docker/home/tester/py%20app/main.py';
+            manager.notify(info.key, 'textDocument/didOpen', { textDocument: { uri: file, languageId: 'python', version: 1, text } });
+            // The server gives its diagnostics as an answer, because the app tells it that it can ask for them.
+            const report = (await manager.request(info.key, 'textDocument/diagnostic', { textDocument: { uri: file } })) as { items: { message: string }[] };
+            expect(report.items.map(item => item.message).join('\n')).toContain('is not assignable to');
+
+            // A definition in the same file has the URI of the app.
+            const definition = await manager.request(info.key, 'textDocument/definition', { textDocument: { uri: file }, position: { line: 0, character: 1 } });
+            expect(JSON.stringify(definition)).toContain(file);
+
+            // The server also runs after a few seconds. It stops itself when the process of "processId" does not exist.
+            await new Promise(resolve => setTimeout(resolve, 5000));
+            const running = 'pgrep -f [l]angserver.index.js';
+            expect((await bulk.run(running)).code).toBe(0);
+            await manager.stopRoot(uri);
+            for (let tries = 0; tries < 40 && (await bulk.run(running)).code === 0; tries++) await new Promise(resolve => setTimeout(resolve, 250));
+            expect((await bulk.run(running)).code).toBe(1);
+            // A stop that the user asked for is not a crash.
+            expect(messages.filter(message => message.method.startsWith('shipwarden/'))).toEqual([]);
+        } finally {
+            await rm(folder, { recursive: true, force: true });
+        }
+    }, 300_000);
 });

@@ -247,6 +247,7 @@ The Release workflow attaches the two packages to the GitHub release, with their
 ```text
 ~/.shipwarden/host/
   node/<node version>/bin/node           shared by the builds with the same Node version
+  language-servers/<server>/             the language servers that the app uploads
   runtime/<buildId>/                     runtime.js, bin/swr, node_modules/node-pty, manifest.json
     bin/node                             a link to ../../../node/<node version>/bin/node
   run/                                   sockets (mode 0700 folder)
@@ -377,7 +378,7 @@ without change and adds new groups with a prefix:
 | `git/` | `status`, `contents`, `branchDiff`, `commit`, `push`, `rebase`, … (the `GitChangesService` methods) |
 | `checkpoints/` | `create`, `list`, `preview`, `rewind`, `removeWorktree`, `prune` (the functions of `checkpointApi`) |
 | `files/` | `listDirectory`, `readFile`, `writeFile`, `searchContents`, `watch`, `unwatch`, `readRange`, … |
-| `lsp/` | `start`, `send`, `stop`, and the event `lsp/message` |
+| `lsp/` | `resolve`, `start`, `send`, `stop`, and the event `lsp/message` |
 | `relay/` | events from the runtime to the app: `mcp`, `cli` (section 7) |
 | `exec/` | `run` for a short command with an allow list (for example `uname`, `git --version`) |
 
@@ -386,6 +387,23 @@ it to the same `HostLink` code that a socket gives today. `PtyHostClient` gets a
 replace `spawnHost`, so this is a small change.
 
 `hello` gets two more fields: `platform` (`linux-x64`) and `home` (the home folder on the host).
+
+The `lsp/` group (`LspService` in `src/main/host-runtime/lsp-service.ts`) carries the messages of the language servers:
+
+- The app sends a language and a worktree root, never a command. The runtime finds the command in its fixed list
+  (`SERVER_DEFINITIONS`). It looks in `~/.shipwarden/host/language-servers`, and then in the `PATH` of the login shell.
+  `lsp/resolve` gives this command to the app, or null when the server is not installed.
+- `lsp/message` has one JSON-RPC message, a part of the stderr, or the exit of a server. A message larger than 256 KiB
+  goes through a bulk file, in both directions. The messages of a server stay in order.
+- A server belongs to the connection that started it. When the link drops, the runtime stops the server. The app then
+  reports no crash, because the server had no fault.
+- The runtime changes the `processId` of `initialize` to its own process ID. A server can stop when that process does not
+  exist, and the process of the app is on the Mac.
+- `SshLspTransport` (`src/main/hosts/ssh-lsp-transport.ts`) changes the URIs of the messages. The host uses
+  `file:///<path>`. The app uses `sw-ssh:/<host id>/<path>`, which is the URI of the Monaco model of the file.
+- `ServerInstaller` makes the Linux build on the Mac and uploads it with a second `ssh` command. The host checks the
+  SHA-256 and replaces the old server. rust-analyzer comes from GitHub, and basedpyright comes from the npm registry. The
+  Node of the runtime runs basedpyright. gopls has no release builds, so Go on the Mac compiles it for the host.
 
 ### Authentication and known hosts
 
@@ -859,8 +877,8 @@ interface WorkspaceHosts {
 ```
 
 - `LspManager` finds the host of the worktree and uses its `LspTransport` (`src/main/lsp/lsp-transport.ts`).
-  `LocalLspTransport` uses `spawn` and stdio. The transport of an SSH host is a stub: each method rejects with
-  `REMOTE_NOT_AVAILABLE`.
+  `LocalLspTransport` uses `spawn` and stdio. `SshLspTransport` uses the `lsp/`
+  group of the runtime (section 5).
 - `LocalWorkspaceHost` wraps the instances that `services.ts` makes today. It changes no behavior.
 - `SshWorkspaceHost` makes a proxy for each group. A method call sends `<group>/<method>` with the arguments. The
   runtime has an allow list of the methods. It never calls a method name that it gets from the wire without that list.

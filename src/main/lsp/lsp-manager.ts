@@ -144,7 +144,7 @@ export class LspManager {
         if (!definition.installable) {
             return { serverId: definition.id, name: definition.name, unavailable: definition.installHint };
         }
-        return { serverId: definition.id, name: definition.name, ...(await this.installer.plan(definition.id)) };
+        return { serverId: definition.id, name: definition.name, ...(await this.installer.plan(definition.id, host.serverInstallTarget?.())) };
     }
 
     request(key: string, method: string, params: unknown): Promise<unknown> {
@@ -201,6 +201,7 @@ export class LspManager {
         let output = '';
         const serverProcess = await host.lsp.start({
             root: hostRoot,
+            languageId,
             command,
             onStderr: text => {
                 console.warn(`[lsp ${serverId}] ${text.trimEnd()}`);
@@ -230,7 +231,9 @@ export class LspManager {
             if (this.servers.get(key) === server) {
                 this.servers.delete(key);
                 // Send the crash first. Then the UI does not start the server again when it gets "serverExited".
-                reportCrash(stopReason(exit));
+                // A server that the app lost with the link to its host did not crash. It can start again after a reconnect.
+                if (exit.lost === undefined) reportCrash(stopReason(exit));
+                else console.warn(`[lsp ${serverId}] The app lost the server: ${exit.lost}`);
                 this.send({ key, method: 'shipwarden/serverExited', params: { code: exit.code } });
             }
             connection.dispose();
@@ -265,6 +268,7 @@ export class LspManager {
             // Wait a short time for the exit. Then the reason has the exit code and the output has the last stderr lines.
             const exit = await Promise.race([serverProcess.exit, new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), EXIT_WAIT_MS))]);
             serverProcess.stop();
+            if (exit?.lost !== undefined) throw new Error(exit.lost);
             reportCrash(exit ? stopReason(exit) : 'it did not answer the "initialize" request');
             return undefined;
         }
