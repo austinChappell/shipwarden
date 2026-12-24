@@ -2134,7 +2134,8 @@ default) runs the phone server in a background helper. The page asks before it t
   - **No agent forwarding.** The helper connects with `ForwardAgent=no`, also when the host setting is on
     (`withoutAgent`). It starts at login, so root on the host could else use the keys of the Mac all day. While the app
     is closed, `git push` over SSH with the keys of the Mac does not work on the host. A session that the helper starts
-    has no SSH agent, also after the app opens. The `ControlPath` includes the forwarding, so the helper makes its own
+    has no SSH agent, also after the app opens. The helper sends no agent key to `swr connect`, so a late connect of
+    the helper cannot remove the agent link of the app. The `ControlPath` includes the forwarding, so the helper makes its own
     master for such a host. When the host needs a password or a one-time code, the helper cannot connect to it, because
     "Connect in terminal" makes only the master of the app.
   - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.

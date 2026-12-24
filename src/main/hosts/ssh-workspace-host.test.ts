@@ -1433,6 +1433,23 @@ describe('SshWorkspaceHost', () => {
         expect((await appA.host.terminals.list()).find(item => item.id === session.id)?.exited).toBe(false);
     });
 
+    it('closes the channel at once when the host stops during the token read', async () => {
+        const { host, transport } = makeHost();
+        let readToken: (token: string) => void = () => undefined;
+        const token = vi.fn(() => new Promise<string>(resolve => (readToken = resolve)));
+        transport.token = token;
+        const started = host.start();
+        await until(() => token.mock.calls.length === 1);
+        const channel = link.channel;
+        host.dispose();
+        // The token read has no answer yet.
+        await expect(Promise.race([channel.closed, new Promise(resolve => setTimeout(() => resolve('open'), 1000))])).resolves.not.toBe('open');
+        readToken(TOKEN);
+        await started;
+        expect(host.state).toBe('offline');
+        expect(link.channels).toHaveLength(1);
+    });
+
     // The helper gives the hosts to the app while it is looking for older daemons.
     it.each(['openBuild', 'list', 'otherApps'] as const)('leaves no link to an older daemon when the host stops during %s', async step => {
         const old = makeHost();
@@ -1722,6 +1739,27 @@ describe('the ssh transport', () => {
     let folder: string;
     afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
+    it('starts no ssh when the host stops during the install of the runtime', async () => {
+        folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-fake-ssh-')));
+        const fake = join(folder, 'ssh');
+        writeFileSync(fake, '#!/bin/sh\ntouch "$OUT/started"\n');
+        chmodSync(fake, 0o755);
+        let installed: (folder: string) => void = () => undefined;
+        const runtimeFolder = vi.fn(() => new Promise<string>(resolve => (installed = resolve)));
+        const transport = sshTransport(
+            { alias: 'devbox', agentForwarding: false, controlFolder: folder },
+            { runtimeFolder, binary: fake, env: { ...process.env, OUT: folder } }
+        );
+        const host = new SshWorkspaceHost({ id: 'h1', name: 'devbox', transport, events: recorder().events, timing: FAST });
+        const started = host.start();
+        await until(() => runtimeFolder.mock.calls.length === 1);
+        host.dispose();
+        installed('/x');
+        await started;
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(readdirSync(folder)).toEqual(['ssh']);
+    });
+
     it('uses the same ControlMaster for the channel and for the bulk commands', async () => {
         folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-fake-ssh-')));
         const fake = join(folder, 'ssh');
@@ -1951,6 +1989,7 @@ describe('SshHosts', () => {
             return stop;
         });
         const opens: string[] = [];
+        const agentKeys: (string | undefined)[] = [];
         const install = vi.fn(async () => '/none');
         const hosts = new SshHosts({
             controlFolder: '/tmp/none',
@@ -1960,9 +1999,10 @@ describe('SshHosts', () => {
             install,
             watch,
             timing: { retryDelaysMs: [60_000], steadyRetryMs: 60_000 },
-            transport: (_target, config, runtimeFolder) => ({
+            transport: (_target, config, runtimeFolder, agentKey) => ({
                 open: async () => {
                     await runtimeFolder();
+                    agentKeys.push(agentKey);
                     opens.push(config.id);
                     throw new Error('no ssh in this test');
                 },
@@ -1983,6 +2023,8 @@ describe('SshHosts', () => {
             await until(() => hosts.get('h1')?.state === 'connecting' && opens.length === 2);
             onChange();
             await until(() => opens.length === 3);
+            // The app sends the key also without forwarding, so its connect removes an old agent link.
+            expect(agentKeys).toEqual(['install-a:h1', 'install-a:h1', 'install-a:h1']);
             // One install for each host object. The retry of the second host uses the kept folder.
             expect(install).toHaveBeenCalledTimes(2);
             hosts.sync([]);

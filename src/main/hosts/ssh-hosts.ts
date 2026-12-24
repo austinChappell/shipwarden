@@ -38,7 +38,7 @@ export interface SshHostsOptions {
     background?: boolean;
     /** Only the tests change these. `configFile` replaces `~/.ssh/config`. */
     configFile?: string;
-    transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>): HostTransport;
+    transport?(target: SshTarget, host: HostConfig, runtimeFolder: () => Promise<string>, agentKey: string | undefined): HostTransport;
     watch?: typeof watchNetwork;
     timing?: Partial<HostTiming>;
 }
@@ -81,8 +81,8 @@ export function keepRuntimeFolder(install: () => Promise<string>): { folder(): P
 /** Wraps a transport. A runtime error on a channel or on the token read calls `forget`, so the next open installs again. */
 export function forgetOnRuntimeError(transport: HostTransport, forget: () => void): HostTransport {
     return {
-        open: async () => {
-            const channel = await transport.open();
+        open: async signal => {
+            const channel = await transport.open(signal);
             void channel.closed.then(reason => {
                 if (needsInstall(reason)) forget();
             });
@@ -176,10 +176,14 @@ export class SshHosts {
         };
         // A new host (a changed alias or agent forwarding) gets a new cache, so it checks the runtime again.
         const runtime = keepRuntimeFolder(() => this.options.install(target, config));
-        // The connect always sends the key, so a connect without forwarding removes the agent link of this entry. Only a
+        // Each connect of the app sends the key, so a connect without forwarding removes the agent link of this entry. Only a
         // session of an entry with forwarding gets the key and the agent.
         const agentKey = agentKeyOf(this.options.installId, config.id);
-        const base = this.options.transport?.(target, config, runtime.folder) ?? sshTransport(target, { runtimeFolder: runtime.folder, agentKey });
+        // The helper has the same key as the app. A late connect of the helper must not remove the link that the app made.
+        const linkKey = this.options.background ? undefined : agentKey;
+        const base =
+            this.options.transport?.(target, config, runtime.folder, linkKey) ??
+            sshTransport(target, { runtimeFolder: runtime.folder, ...(linkKey ? { agentKey: linkKey } : {}) });
         const transport = forgetOnRuntimeError(base, runtime.forget);
         const mcp = this.options.mcp?.bind(this.options);
         return new SshWorkspaceHost({

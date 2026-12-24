@@ -534,7 +534,7 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
   keeps it in `<app data>/install-id`. The entry ID comes from the alias, so it alone is not unique.
   - The app runs `env SHIPWARDEN_AGENT_KEY=<key> swr connect`. At each connect, the bridge points the link of the key
     to its own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Without agent forwarding, it
-    removes the link of the key.
+    removes the link of the key. The background helper sends no key here, so its connect changes no link.
   - Only when the entry forwards the agent, `SshWorkspaceHost` sends the key with each new session. The daemon gives
     the session the link of the key as `SSH_AUTH_SOCK`, and removes the key from the environment. A session without a
     key gets no `SSH_AUTH_SOCK`.

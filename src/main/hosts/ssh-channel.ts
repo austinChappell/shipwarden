@@ -25,9 +25,10 @@ export interface HostChannel {
 export interface HostTransport {
     /**
      * Opens a new channel to the daemon. The daemon starts when no daemon runs.
-     * @throws An `Error` when `ssh` cannot connect, or when the runtime is not installed.
+     * The open can install the runtime first. When `signal` aborts during the install, the function starts no `ssh`.
+     * @throws An `Error` when `ssh` cannot connect, when the runtime is not installed, or when `signal` aborts.
      */
-    open(): Promise<HostChannel>;
+    open(signal?: AbortSignal): Promise<HostChannel>;
     /**
      * Opens a channel to the daemon of an older build on its socket. It runs the `swr` of that build, which is in the
      * folder next to the folder of the current build. The install keeps that folder while the daemon runs.
@@ -54,7 +55,7 @@ export interface SshTransportOptions extends Pick<SshCommandOptions, 'binary' | 
     runtimeFolder(): Promise<string>;
     /**
      * The ID of the host entry. `swr connect` gets it as `SHIPWARDEN_AGENT_KEY`, so it changes only the SSH agent link
-     * of this entry (`agentSocketLink`).
+     * of this entry (`agentSocketLink`). Without the key, `swr connect` changes no link.
      */
     agentKey?: string;
 }
@@ -70,8 +71,9 @@ export function sshTransport(target: SshTarget, options: SshTransportOptions): H
         ...(options.env ? { env: options.env } : {})
     };
     return {
-        async open() {
+        async open(signal) {
             const folder = await options.runtimeFolder();
+            signal?.throwIfAborted();
             const swr = `${shellQuote(`${folder}/bin/swr`)} connect`;
             // `env` works in each login shell, also in a shell without the `NAME=value command` form.
             const command = options.agentKey ? `env ${AGENT_KEY_ENV}=${shellQuote(options.agentKey)} ${swr}` : swr;

@@ -586,6 +586,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private readonly outdated = new Set<OutdatedDaemon>();
     /** The daemon that `discoverOutdated` checks now. It is not in `outdated` yet, so `dropLink` must close it too. */
     private checking: OutdatedDaemon | undefined;
+    /** Stops the try that has no `channel` yet: it installs the runtime, opens the channel, or reads the token. */
+    private opening: AbortController | undefined;
     /** The outdated daemon of each of its sessions. The other sessions are on the daemon of the current build. */
     private readonly outdatedOwners = new Map<string, OutdatedDaemon>();
     /** The build of each session of an outdated daemon. It stays when the link drops, so a failed link keeps the sessions. */
@@ -835,6 +837,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
         clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
         clearTimeout(this.pingTimer);
+        this.opening?.abort(new Error('The connection stopped.'));
         this.dropLink();
         this.setState('offline');
     }
@@ -1366,13 +1369,8 @@ export class SshWorkspaceHost implements WorkspaceHost {
         }
         try {
             // The open can install the runtime, which makes the token file. So the token comes after it.
-            channel = await this.options.transport.open();
-            const token = await this.options.transport.token();
-            if (this.stopped) {
-                channel.close();
-                return;
-            }
-            const opened = channel;
+            const { channel: opened, token } = await this.openChannel();
+            channel = opened;
             this.token = token;
             this.channel = opened;
             this.connection = createMessageConnection(new StreamMessageReader(opened.output), new StreamMessageWriter(opened.input));
@@ -1417,6 +1415,32 @@ export class SshWorkspaceHost implements WorkspaceHost {
             if (channel && this.channel === channel) this.dropLink();
             else channel?.close();
             this.scheduleRetry();
+        }
+    }
+
+    /**
+     * Opens the channel and reads the token. `stop` closes the channel at once, also during the token read.
+     * @throws An `Error` when the open or the token read fails, or when the host stops. The channel is then closed.
+     */
+    private async openChannel(): Promise<{ channel: HostChannel; token: string }> {
+        const opening = new AbortController();
+        const { signal } = opening;
+        this.opening = opening;
+        let channel: HostChannel | undefined;
+        const close = () => channel?.close();
+        try {
+            channel = await this.options.transport.open(signal);
+            signal.throwIfAborted();
+            signal.addEventListener('abort', close, { once: true });
+            const token = await this.options.transport.token();
+            signal.throwIfAborted();
+            return { channel, token };
+        } catch (error) {
+            close();
+            throw error;
+        } finally {
+            signal.removeEventListener('abort', close);
+            if (this.opening === opening) this.opening = undefined;
         }
     }
 

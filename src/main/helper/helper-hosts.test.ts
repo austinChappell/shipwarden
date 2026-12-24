@@ -46,6 +46,7 @@ describe('HelperHosts', () => {
         const opens: string[] = [];
         const closes: string[] = [];
         const targets: SshTarget[] = [];
+        const agentKeys: (string | undefined)[] = [];
         let networkChanged: () => void = () => undefined;
         const helper = new HelperHosts({
             userData,
@@ -61,8 +62,9 @@ describe('HelperHosts', () => {
                 networkChanged = onChange;
                 return () => undefined;
             },
-            transport: (target, config) => ({
+            transport: (target, config, _runtimeFolder, agentKey) => ({
                 open: async () => {
+                    agentKeys.push(agentKey);
                     targets.push(target);
                     opens.push(config.id);
                     if (open) return open();
@@ -78,7 +80,7 @@ describe('HelperHosts', () => {
             })
         });
         created.push(helper);
-        return { helper, opens, closes, targets, networkChanged: () => networkChanged() };
+        return { helper, opens, closes, targets, agentKeys, networkChanged: () => networkChanged() };
     }
 
     const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -119,9 +121,11 @@ describe('HelperHosts', () => {
         const store = new HostStore(join(userData, 'hosts.json'));
         const config = host('h1');
         await store.save({ ...config, settings: { ...config.settings, agentForwarding: true } });
-        const { helper, targets } = make();
+        const { helper, targets, agentKeys } = make();
         helper.start();
         await vi.waitFor(() => expect(targets).toMatchObject([{ alias: 'h1', agentForwarding: false }]));
+        // Without the key, the connect does not change the agent link that the app made on the host.
+        expect(agentKeys).toEqual([undefined]);
         // The setting of the user does not change.
         expect((await store.list())[0].settings.agentForwarding).toBe(true);
     });

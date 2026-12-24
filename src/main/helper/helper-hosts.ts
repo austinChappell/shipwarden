@@ -54,8 +54,8 @@ export function helperLocalHost(terminals: HostTerminals): LocalWorkspaceHost {
 
 /**
  * Returns the config that the helper connects with. The helper never forwards the SSH agent, because it starts at login and
- * can be connected all day. The user permits the forwarding only while ShipWarden is connected. The connect also removes the
- * agent link of the entry on the host, and the next connect of the app makes it again.
+ * can be connected all day. The user permits the forwarding only while ShipWarden is connected. The connect does
+ * not change the agent link of the entry on the host: only the app makes and removes it.
  */
 function withoutAgent(host: HostConfig): HostConfig {
     return { ...host, settings: { ...host.settings, agentForwarding: false } };
@@ -121,7 +121,7 @@ export class HelperHosts {
         this.schedule();
     }
 
-    /** The app connected or disconnected. The connections to the hosts are closed when the function returns for `true`. */
+    /** The app connected or disconnected. For `true`, the function closes the connections and stops the tries in progress. */
     setAppConnected(connected: boolean): void {
         this.appConnected = connected;
         if (connected) {
