@@ -78,6 +78,8 @@ export interface HelperHostsOptions extends Pick<SshHostsOptions, 'configFile' |
     allowed(): Promise<boolean>;
     /** The events of the sessions on the SSH hosts. */
     events: TerminalEvents;
+    /** Called when the connection state of a host changes. */
+    onState?(): void;
     /** Called after each connect of a host, with all sessions of the host. */
     onSessions?(hostId: string, sessions: TerminalSession[]): void;
     log(message: string): void;
@@ -111,7 +113,10 @@ export class HelperHosts {
             router,
             onSessions: (hostId, sessions) => options.onSessions?.(hostId, sessions),
             install: hostInstaller({ controlFolder, runtimes: options.runtimes, log }),
-            onState: (id, state, error) => log(`The host ${id} is ${state}.${error ? ` ${error}` : ''}`),
+            onState: (id, state, error) => {
+                log(`The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
+                options.onState?.();
+            },
             ...(options.configFile ? { configFile: options.configFile } : {}),
             ...(options.transport ? { transport: options.transport } : {}),
             ...(options.timing ? { timing: options.timing } : {}),

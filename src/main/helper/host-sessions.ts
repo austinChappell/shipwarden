@@ -3,7 +3,7 @@ import type { HostLink } from '@shared/host-wait';
 import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { remoteHostOf } from '@shared/workspace-path';
 import type { WorkspaceHosts } from '../hosts/workspace-host';
-import { hostProblem } from '../remote/remote-hosts';
+import { hostProblem, markAwaySessions, type PhoneSession } from '../remote/remote-hosts';
 import { HttpError } from '../remote/remote-server';
 
 /** The sessions of one SSH host. The app sends this to the helper. */
@@ -60,8 +60,9 @@ export function checkHostInput(session: Pick<TerminalSession, 'cwd'>, links: rea
  * The sessions on the SSH hosts for the phone server in the background helper. While the app is open, the app has the
  * connections to the hosts (`hostOwner`), so the sessions come from the app. Else they come from the hosts of the helper.
  *
- * The connections move between the two processes in about 30 seconds. A host that is not connected in that time keeps its
- * last known sessions, so the agents do not go away on the phone.
+ * The connections move between the two processes in about 30 seconds. A host that is not connected keeps its last known
+ * sessions, so the agents do not go away on the phone. This has no time limit, because the agents on the host continue to
+ * run. `markAwaySessions` tells the phone that the host is not connected.
  */
 export class HostSessions {
     private last = new Map<string, HostSessionList>();
@@ -69,7 +70,7 @@ export class HostSessions {
     /** `source` returns the source for each call, because the app can open and close. */
     constructor(private readonly source: () => HostSessionSource) {}
 
-    async list(): Promise<TerminalSession[]> {
+    async list(): Promise<PhoneSession[]> {
         try {
             const lists = await this.source().lists();
             this.last = new Map(
@@ -86,7 +87,7 @@ export class HostSessions {
                 [...this.last].map(([id, item]) => [id, { ...item, link: { ...item.link, connection: 'reconnecting', notPermitted: undefined } }])
             );
         }
-        return [...this.last.values()].flatMap(item => item.sessions);
+        return [...this.last.values()].flatMap(item => markAwaySessions(item.sessions, [item.link]));
     }
 
     /** True for a session of the last list. */

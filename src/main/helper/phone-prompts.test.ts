@@ -97,6 +97,27 @@ describe('PhonePrompts', () => {
         expect(writes).toEqual(expected);
     });
 
+    it('sends a prompt that contains the text of a dialog', async () => {
+        const { state, writes, onWrite, prompts, note } = setup();
+        const prompt = 'Change the "Press Enter to confirm" hint in the login dialog';
+        onWrite.mockImplementationOnce(() => (state.screen = `> ${prompt}`));
+        await prompts.send(session, prompt);
+        expect(writes).toEqual([`\x1b[200~${prompt}\x1b[201~`, '\r']);
+        expect(note()).toBeUndefined();
+    });
+
+    it('sends only Enter after a drop of the link, also when the prompt contains the text of a dialog', async () => {
+        const { state, writes, onWrite, prompts, note } = setup();
+        const prompt = 'Change the "Press Enter to confirm" hint in the login dialog';
+        onWrite.mockImplementationOnce(() => (state.connected = false));
+        const sent = prompts.send(session, prompt);
+        await vi.waitFor(() => expect(note()).toContain('is connecting'));
+        state.screen = `> ${prompt}`;
+        state.connected = true;
+        await sent;
+        expect(writes).toEqual([`\x1b[200~${prompt}\x1b[201~`, '\r']);
+    });
+
     it('tells the user when the agent ended, closed, or did not become ready', async () => {
         const ended = setup();
         ended.state.found = { ...session, exited: true };

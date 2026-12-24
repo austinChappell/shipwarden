@@ -3,6 +3,7 @@ import { DEFAULT_HOST_SETTINGS, type HostConnectionState } from '@shared/hosts';
 import type { TerminalSession } from '@shared/terminal';
 import type { WorkspaceHost } from '../hosts/workspace-host';
 import { HttpError } from '../remote/remote-server';
+import { agentOf } from '../remote/remote-snapshot';
 import { findSession, HostSessions, hostSessionLists, type HostSessionList, type HostSessionSource } from './host-sessions';
 
 const session = (id: string): TerminalSession => ({ id, title: 'Claude', cwd: 'sw-ssh://b1/home/me/api', isAgent: true, exited: false });
@@ -57,6 +58,29 @@ describe('HostSessions', () => {
         // The user removed the host.
         use('helper', async () => []);
         expect(await ids(sessions)).toEqual([]);
+    });
+
+    it('marks the agents of a host that is not connected, and removes the mark after the connect', async () => {
+        const { sessions, use } = setup();
+        const working = { ...session('r1'), agentState: 'working' as const, agentMessage: 'Running npm test' };
+        use('app', async () => [{ link: link('connected'), sessions: [working] }]);
+        expect(await sessions.list()).toEqual([working]);
+
+        use('helper', async () => [{ link: { ...link('offline'), notPermitted: true }, sessions: [] }]);
+        const [away] = await sessions.list();
+        expect(away.hostAway).toBe(true);
+        expect(away.agentMessage).toContain('turn on "Connect to SSH hosts when ShipWarden is closed"');
+        expect(agentOf(away)).toMatchObject({ id: 'r1', state: undefined, reason: 'No connection to the host', exited: false });
+
+        use('helper', async () => [{ link: link('connected'), sessions: [working] }]);
+        expect(await sessions.list()).toEqual([working]);
+    });
+
+    it('does not mark an agent that ended', async () => {
+        const { sessions, use } = setup();
+        const ended = { ...session('r1'), exited: true };
+        use('app', async () => [{ link: link('offline'), sessions: [ended] }]);
+        expect(await sessions.list()).toEqual([ended]);
     });
 
     it('refuses input when the app does not answer', async () => {

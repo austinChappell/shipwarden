@@ -181,6 +181,8 @@ const helperHosts = new HelperHosts({
             remote.agentState(id, update.state);
         }
     },
+    // The phone shows the agents of a host that is not connected in a different way.
+    onState: () => remote.agentsChanged(),
     onSessions: (hostId, sessions) => remote.hostConnected(hostId, sessions),
     log: message => log(`[hosts] ${message}`)
 });
@@ -530,7 +532,10 @@ const control = new HelperServer({
         terminalSizes.set(id, { cols, rows });
         remote.terminalResized(id, cols, rows);
     },
-    onAppConnected: connected => helperHosts.setAppConnected(connected)
+    onAppConnected: connected => {
+        helperHosts.setAppConnected(connected);
+        remote.agentsChanged();
+    }
 });
 
 async function stop(code: number): Promise<never> {

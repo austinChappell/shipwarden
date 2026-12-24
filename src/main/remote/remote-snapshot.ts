@@ -9,7 +9,7 @@ import type { TaskLink } from '@shared/tasks';
 import { runsAgent, type TerminalSession } from '@shared/terminal';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Worktree } from '@shared/worktrees';
-import { hostNameOf } from './remote-hosts';
+import { hostNameOf, type PhoneSession } from './remote-hosts';
 
 /** The pull request summaries of a repository stay for this time, because each load is a GitHub request. */
 const PULL_REQUEST_TTL_MS = 60_000;
@@ -40,29 +40,36 @@ function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
     return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** The reason of an agent whose SSH host is not connected. */
+const HOST_AWAY_REASON = 'No connection to the host';
+
 /**
  * Converts a session to an agent for the phone. `checks` is the check state of the pull request of the agent's
  * worktree (`BranchSummary.checks`), or undefined when it has no pull request or the state is not known.
+ * The state of an agent is not known while its SSH host is not connected.
  */
-export function agentOf(session: TerminalSession, checks?: string | null, now = Date.now()): RemoteAgent {
-    const reason = idleReasonText({
-        agentState: session.agentState,
-        waitFor: session.agentWaitFor,
-        ci: ciStateOf(checks),
-        lastOutputAt: session.lastActiveAt,
-        now,
-        exited: session.exited,
-        exitCode: session.exitCode
-    });
+export function agentOf(session: PhoneSession, checks?: string | null, now = Date.now()): RemoteAgent {
+    const away = session.hostAway === true;
+    const reason = away
+        ? HOST_AWAY_REASON
+        : idleReasonText({
+              agentState: session.agentState,
+              waitFor: session.agentWaitFor,
+              ci: ciStateOf(checks),
+              lastOutputAt: session.lastActiveAt,
+              now,
+              exited: session.exited,
+              exitCode: session.exitCode
+          });
     return {
         id: session.id,
         title: session.title,
         worktreePath: session.worktreePath,
         cwd: session.cwd,
-        state: session.agentState,
+        state: away ? undefined : session.agentState,
         message: session.agentMessage,
         prompt: session.agentPrompt,
-        stateAt: session.agentStateAt,
+        stateAt: away ? undefined : session.agentStateAt,
         exited: session.exited,
         ...(reason ? { reason } : {})
     };

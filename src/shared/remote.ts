@@ -235,6 +235,7 @@ export interface RemoteAgent {
     title: string;
     worktreePath?: string;
     cwd: string;
+    /** Undefined when the state is not known, for example while the SSH host of the agent is not connected. */
     state?: AgentState;
     message?: string;
     prompt?: string;

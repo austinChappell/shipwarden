@@ -15,6 +15,39 @@ export function showsAgentDialog(screen: string): boolean {
     return AGENT_DIALOG_PATTERN.test(screen.replace(/\s+/g, ''));
 }
 
+/** The number of equal characters around a dialog text that show that the text is a part of the prompt. */
+const PROMPT_CONTEXT_CHARS = 8;
+
+/** Keeps only the letters and the digits. An agent can draw a border and line breaks in the prompt. */
+const lettersOf = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * The same test as `showsAgentDialog`, for a screen after the paste of `prompt`. The prompt can contain the text of a
+ * dialog, for example "Enter to confirm". Such a text on the screen is not a dialog when the text around it is also from
+ * the prompt. When the prompt has almost no other text, the function cannot know the difference, and it returns true.
+ */
+export function showsAgentDialogAfterPaste(screen: string, prompt: string): boolean {
+    if (!showsAgentDialog(screen)) return false;
+    const shown = lettersOf(screen);
+    const sent = lettersOf(prompt);
+    const matchesOf = (text: string) => [...text.matchAll(new RegExp(AGENT_DIALOG_PATTERN, 'gi'))].map(match => ({ start: match.index, text: match[0] }));
+    const inPrompt = matchesOf(sent);
+    return !matchesOf(shown).every(match =>
+        inPrompt.some(other => {
+            if (other.text !== match.text) return false;
+            const [shownEnd, sentEnd] = [match.start + match.text.length, other.start + match.text.length];
+            let before = 0;
+            while (before < Math.min(match.start, other.start) && shown[match.start - before - 1] === sent[other.start - before - 1]) before++;
+            let after = 0;
+            while (sentEnd + after < sent.length && shown[shownEnd + after] === sent[sentEnd + after]) after++;
+            // The screen can show only a part of a long prompt, so the equal text does not always go to its start and its end.
+            const startsInPrompt = before === other.start || before >= PROMPT_CONTEXT_CHARS;
+            const endsInPrompt = sentEnd + after === sent.length || after >= PROMPT_CONTEXT_CHARS;
+            return startsInPrompt && endsInPrompt && before + after >= PROMPT_CONTEXT_CHARS;
+        })
+    );
+}
+
 /**
  * Returns the number of image marks (for example "[Image #1]") on the screen of Claude Code. Claude Code adds a mark to
  * its prompt for each image that it reads from the clipboard. The screen text can lack its spaces, so the test removes

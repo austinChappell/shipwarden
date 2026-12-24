@@ -90,6 +90,7 @@ import { UsageService } from './usage/usage-service';
 import { PushSender } from './push/push-notifier';
 import { RemoteDevices } from './remote/remote-devices';
 import { HttpError, localHosts, RemoteServer } from './remote/remote-server';
+import { markAwaySessions } from './remote/remote-hosts';
 import { RemoteSnapshotBuilder } from './remote/remote-snapshot';
 import { ensureTlsIdentity } from './remote/tls-identity';
 import { connectHelper, releaseHelperHosts } from './helper/helper-link';
@@ -410,6 +411,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         onState: (id, state, error) => {
             console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
             hostSettings?.connectionChanged();
+            // The phone shows the agents of a host that is not connected in a different way.
+            remote.hosts.agentsChanged();
         },
         // After an app restart or a window reload, the page knows the remote sessions only from this event.
         onSessions: (hostId, sessions) => {
@@ -531,6 +534,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
 
     /** The sessions of the PTY host, with the agents that the app found in shell tabs. */
     const terminalSessions = async () => shellAgents.annotate(await hostSessions());
+    /** The sessions for the phone, with a mark for the sessions whose SSH host is not connected. */
+    const phoneSessions = async () => {
+        const sessions = await terminalSessions();
+        if (!sessions.some(session => isRemoteWorkspacePath(session.cwd))) return sessions;
+        const links = await hostLinks().catch(() => undefined);
+        return links ? markAwaySessions(sessions, links) : sessions;
+    };
 
     /** The plan usage of Claude Code and Codex for the status bar. */
     const usage = new UsageService(`ShipWarden/${app.getVersion()}`, list => window.send(IpcChannels.usageChanged, list));
@@ -601,7 +611,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         settings: () => settings.get(),
         taskLinks: () => tasks.allLinks(),
         pullRequests: repo => reviewProviders.branchSummaries(repo),
-        sessions: terminalSessions,
+        sessions: phoneSessions,
         hosts: hostLinks
     });
 
@@ -726,7 +736,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 version: app.getVersion(),
                 snapshot: () => remoteSnapshot.build(),
                 // The size from the page is newer than the size of an older PTY host, which has none.
-                sessions: async () => (await terminalSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
+                sessions: async () => (await phoneSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
                 session: async id => {
                     const session = await findSession(id, async () => shellAgents.annotate(await localSessions()), terminalSessions);
                     return session && { ...session, ...terminalSizes.get(id) };

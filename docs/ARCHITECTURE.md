@@ -2168,9 +2168,11 @@ default) runs the phone server in a background helper. The page asks before it t
   - **Phone.** `HostSessions` (`src/main/helper/host-sessions.ts`) gives the sessions on the hosts to the phone server.
     While the app is open, the list, the replay, and the input go through the app (`hostSessions`, `hostReplay`, and
     `hostWrite`). The app sends the events of these sessions to the helper (`RemoteControl.hosts`), so the screens and
-    "Agent needs input" work. While the app is closed, the helper uses its own connections. During the handover, the
-    phone shows the last known sessions, and input gets 409. The input and a new screen find their session with
-    `findSession`, which reads the sessions of the Mac first. So a slow host does not delay an agent on the Mac.
+    "Agent needs input" work. While the app is closed, the helper uses its own connections. While a
+    host is not connected, the phone shows its last known sessions, and input gets 409. `markAwaySessions`
+    (`src/main/remote/remote-hosts.ts`) marks these sessions in both processes: the phone gets no agent state, and the
+    message of the agent is the reason, for example the missing permission. The input and a new screen find their session
+    with `findSession`, which reads the sessions of the Mac first. So a slow host does not delay an agent on the Mac.
   - **Prompt of a new agent.** `PhonePrompts` (`src/main/helper/phone-prompts.ts`) keeps the prompt of an agent that the
     helper started for the phone. It waits for up to 30 minutes while the agent asks a question or the host is not
     connected. Each try uses the process that has the hosts, so the prompt also arrives after the app opens. The phone

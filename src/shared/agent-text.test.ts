@@ -10,7 +10,8 @@ import {
     logTailPrompt,
     MAX_PROMPT_LOG_CHARS,
     repoFolderName,
-    showsAgentDialog
+    showsAgentDialog,
+    showsAgentDialogAfterPaste
 } from './agent-text';
 
 describe('showsAgentDialog', () => {
@@ -27,6 +28,28 @@ describe('showsAgentDialog', () => {
     it('is false for a normal prompt screen', () => {
         expect(showsAgentDialog('> Type a message')).toBe(false);
         expect(showsAgentDialog('')).toBe(false);
+    });
+});
+
+describe('showsAgentDialogAfterPaste', () => {
+    const PROMPT = 'Change the "Press Enter to confirm" hint in the login dialog';
+    const TRUST = 'Do you trust this folder?\n1. Yes, I trust this folder\n2. No\nEnter to confirm · Esc to cancel';
+
+    it('ignores a dialog text that is a part of the prompt', () => {
+        expect(showsAgentDialogAfterPaste(`> ${PROMPT}\n? for shortcuts`, PROMPT)).toBe(false);
+        // The input has a border and wraps the prompt in the dialog text.
+        expect(showsAgentDialogAfterPaste('│ > Change the "Press Enter to  │\n│ confirm" hint in the login dialog │', PROMPT)).toBe(false);
+        // The input shows only the end of the prompt. With too little text around the match, the result is the safe one.
+        expect(showsAgentDialogAfterPaste('ess Enter to confirm" hint in the login dialog', `${'x '.repeat(9)}${PROMPT}`)).toBe(true);
+        expect(showsAgentDialogAfterPaste('the "Press Enter to confirm" hint in the login dialog', PROMPT)).toBe(false);
+    });
+
+    it('finds a dialog of the agent, also when the prompt has the same text', () => {
+        expect(showsAgentDialogAfterPaste(TRUST, 'Fix it')).toBe(true);
+        expect(showsAgentDialogAfterPaste(TRUST, PROMPT)).toBe(true);
+        expect(showsAgentDialogAfterPaste(`> ${PROMPT}\n${TRUST}`, PROMPT)).toBe(true);
+        expect(showsAgentDialogAfterPaste('Enter to confirm', 'Enter to confirm')).toBe(true);
+        expect(showsAgentDialogAfterPaste('> Fix it', 'Fix it')).toBe(false);
     });
 });
 
