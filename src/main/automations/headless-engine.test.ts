@@ -514,7 +514,7 @@ describe('HeadlessEngine checks of a host', () => {
         await watcher.onSummaries({ [REPO]: { 'fix-login': summary('PENDING') } });
         await watcher.onSummaries({ [REPO]: { 'fix-login': summary('FAILURE') } });
         await watcher.stop();
-        expect(list).toHaveBeenCalledWith(WORKTREE, REPO, 'abc');
+        expect(list).toHaveBeenCalledWith(WORKTREE, REPO, 'abc', 'https://github.com/o/r/pull/7');
         expect(agents.prompts).toEqual([expect.objectContaining({ prompt: expect.stringContaining('secret-host.internal') })]);
         expect(bodies).toEqual(['- "build": the details are at https://ci/1']);
         expect(notes).toEqual(['CI: - "build": the details are at https://ci/1']);

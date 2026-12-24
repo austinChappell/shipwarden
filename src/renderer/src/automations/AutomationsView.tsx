@@ -62,7 +62,7 @@ import { Age, Button, ButtonGroup, cx, FilterField, IconButton, Switch } from '.
 import { showContextMenu } from '../components/ContextMenu';
 import { SettingsRow } from '../components/settings-ui';
 import { radioGroupKeys } from '../components/keyboard';
-import { useHostStatuses } from '../hosts/host-queries';
+import { useHostStatuses, useRemoteHostOf } from '../hosts/host-queries';
 import { useUsage } from '../usage-query';
 import { errorText } from '../util';
 import { AutomationDescribe } from './AutomationDescribe';
@@ -135,7 +135,7 @@ function templateOf(id: string): AutomationTemplate {
  * The Automations view: the run settings, the runs that wait for approval, the automations, the files with problems, and
  * the recent runs.
  */
-export function AutomationsView({ settings, onSaveSettings, repos, repoLabel, onOpenWorktree, onOpenNotes, request }: Props) {
+export function AutomationsView({ settings, onSaveSettings, repos, repoLabel: repoName, onOpenWorktree, onOpenNotes, request }: Props) {
     const { list, loaded } = useAutomationList();
     const { state } = useAutomationRuns();
     const usage = useUsage();
@@ -171,6 +171,12 @@ export function AutomationsView({ settings, onSaveSettings, repos, repoLabel, on
     const [galleryClosed, setGalleryClosed] = useState(false);
     const automationSettings = settings.automations;
     const hasHosts = useHostStatuses().length > 0;
+    const hostOf = useRemoteHostOf();
+    /** A clone on this Mac and a clone on a host can have the same name, so the label of a repository on a host has the host. */
+    const repoLabel = (repo: string) => {
+        const host = hostOf(repo);
+        return host ? `${repoName(repo)} on ${host.name}` : repoName(repo);
+    };
     const ids = list.automations.map(item => item.id);
 
     if (editing) {

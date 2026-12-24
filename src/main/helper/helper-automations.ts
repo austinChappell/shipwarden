@@ -32,11 +32,11 @@ export interface HelperAutomationsOptions {
         /** Compares the "origin" remote of a path on an SSH host with the saved repository. It rejects when they are different. See `HostRepoRefs.check`. */
         checkHostRepo(root: string, repo: string | undefined, pullRequestUrl?: string): Promise<void>;
         branchSummaries(root: string): Promise<Record<string, BranchSummary>>;
-        /** `repo` is the project repository of the worktree. */
-        checks(root: string, repo: string | undefined, sha: string): Promise<CheckRun[]>;
+        /** `repo` is the project repository of the worktree. `pullRequestUrl` is the pull request of the commit. */
+        checks(root: string, repo: string | undefined, sha: string, pullRequestUrl: string): Promise<CheckRun[]>;
         saveJobLog(root: string, jobId: number): Promise<string>;
         /** The text of a log for an agent on an SSH host. `repo` is the project repository of the worktree. */
-        jobLog(root: string, repo: string | undefined, jobId: number): Promise<string>;
+        jobLog(root: string, repo: string | undefined, jobId: number, pullRequestUrl: string): Promise<string>;
     };
     http(request: AutomationHttpRequest): Promise<HttpResponse>;
     notify(title: string, body: string): void;
@@ -118,9 +118,9 @@ export class HelperAutomations {
             http: options.http,
             checkHostRepo: (path, repo, url) => options.github.checkHostRepo(path, repo, url),
             checks: {
-                list: (worktree, repo, sha) => options.github.checks(worktree, repo, sha),
+                list: (worktree, repo, sha, url) => options.github.checks(worktree, repo, sha, url),
                 saveLog: (worktree, jobId) => options.github.saveJobLog(worktree, jobId),
-                readLog: (worktree, repo, jobId) => options.github.jobLog(worktree, repo, jobId)
+                readLog: (worktree, repo, jobId, url) => options.github.jobLog(worktree, repo, jobId, url)
             },
             notify: options.notify,
             onPending: options.onPending,

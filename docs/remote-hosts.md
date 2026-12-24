@@ -511,7 +511,11 @@ with `--draft`. The agent gets the description of the host in its prompt.
 
 Automations and factories can use repositories on hosts. See
 [Repositories on SSH hosts](automations.md#repositories-on-ssh-hosts). In a request from a host, an absolute path of a
-repository is a path on that host, also in the JSON of `automation save`.
+repository is a path on that host, also in the JSON of `automation save`. A project must have that repository, else the
+save fails. A path that the saved automation has already does not change.
+
+"Send to agent" for a failed check compares the "origin" remote on the host with the repository that ShipWarden saved.
+When they are different, an agent on the host gets no data of the check, and ShipWarden shows the reason.
 
 ## Limits
 

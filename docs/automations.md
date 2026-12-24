@@ -640,6 +640,7 @@ The command `shipwarden project list` shows the path.
 ```
 
 - ShipWarden makes the worktree and starts the agent on the host.
+- The Automations view shows a repository on a host with the name of the host, for example "api on Build 1".
 - When the host is not connected, the run waits. The run shows the reason, for example "Waiting for the host "Build 1" to
   connect (offline)." ShipWarden tries again every 30 seconds. After 12 hours of waiting, the run fails. "Skip" stops the wait.
   The time before your approval, a wait for ShipWarden to open, and a wait for the usage budget do not count. A wait for

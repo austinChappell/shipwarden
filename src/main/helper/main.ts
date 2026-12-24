@@ -50,7 +50,7 @@ import { HostRuntimeStore } from '../hosts/runtime-store';
 import { worktreesRoot } from '../worktrees/git-worktree-service';
 import { HelperAgents } from './headless-agents';
 import { HelperAutomations } from './helper-automations';
-import { helperGitHub } from './helper-github';
+import { helperGitHub, originRepo } from './helper-github';
 import { HelperHosts, helperLocalHost } from './helper-hosts';
 import { HelperPlaces, helperSessionHost, helperTerminals } from './helper-workspaces';
 import { HelperServer } from './helper-server';
@@ -195,13 +195,14 @@ const allTerminals = helperTerminals(helperHosts.hosts);
 const places = new HelperPlaces(repo => allWorktrees.list(repo));
 
 /** GitHub for the CI automations. For a repository on a host, git runs on that host. */
-const github = new GitHubService(githubClient, hostGit(helperHosts.hosts));
+const repoGit = hostGit(helperHosts.hosts);
+const github = new GitHubService(githubClient, repoGit);
 
 /** The saved repository on the code host of each repository on an SSH host. The app writes the file. */
 const readHostRepoRefs = () =>
     new HostRepoRefs({
         file: join(userData, 'host-repo-refs.json'),
-        read: root => github.repoFor(root),
+        read: originRepo(repoGit),
         forget: roots => roots.forEach(root => github.forgetRemote(root)),
         worktrees: async root => (await allWorktrees.list(root)).map(item => item.path),
         parentOf: repo => github.parentOf(repo)

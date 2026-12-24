@@ -101,8 +101,9 @@ function checkRestoredSecrets(call: OpCall, value: Record<string, unknown>, save
  * Checks the repositories of a binding, and returns the value with the paths of the app.
  * - A repository on an SSH host must be in a project. The store removes a path that is not valid without an error, and an
  *   automation without repositories acts on all repositories.
- * - A request from an SSH host can give a path on that host. It becomes the `sw-ssh://` path when a project has it.
- * A repository on this Mac that no project has stays: the Automations view shows it as a problem.
+ * - In a request from an SSH host, an absolute path is a path on that host, also when a project has the same path on the
+ *   Mac. A project must have the repository. A path that the saved automation has already does not change.
+ * In a request of the Mac, a repository on this Mac that no project has stays: the Automations view shows it as a problem.
  * @throws A `CliError` with the repositories on SSH hosts.
  */
 function withBindingRepos(call: OpCall, value: Record<string, unknown>, known: readonly string[], saved: Automation | undefined): Record<string, unknown> {
@@ -110,14 +111,13 @@ function withBindingRepos(call: OpCall, value: Record<string, unknown>, known: r
     if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return value;
     const kept = new Set([...(saved?.binding.repos ?? []), ...(saved?.binding.labelRepos ?? []).map(rule => rule.repo)]);
     const check = (repo: unknown): unknown => {
-        if (typeof repo !== 'string' || known.includes(repo)) return repo;
-        const onHost = call.requestHost ? hostPathOf(repo, call.requestHost) : repo;
-        if (known.includes(onHost)) return onHost;
-        if (!isRemoteWorkspacePath(repo) || kept.has(repo)) return repo;
+        if (typeof repo !== 'string' || kept.has(repo)) return repo;
+        const path = call.requestHost ? hostPathOf(repo, call.requestHost) : repo;
+        if (known.includes(path) || (!call.requestHost && !isRemoteWorkspacePath(path))) return path;
         const remote = [...new Set(known.filter(isRemoteWorkspacePath))];
         throw new CliError(
             'badRequest',
-            `No project of ShipWarden has the repository "${repo}". The repositories on SSH hosts are: ${remote.join(', ') || 'none. Use project.repo.add'}.`
+            `No project of ShipWarden has the repository "${path}". The repositories on SSH hosts are: ${remote.join(', ') || 'none. Use project.repo.add'}.`
         );
     };
     return {

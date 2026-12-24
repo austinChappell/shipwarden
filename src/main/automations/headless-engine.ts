@@ -99,10 +99,10 @@ export interface HeadlessEngineOptions {
     checkHostRepo(path: string, repoPath: string | undefined, pullRequestUrl?: string): Promise<void>;
     /** The checks of a commit, and the saved log of an Actions job. Without them, the {{checks}} variable needs the app. */
     checks?: {
-        list(worktreePath: string, repoPath: string | undefined, sha: string): Promise<CheckRun[]>;
+        list(worktreePath: string, repoPath: string | undefined, sha: string, pullRequestUrl: string): Promise<CheckRun[]>;
         saveLog(worktreePath: string, jobId: number): Promise<string>;
         /** The text of the log for an agent on an SSH host. It cannot read a file of this Mac. */
-        readLog(worktreePath: string, repoPath: string | undefined, jobId: number): Promise<string>;
+        readLog(worktreePath: string, repoPath: string | undefined, jobId: number, pullRequestUrl: string): Promise<string>;
     };
     notify(title: string, body: string): void;
     /** A new run waits for the approval of the user. The helper sends a push notification. */
@@ -392,12 +392,13 @@ export class HeadlessEngine {
             return { values: {}, agentValues: {} };
         }
         const target = event.worktreePath;
-        const list = await checks.list(target, event.repoPath, event.pr.headSha);
+        const { headSha, url } = event.pr;
+        const list = await checks.list(target, event.repoPath, headSha, url);
         return checksRunVariables(
             await checksVariable(
                 list,
                 check => checks.saveLog(target, check.id).catch(() => undefined),
-                isRemoteWorkspacePath(target) ? check => checks.readLog(target, event.repoPath, check.id).catch(() => undefined) : undefined
+                isRemoteWorkspacePath(target) ? check => checks.readLog(target, event.repoPath, check.id, url).catch(() => undefined) : undefined
             )
         );
     }

@@ -1020,6 +1020,21 @@ describe('the core operations', () => {
         expect(saved).toEqual([]);
     });
 
+    it('never reads a path in a save from a host as a path of the Mac', async () => {
+        // The setup has a project with the repository "/r/app" of the Mac.
+        const { run, runFromHost, saved, approvals } = setup({ remote: true });
+        for (const binding of [{ repos: ['/r/app'] }, { labelRepos: [{ label: 'bug', repo: '/r/app' }] }]) {
+            const value = automation({ id: 'own', name: 'Own', binding });
+            await expect(runFromHost('automation.save', { automation: JSON.stringify(value) }, REMOTE_WORKTREE)).rejects.toThrow(
+                'No project of ShipWarden has the repository "sw-ssh://build-1/r/app".'
+            );
+        }
+        expect(approvals).toEqual([]);
+        expect(saved).toEqual([]);
+        await run('automation.save', { automation: JSON.stringify(automation({ id: 'own', name: 'Own', binding: { repos: ['/r/app'] } })) });
+        expect(saved[0].value).toMatchObject({ binding: { repos: ['/r/app'] } });
+    });
+
     it('changes only the absolute paths of worktree, repo, and folder without host', () => {
         expect(
             hostPaths({ worktree: '/home/me/a/../b/', repo: '/srv/api', folder: '/srv/web', branch: '/x', prompt: 'hi' }, 'build-1', [
