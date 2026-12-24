@@ -70,6 +70,33 @@ describe('PhonePrompts', () => {
         expect(writes).toEqual([PASTE, PASTE, '\r']);
     });
 
+    it('waits while the screen of an agent that starts slowly is empty', async () => {
+        const { state, writes, prompts, note } = setup();
+        state.screen = '\n  \n';
+        const sent = prompts.send(session, 'Fix the login page');
+        await vi.waitFor(() => expect(note()).toContain('The agent is starting.'));
+        state.screen = 'Do you trust this folder?';
+        await vi.waitFor(() => expect(note()).toContain('The agent is asking a question.'));
+        expect(writes).toEqual([]);
+        state.screen = '> ';
+        await sent;
+        expect(writes).toEqual([PASTE, '\r']);
+    });
+
+    it.each([
+        ['has the text', '> Fix the login page', [PASTE, '\r']],
+        ['does not have the text', '> ', [PASTE, PASTE, '\r']]
+    ])('does not answer a dialog that opens after the paste, when the agent then %s', async (_name, screen, expected) => {
+        const { state, writes, onWrite, prompts, note } = setup();
+        onWrite.mockImplementationOnce(() => (state.screen = 'Do you trust this folder?'));
+        const sent = prompts.send(session, 'Fix the login page');
+        await vi.waitFor(() => expect(note()).toContain('The agent is asking a question.'));
+        expect(writes).toEqual([PASTE]);
+        state.screen = screen;
+        await sent;
+        expect(writes).toEqual(expected);
+    });
+
     it('tells the user when the agent ended, closed, or did not become ready', async () => {
         const ended = setup();
         ended.state.found = { ...session, exited: true };

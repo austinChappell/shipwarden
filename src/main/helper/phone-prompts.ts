@@ -39,6 +39,15 @@ function showsPrompt(screen: string, prompt: string): boolean {
 }
 
 /**
+ * Returns why the agent cannot get input now, or undefined. An agent that starts slowly has an empty screen. Its first
+ * output can be a dialog, for example the folder trust question.
+ */
+function screenWait(screen: string): string | undefined {
+    if (!screen.trim()) return 'The agent is starting.';
+    return showsAgentDialog(screen) ? 'The agent is asking a question. Answer it first.' : undefined;
+}
+
+/**
  * Sends the prompts of the agents that the helper started for the phone. The phone got its answer already, so a prompt
  * must not get lost without a message.
  *
@@ -107,14 +116,19 @@ export class PhonePrompts {
         const { options } = this;
         const screen = await this.readyScreen(session, state);
         if (screen === undefined) return 'The output of the agent does not load.';
-        if (showsAgentDialog(screen)) return 'The agent is asking a question. Answer it first.';
+        const wait = screenWait(screen);
+        if (wait) return wait;
         // The link can drop after the paste. When the agent has the text, a second paste would add it again.
         if (!state.pasted || !showsPrompt(screen, prompt)) {
             options.write(session.id, bracketedPaste(prompt));
             state.pasted = true;
             await delay(options.timeouts?.submit ?? SUBMIT_DELAY_MS);
             // The new output shows that the link still works. The host ignores input after a drop of the link.
-            if ((await this.readyScreen(session, state)) === undefined) return 'The connection to the agent stopped.';
+            const after = await this.readyScreen(session, state);
+            if (after === undefined) return 'The connection to the agent stopped.';
+            // A dialog can open after the paste. Enter would select its default answer.
+            const waitAfter = screenWait(after);
+            if (waitAfter) return waitAfter;
         }
         options.write(session.id, '\r');
         return undefined;

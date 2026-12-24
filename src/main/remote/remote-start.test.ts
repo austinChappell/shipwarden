@@ -137,10 +137,12 @@ describe('RemoteStarter', () => {
 
 describe('RemoteStarter with a repository on an SSH host', () => {
     const REMOTE = 'sw-ssh://build-1/home/me/api';
-    const on = (connection: HostLink['connection']) =>
+    const on = (connection: HostLink['connection'], reason: Pick<HostLink, 'notPermitted'> = {}) =>
         setup({
             projects: async () => [{ id: 'p1', name: 'Work', repos: ['/repo', REMOTE] }],
-            hosts: async () => [{ config: { id: 'build-1', alias: 'build', displayName: 'Build server', settings: DEFAULT_HOST_SETTINGS }, connection }],
+            hosts: async () => [
+                { config: { id: 'build-1', alias: 'build', displayName: 'Build server', settings: DEFAULT_HOST_SETTINGS }, connection, ...reason }
+            ],
             start: async () => ({ worktreePath: `${REMOTE}-fix`, sessionId: 's9' })
         });
 
@@ -156,5 +158,10 @@ describe('RemoteStarter with a repository on an SSH host', () => {
         expect(await status(starter.start(body))).toBe(409);
         await expect(starter.start(body)).rejects.toThrow('The host "Build server" is offline.');
         expect(await status(starter.start({ repoPath: '/repo', prompt: 'Fix it' }))).toBeUndefined();
+    });
+
+    it('names the setting when the helper has no permission to connect to the host', async () => {
+        const start = on('offline', { notPermitted: true }).starter.start({ repoPath: REMOTE, prompt: 'Fix it' });
+        await expect(start).rejects.toThrow('Open ShipWarden on the Mac, or turn on "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile.');
     });
 });

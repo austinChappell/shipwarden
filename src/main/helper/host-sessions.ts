@@ -80,8 +80,11 @@ export class HostSessions {
                 })
             );
         } catch {
-            // The app does not answer, for example while it closes. Then the input cannot reach the hosts too.
-            this.last = new Map([...this.last].map(([id, item]) => [id, { ...item, link: { ...item.link, connection: 'reconnecting' } }]));
+            // The app does not answer, for example while it closes. Then the input cannot reach the hosts too. The app is
+            // open, so a missing permission of the helper is not the reason.
+            this.last = new Map(
+                [...this.last].map(([id, item]) => [id, { ...item, link: { ...item.link, connection: 'reconnecting', notPermitted: undefined } }])
+            );
         }
         return [...this.last.values()].flatMap(item => item.sessions);
     }

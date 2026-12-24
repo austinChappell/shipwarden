@@ -15,5 +15,8 @@ export function hostProblem(path: string, hosts: readonly HostLink[]): string | 
     const link = hosts.find(item => item.config.id === id);
     if (!link) return `The host "${id}" is not in Settings › Hosts on the Mac.`;
     if (link.connection === 'connected') return undefined;
+    if (link.notPermitted) {
+        return `The host "${link.config.displayName}" is not connected, because ShipWarden is closed on the Mac. Open ShipWarden on the Mac, or turn on "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile.`;
+    }
     return `The host "${link.config.displayName}" is ${HOST_CONNECTION_STATE_LABELS[link.connection].toLowerCase()}.`;
 }
