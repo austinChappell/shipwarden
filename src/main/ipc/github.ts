@@ -36,11 +36,14 @@ export function registerGitHubIpc({
     // A write with the code host token of this Mac for a path on an SSH host uses only the saved repository of the
     // project repository. A process on the host can change the "origin" remote. The reads for the window have no check. The
     // automation engine calls `githubCheckHostRepo` before their data goes to an agent on the host.
-    const checkHostRepo = (target: unknown) => hostRepoRefs.checkTarget(target, worktree => projectWorktrees.repoOf(worktree));
+    const checkHostRepo = (target: unknown, pullRequestUrl?: string) =>
+        hostRepoRefs.checkTarget(target, worktree => projectWorktrees.repoOf(worktree), pullRequestUrl);
     ipcMain.handle(IpcChannels.githubStatus, (_event, root: string) => reviewProviders.branchStatus(root));
     ipcMain.handle(IpcChannels.githubBranchSummaries, (_event, repoPath: string) => reviewProviders.branchSummaries(repoPath));
     ipcMain.handle(IpcChannels.githubMergedBranches, (_event, repoPath: string) => reviewProviders.mergedBranches(String(repoPath)));
-    ipcMain.handle(IpcChannels.githubCheckHostRepo, (_event, root: unknown) => checkHostRepo(root));
+    ipcMain.handle(IpcChannels.githubCheckHostRepo, (_event, root: unknown, pullRequestUrl?: unknown) =>
+        checkHostRepo(root, pullRequestUrl === undefined ? undefined : String(pullRequestUrl))
+    );
     ipcMain.handle(IpcChannels.githubCreatePullRequest, async (_event, root: string, request: NewPullRequest) => {
         await checkHostRepo(root);
         return (await host(root)).createPullRequest(root, newPullRequestOf(request));

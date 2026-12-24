@@ -86,7 +86,7 @@ import { agentStateStore } from '../terminal/agent-state-store';
 import { outputActivity } from '../terminal/output-activity';
 import { addRunToCache, automationRunsQuery, cachedRunState, patchRunState, replaceRunInCache } from './automation-queries';
 import { chatConnectionOf } from './chat-queries';
-import { HostSettle } from '@shared/host-wait';
+import { checkNewBranch, HostSettle } from '@shared/host-wait';
 import { remoteHosts } from '../hosts/host-queries';
 import { queueTask } from '../queue/queue-queries';
 import type { McpWatch } from '@shared/mcp';
@@ -243,11 +243,11 @@ export class AutomationEngine {
     private lastUsage: readonly ProviderUsage[] | undefined;
     /** Sends the events of the watched pull requests to their agents (the MCP tool watch_pull_request). */
     private readonly watcher = new PullRequestWatcher({
-        send: async (watch, message) => {
+        send: async (watch, message, pullRequestUrl) => {
             const actions = this.context?.actions;
             if (!actions) throw new Error('The automation engine is not ready.');
             // The message has data of the pull request. See `pullRequestHostPath`.
-            if (isRemoteWorkspacePath(watch.worktree)) await api.github.checkHostRepo(watch.worktree);
+            if (isRemoteWorkspacePath(watch.worktree)) await api.github.checkHostRepo(watch.worktree, pullRequestUrl);
             await actions.promptAgent({ path: watch.worktree }, message, { sessionId: watch.sessionId });
         },
         end: watch => api.mcp.unwatch(watch.id)
@@ -784,7 +784,7 @@ export class AutomationEngine {
             // Load the task lists before the actions, so a task lookup reads the cache and the Tasks view has the same data.
             if (looksUpTask(automation, run.event)) await this.hydrateTaskLists(context, automation, run.event);
             const prPath = pullRequestHostPath(automation, run.event);
-            if (prPath) await api.github.checkHostRepo(prPath);
+            if (prPath) await api.github.checkHostRepo(prPath, run.event.pr?.url);
             const extra = await this.extraVariables(context, automation, run.event);
             const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {
@@ -1009,7 +1009,7 @@ export class AutomationEngine {
                     onHost && event.trigger === 'task.new' && event.task
                         ? (earlier ?? (await context.actions.suggestTaskBranch(event.task, repoPath)).branch)
                         : undefined;
-                if (taskBranch && !earlier) await this.update(run.id, { startBranch: taskBranch });
+                if (taskBranch && !earlier) await this.keepNewBranch(run, repoPath, taskBranch);
                 const started =
                     event.trigger === 'task.new' && event.task && event.connectionId && event.pluginId
                         ? await context.actions.startTaskQuietly(
@@ -1118,6 +1118,15 @@ export class AutomationEngine {
         return worktree ? { repo, worktree } : undefined;
     }
 
+    /**
+     * Saves the branch of the first start on an SSH host. A worktree that exists before is not from this run, and its agent
+     * must not get the prompt. So the run fails then.
+     */
+    private async keepNewBranch(run: AutomationRun, repoPath: string, branch: string): Promise<void> {
+        await checkNewBranch(repoPath, branch, api.worktrees.list);
+        await this.update(run.id, { startBranch: branch });
+    }
+
     /** Makes a worktree for a scheduled run. The branch name comes from the action, with the variables. */
     private async startScheduled(
         context: EngineContext,
@@ -1130,7 +1139,7 @@ export class AutomationEngine {
     ) {
         const template = action.branch ?? `automation/${automation.id}-{{date}}-{{time}}`;
         const branch = earlier ?? branchName(renderTemplate(template, { ...values, time: values.time?.replace(':', '') }));
-        if (!earlier && isRemoteWorkspacePath(repoPath)) await this.update(run.id, { startBranch: branch });
+        if (!earlier && isRemoteWorkspacePath(repoPath)) await this.keepNewBranch(run, repoPath, branch);
         return context.actions.startInNewWorktree(
             repoPath,
             branch,

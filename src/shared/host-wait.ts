@@ -1,5 +1,6 @@
 import { HOST_CONNECTION_STATE_LABELS, type HostStatus } from './hosts';
 import { isRemoteWorkspacePath, remoteHostOf } from './workspace-path';
+import type { Worktree } from './worktrees';
 
 /*
  * The waits for an SSH host that is not connected. The plan runner, the automation engines, and the task queue use these
@@ -28,6 +29,12 @@ const HOST_WAIT_START = 'Waiting for the host "';
 
 /** The text of a step whose host is not in Settings › Hosts contains this. The timer also checks these steps again. */
 const HOST_MISSING = '" is not in Settings › Hosts. Add the host again';
+
+/** The reason of a wait while the app is open without a window. See `HostLink.appWithoutWindow`. */
+const APP_WITHOUT_WINDOW = 'ShipWarden is open without a window.';
+
+/** The reason of a wait while the background helper has no permission. See `HostLink.notPermitted`. */
+const NOT_PERMITTED = 'ShipWarden is closed, and the background helper has no permission to connect to SSH hosts.';
 
 const HOST_WAIT_NEXT: Record<HostWaitAction, string> = {
     start: 'The step starts',
@@ -64,10 +71,10 @@ export function hostWait(path: string, hosts: readonly HostLink[], action: HostW
     if (!status) return `The host "${id}${HOST_MISSING}, or ${HOST_WAIT_SKIP[action]}. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
     if (status.connection === 'connected') return undefined;
     if (status.appWithoutWindow) {
-        return `${HOST_WAIT_START}${status.config.displayName}" to connect. ShipWarden is open without a window. Open its window or quit it. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
+        return `${HOST_WAIT_START}${status.config.displayName}" to connect. ${APP_WITHOUT_WINDOW} Open its window or quit it. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
     }
     if (status.notPermitted) {
-        return `${HOST_WAIT_START}${status.config.displayName}" to connect. ShipWarden is closed, and the background helper has no permission to connect to SSH hosts. Open ShipWarden, or turn on "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
+        return `${HOST_WAIT_START}${status.config.displayName}" to connect. ${NOT_PERMITTED} Open ShipWarden, or turn on "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
     }
     return `${HOST_WAIT_START}${status.config.displayName}" to connect (${HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase()}). ${HOST_WAIT_NEXT[action]} when the host is connected.`;
 }
@@ -90,9 +97,37 @@ export function isHostWait(detail: string | undefined): boolean {
     return !!detail && (detail.includes(HOST_WAIT_START) || detail.includes(HOST_MISSING));
 }
 
+/**
+ * True when the text tells that the background helper cannot use the host until the user opens ShipWarden, quits it, or
+ * changes a setting. This wait can take days, so it has no time limit.
+ */
+export function isHostWaitForUser(detail: string): boolean {
+    return detail.startsWith(HOST_WAIT_START) && (detail.includes(APP_WITHOUT_WINDOW) || detail.includes(NOT_PERMITTED));
+}
+
 /** True when the text of a step tells that the step waits for its host to send the prompt to the agent. */
 export function isPromptHostWait(detail: string | undefined): boolean {
     return isHostWait(detail) && !!detail?.includes(HOST_WAIT_NEXT.prompt);
+}
+
+/**
+ * Checks the branch of the first start of a run or a task on an SSH host. The caller then saves the branch, and the next
+ * try after a drop of the link uses the worktree on it. So the branch must not have a worktree before the first start:
+ * that worktree is not from this start, and its agent must not get the prompt. A local path passes at once.
+ * @throws An error when the branch has a worktree, or when `list` fails.
+ */
+export async function checkNewBranch(
+    repoPath: string,
+    branch: string,
+    list: (repoPath: string) => Promise<readonly Pick<Worktree, 'path' | 'branch'>[]>
+): Promise<void> {
+    if (!isRemoteWorkspacePath(repoPath)) return;
+    const existing = (await list(repoPath)).find(item => item.branch === branch);
+    if (existing) {
+        throw new Error(
+            `The branch "${branch}" already has a worktree: ${existing.path}. ShipWarden did not start an agent in it. Remove the worktree, or use a different branch.`
+        );
+    }
 }
 
 /** The time after a connect in which the session list of a host can still miss sessions. */

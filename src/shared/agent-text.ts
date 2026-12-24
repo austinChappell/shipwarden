@@ -24,9 +24,16 @@ export function countImageMarks(screen: string): number {
     return screen.replace(/\s+/g, '').match(/\[Image#\d+\]/gi)?.length ?? 0;
 }
 
-/** Returns the prompt as a bracketed paste. Then new lines in the prompt do not submit it early. */
+/** All control characters (C0, DEL, and C1), but not the new line and the tab. */
+const CONTROL_CHARACTERS = /[^\P{Cc}\n\t]/gu;
+
+/**
+ * Returns the prompt as a bracketed paste. Then new lines in the prompt do not submit it early.
+ * The prompt can have text that the user did not write, for example a CI log. An end mark (`ESC[201~`) in it would end the
+ * paste, and the agent would get the remaining text as typed input. So the function removes the control characters.
+ */
 export function bracketedPaste(prompt: string): string {
-    return `\x1b[200~${prompt}\x1b[201~`;
+    return `\x1b[200~${prompt.replace(/\r\n?/g, '\n').replace(CONTROL_CHARACTERS, '')}\x1b[201~`;
 }
 
 /** Returns the prompt that sends the log of one failed CI job to an agent. */

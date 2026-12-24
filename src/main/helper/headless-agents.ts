@@ -2,6 +2,7 @@ import { agentStartCommand, type AgentMode } from '@shared/agent-modes';
 import { bracketedPaste, repoFolderName, showsAgentDialog } from '@shared/agent-text';
 import type { HookSettingsPaths } from '@shared/agents';
 import { branchValues, renderBranchTemplate } from '@shared/branch-template';
+import { checkNewBranch } from '@shared/host-wait';
 import { agentForRepo, type AppSettings } from '@shared/settings';
 import { branchNameForTask, taskLinkOf, taskPrompt, type Task, type TaskLink } from '@shared/tasks';
 import { AgentStartError, type QueueItem } from '@shared/task-queue';
@@ -106,6 +107,11 @@ export class HelperAgents implements HeadlessAgents {
             ...(model ? { model } : {})
         });
         return { worktree, session };
+    }
+
+    /** See `checkNewBranch` of `@shared/host-wait`. */
+    checkNewBranch(repoPath: string, branch: string): Promise<void> {
+        return checkNewBranch(repoPath, branch, repo => this.options.worktrees.list(repo));
     }
 
     /** Makes the branch name for an item of the task queue. */

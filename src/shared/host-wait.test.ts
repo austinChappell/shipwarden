@@ -1,12 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from './hosts';
-import { HOST_PLACE_MS, HOST_SETTLE_MS, HostSettle, hostWaits, isHostWait, type HostLink } from './host-wait';
+import { checkNewBranch, HOST_PLACE_MS, HOST_SETTLE_MS, HostSettle, hostWaits, isHostWait, type HostLink } from './host-wait';
 
 const REPO = 'sw-ssh://build-1/home/me/src/api';
 
 const link = (connection: HostConnectionState): HostLink[] => [
     { config: { id: 'build-1', alias: 'build-1', displayName: 'Build 1', settings: { agentForwarding: false, appTools: true } }, connection }
 ];
+
+describe('checkNewBranch', () => {
+    const list = async () => [{ path: `${REPO}-wt`, branch: 'eng-7' }];
+
+    it('refuses a branch that has a worktree on the host', async () => {
+        await expect(checkNewBranch(REPO, 'eng-7', list)).rejects.toThrow(`The branch "eng-7" already has a worktree: ${REPO}-wt.`);
+        await expect(checkNewBranch(REPO, 'eng-8', list)).resolves.toBeUndefined();
+    });
+
+    it('gives the error of the list, and does not read the list of a repository on this Mac', async () => {
+        const fails = vi.fn(async () => Promise.reject(new Error('The link closed.')));
+        await expect(checkNewBranch(REPO, 'eng-7', fails)).rejects.toThrow('The link closed.');
+        fails.mockClear();
+        await expect(checkNewBranch('/repo', 'eng-7', fails)).resolves.toBeUndefined();
+        expect(fails).not.toHaveBeenCalled();
+    });
+});
 
 describe('hostWaits', () => {
     it('gives the reason of a run and of a task, and nothing for a local path', async () => {

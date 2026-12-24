@@ -59,7 +59,7 @@ const hosts = {
     down: async (path: string) => (path.startsWith('sw-ssh://') ? (hostWait ?? noAnswer) : undefined)
 };
 
-const checkHostRepo = vi.fn(async (_path: string, _repo: string | undefined) => undefined);
+const checkHostRepo = vi.fn(async (_path: string, _repo: string | undefined, _pullRequestUrl?: string) => undefined);
 
 beforeEach(async () => {
     folder = await mkdtemp(path.join(os.tmpdir(), 'headless-engine-'));
@@ -77,6 +77,7 @@ beforeEach(async () => {
         started,
         prompts,
         sessions: async () => sessions,
+        checkNewBranch: async () => undefined,
         startInNewWorktree: async (repoPath, branch, prompt, agentId, _mode, _model, reuse) => {
             started.push({ repoPath, branch, prompt, agentId, ...(reuse ? { reuse } : {}) });
             const created = session({ id: 'new', worktreePath: `/wt/${branch}` });
@@ -349,6 +350,28 @@ describe('HeadlessEngine on an SSH host', () => {
         expect((await lastRun()).status).toBe('done');
     });
 
+    it('fails, and keeps no branch, when the branch has a worktree before the first start', async () => {
+        agents.checkNewBranch = async (_repo, branch) => {
+            throw new Error(`The branch "${branch}" already has a worktree.`);
+        };
+        await begin([{ ...start, branch: 'deps-update' }]);
+        const run = await lastRun();
+        expect(run).toMatchObject({ status: 'failed', detail: 'The branch "deps-update" already has a worktree.' });
+        expect(run.startBranch).toBeUndefined();
+        expect(agents.started).toEqual([]);
+    });
+
+    it('waits without a branch when the link is down before the check of the branch', async () => {
+        agents.checkNewBranch = async () => {
+            hostWait = WAIT;
+            throw new Error('The link closed.');
+        };
+        await begin([start]);
+        const run = await lastRun();
+        expect(run).toMatchObject({ status: 'held', detail: WAIT });
+        expect(run.startBranch).toBeUndefined();
+    });
+
     it('fails, and does not do a finished action again, when the host goes down after it', async () => {
         agents.startInNewWorktree = async () => {
             hostWait = WAIT;
@@ -444,7 +467,7 @@ describe('HeadlessEngine pull requests of a host', () => {
     it('fails the run with the reason when the "origin" remote is a different repository', async () => {
         checkHostRepo.mockRejectedValue(new Error('The "origin" remote is org/private.'));
         expect(await failCi()).toMatchObject({ status: 'failed', detail: expect.stringContaining('org/private') });
-        expect(checkHostRepo).toHaveBeenCalledWith(WORKTREE, REPO);
+        expect(checkHostRepo).toHaveBeenCalledWith(WORKTREE, REPO, 'https://github.com/o/r/pull/7');
         expect(agents.prompts).toEqual([]);
     });
 

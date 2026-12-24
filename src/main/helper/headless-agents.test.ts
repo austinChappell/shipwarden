@@ -166,6 +166,13 @@ describe('HelperAgents on an SSH host', () => {
         expect(writes[0][0]).toBe('old');
     });
 
+    it('refuses a new branch that has a worktree on the host', async () => {
+        const { agents, listed } = setup();
+        await expect(agents.checkNewBranch(REMOTE, 'deps')).resolves.toBeUndefined();
+        listed.push({ path: `${REMOTE}-deps`, branch: 'deps', isMain: false } as Worktree);
+        await expect(agents.checkNewBranch(REMOTE, 'deps')).rejects.toThrow('already has a worktree');
+    });
+
     it('never sends the prompt to a session of a different host', async () => {
         const { agents, sessions, created, writes, listed } = setup();
         const path = `${REMOTE}-deps`;

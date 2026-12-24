@@ -17,6 +17,7 @@ import {
 } from './automation-engine';
 import { DEFAULT_AUTOMATION_SETTINGS, EMPTY_RUN_STATE, type Automation, type AutomationEvent, type AutomationRun } from './automations';
 import type { CheckRun } from './github';
+import { hostWait, type HostLink } from './host-wait';
 import { BUDGET_WAIT_PREFIX } from './usage';
 
 const NOW = new Date(2026, 10, 23, 9, 0).getTime();
@@ -233,6 +234,22 @@ describe('holdRun', () => {
             expect(holdRun({ ...held, detail }, 'Waiting for the host.', true, LATER)).toMatchObject({ status: 'held', heldSince: LATER });
         }
         expect(holdRun(held, `${BUDGET_WAIT_PREFIX} until 09:00.`, false, LATER)).toMatchObject({ status: 'held' });
+    });
+
+    it('does not count a wait on a host that ends only when the user acts, and starts the time after it', async () => {
+        const repo = 'sw-ssh://build-1/home/me/src/api';
+        const link: HostLink = {
+            config: { id: 'build-1', alias: 'build-1', displayName: 'Build 1', settings: { agentForwarding: false, appTools: true } },
+            connection: 'offline'
+        };
+        const offline = hostWait(repo, [link], 'run') ?? '';
+        expect(holdRun({ ...held, detail: offline }, offline, true, LATER)).toMatchObject({ status: 'failed' });
+        for (const reason of [{ notPermitted: true }, { appWithoutWindow: true }]) {
+            const detail = hostWait(repo, [{ ...link, ...reason }], 'run') ?? '';
+            expect(holdRun({ ...held, detail }, detail, true, LATER)).toMatchObject({ status: 'held', detail });
+            // The app opened, and the host is connecting now.
+            expect(holdRun({ ...held, detail }, offline, true, LATER)).toEqual({ status: 'held', detail: offline, heldSince: LATER });
+        }
     });
 
     it('starts the time now for a held run of an older version', () => {

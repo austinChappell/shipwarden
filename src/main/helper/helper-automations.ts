@@ -29,8 +29,8 @@ export interface HelperAutomationsOptions {
     hosts: HostWaits;
     /** The GitHub requests. Only GitHub repositories give CI events in the helper. */
     github: {
-        /** Compares the "origin" remote of a path on an SSH host with the saved repository. It rejects when they are different. */
-        checkHostRepo(root: string, repo: string | undefined): Promise<void>;
+        /** Compares the "origin" remote of a path on an SSH host with the saved repository. It rejects when they are different. See `HostRepoRefs.check`. */
+        checkHostRepo(root: string, repo: string | undefined, pullRequestUrl?: string): Promise<void>;
         branchSummaries(root: string): Promise<Record<string, BranchSummary>>;
         /** `repo` is the project repository of the worktree. */
         checks(root: string, repo: string | undefined, sha: string): Promise<CheckRun[]>;
@@ -116,7 +116,7 @@ export class HelperAutomations {
             agents: options.agents,
             hosts: options.hosts,
             http: options.http,
-            checkHostRepo: (path, repo) => options.github.checkHostRepo(path, repo),
+            checkHostRepo: (path, repo, url) => options.github.checkHostRepo(path, repo, url),
             checks: {
                 list: (worktree, repo, sha) => options.github.checks(worktree, repo, sha),
                 saveLog: (worktree, jobId) => options.github.saveJobLog(worktree, jobId),
@@ -132,6 +132,7 @@ export class HelperAutomations {
             summaries: () => poller.summaries(),
             hosts: options.hosts,
             taskBranch: item => options.agents.taskBranch(item),
+            checkNewBranch: (repo, branch) => options.agents.checkNewBranch(repo, branch),
             startTask: (item, branch, reuse) => options.agents.startTask(item, branch, reuse),
             log: message => options.log(`[queue] ${message}`)
         });

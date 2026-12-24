@@ -30,10 +30,10 @@ describe('helperGitHub', () => {
 
     it('uses the saved repository for a host, and checks it with the project repository', async () => {
         const { github, checked, api } = setup(async () => SAVED);
-        await api.checkHostRepo(WORKTREE, REPO);
+        await api.checkHostRepo(WORKTREE, REPO, 'https://github.com/me/api/pull/7');
         await api.checks(WORKTREE, REPO, 'abc');
         expect(checked.mock.calls).toEqual([
-            [WORKTREE, REPO],
+            [WORKTREE, REPO, 'https://github.com/me/api/pull/7'],
             [WORKTREE, REPO]
         ]);
         expect(github.checks).toHaveBeenCalledWith(SAVED, 'abc');

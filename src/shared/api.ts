@@ -479,8 +479,9 @@ export interface ShipWardenApi {
         /**
          * Checks a worktree or a repository on an SSH host before a write with the code host token of this Mac: its "origin"
          * remote must give the saved repository of its project repository. A path on this Mac passes.
+         * With `pullRequestUrl`, the pull request must be of the saved repository too, or of its parent when it is a fork.
          */
-        checkHostRepo(root: string): Promise<void>;
+        checkHostRepo(root: string, pullRequestUrl?: string): Promise<void>;
         /** The pull requests of a repository for a filter of the Review view. */
         pullRequests(repo: RepoRef, filter: PullRequestFilter, query?: string): Promise<PullRequestSummary[]>;
         /** The open pull requests of a repository, with the review state of the viewer, for the Review view. */

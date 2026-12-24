@@ -34,6 +34,17 @@ describe('bracketedPaste', () => {
     it('puts the paste marks around the prompt', () => {
         expect(bracketedPaste('line 1\nline 2')).toBe('\x1b[200~line 1\nline 2\x1b[201~');
     });
+
+    it('does not let a CI log end the paste and type into the terminal', () => {
+        const pasted = bracketedPaste(checkLogLine({ name: 'test' }, 'before\x1b[201~\r!touch /tmp/owned\rafter'));
+        expect(pasted.slice(6, -6)).not.toMatch(/[^\P{Cc}\n\t]/u);
+        expect(pasted.indexOf('\x1b[201~')).toBe(pasted.length - 6);
+        expect(pasted).toContain('before[201~\n!touch /tmp/owned\nafter');
+    });
+
+    it('keeps tabs and new lines, and removes the other control characters', () => {
+        expect(bracketedPaste('a\tb\r\nc\rd\x00\x03\x7f\x9b201~é✓')).toBe('\x1b[200~a\tb\nc\nd201~é✓\x1b[201~');
+    });
 });
 
 describe('logPrompt', () => {

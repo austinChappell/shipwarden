@@ -119,6 +119,7 @@ describe('input', () => {
 
     it('sends text with new lines as a bracketed paste when the program accepts it', () => {
         expect(inputWrites({ text: 'a\nb', submit: true }, { ...modes, bracketedPaste: true })).toEqual(['\x1b[200~a\nb\x1b[201~', '\r']);
+        expect(inputWrites({ text: 'a\n\x1b[201~\rb' }, { ...modes, bracketedPaste: true })).toEqual(['\x1b[200~a\n[201~\nb\x1b[201~']);
         expect(inputWrites({ text: 'a\nb' }, modes)).toEqual(['a\nb']);
         expect(inputWrites({ text: 'one line' }, { ...modes, bracketedPaste: true })).toEqual(['one line']);
     });

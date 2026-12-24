@@ -39,7 +39,8 @@ async function setup(first: RepoRef | null = { owner: 'o', name: 'api' }) {
             forgotten.push([...roots]);
             for (const root of roots) cache.delete(root);
         },
-        worktrees: async root => (root === REMOTE ? [REMOTE, WORKTREE] : [root])
+        worktrees: async root => (root === REMOTE ? [REMOTE, WORKTREE] : [root]),
+        parentOf: async repo => (repo.owner === 'fork' ? { owner: 'up', name: 'api' } : null)
     });
     return { dir, host, cache, forgotten, refs };
 }
@@ -150,6 +151,29 @@ describe('HostRepoRefs', () => {
         await refs.removeHost('build-1');
         expect(await refs.get(REMOTE)).toBeUndefined();
         expect(await refs.get(other)).toEqual({ owner: 'o', name: 'api' });
+    });
+
+    it('refuses a pull request of a different repository, also after the host set the remote back', async () => {
+        const { refs } = await setup();
+        await refs.record(REMOTE);
+        await expect(refs.check(WORKTREE, REMOTE, 'https://github.com/O/api/pull/7')).resolves.toEqual({ owner: 'o', name: 'api' });
+        await expect(refs.check(WORKTREE, REMOTE, 'https://github.com/org/private/pull/7')).rejects.toThrow('The pull request is of org/private');
+        await expect(refs.check(WORKTREE, REMOTE, 'https://gitlab.com/o/api/-/merge_requests/7')).rejects.toThrow('The pull request is of gitlab.com/o/api');
+        await expect(refs.check(WORKTREE, REMOTE, '')).rejects.toThrow('an unknown repository');
+        await expect(refs.checkTarget(WORKTREE, async () => REMOTE, 'https://github.com/org/private/pull/7')).rejects.toThrow('org/private');
+    });
+
+    it('accepts a pull request of the parent of a saved fork', async () => {
+        const { refs } = await setup({ owner: 'fork', name: 'api' });
+        await refs.record(REMOTE);
+        await expect(refs.check(WORKTREE, REMOTE, 'https://github.com/up/api/pull/7')).resolves.toMatchObject({ owner: 'fork' });
+        await expect(refs.check(WORKTREE, REMOTE, 'https://github.com/org/private/pull/7')).rejects.toThrow('org/private');
+    });
+
+    it('accepts a pull request of the saved repository on GitLab', async () => {
+        const { refs } = await setup({ owner: 'git.example.com/team', name: 'api', host: 'gitlab' });
+        await refs.record(REMOTE);
+        await expect(refs.check(WORKTREE, REMOTE, 'https://git.example.com/team/api/-/merge_requests/7')).resolves.toMatchObject({ name: 'api' });
     });
 
     it('checks the target of a write from the window: a project repository or a worktree of it on a host', async () => {

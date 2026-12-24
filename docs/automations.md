@@ -642,12 +642,15 @@ The command `shipwarden project list` shows the path.
 - ShipWarden makes the worktree and starts the agent on the host.
 - When the host is not connected, the run waits. The run shows the reason, for example "Waiting for the host "Build 1" to
   connect (offline)." ShipWarden tries again every 30 seconds. After 12 hours of waiting, the run fails. "Skip" stops the wait.
-  The time before your approval, a wait for ShipWarden to open, and a wait for the usage budget do not count.
+  The time before your approval, a wait for ShipWarden to open, and a wait for the usage budget do not count. A wait for
+  you to open a window, or to permit the connections of the background helper, does not count either.
 - When the host answers but the start fails, the run fails and shows the error. An example is a repository folder that does
   not exist on the host. A task of the queue then counts a failed start.
 - Only a run that needs the host waits. A run that only shows a notification or posts a message starts at once.
 - When the link drops while ShipWarden starts the agent, the run waits too. The next try uses the worktree that the host
   made. When an earlier action of the run finished already, the run fails, because a new try would do that action again.
+- When the branch has a worktree on the host before the first start, the run fails, and its agent gets no prompt. A task
+  of the queue then counts a failed start. With a fixed branch name, remove the worktree before the next run.
 - A task of the queue on an offline host keeps its place and shows the reason. The queue starts the tasks of the other
   repositories. The wait does not count as a failed start.
 - A running task of the queue keeps its place for 5 minutes after its host disconnects. Then the other tasks can use the
@@ -655,8 +658,9 @@ The command `shipwarden project list` shows the path.
 - In a prompt, `{{checks}}` has the end of the log of each failed GitHub Actions job. An agent on the host cannot read a
   log file on this Mac. The other actions, for example an HTTP request, get the link of each check and no log text.
 - An agent on a host gets the data of a pull request or its checks only when the "origin" remote on the host is the
-  repository that ShipWarden saved. When the remote is different, or ShipWarden has no saved repository, the run fails
-  and shows the reason. The window still shows the pull requests and their checks.
+  repository that ShipWarden saved, and the pull request is of that repository. For a fork on GitHub, the pull request can
+  be of its parent. When they are different, or ShipWarden has no saved repository, the run fails and shows the
+  reason. The window still shows the pull requests and their checks.
 - `shipwarden automation save` refuses a repository on a host that is in no project.
 
 ## While ShipWarden is closed

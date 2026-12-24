@@ -406,6 +406,12 @@ export class ReviewProviders {
         return gitea ? giteaRepoRef(gitea) : (parseGitHubRemote(url) ?? null);
     }
 
+    /** Returns the parent of a GitHub fork. Returns null for a repository that is not a fork, and for other hosts. */
+    async parentOf(repo: RepoRef): Promise<RepoRef | null> {
+        const runtime = await this.runtimeFor(repo);
+        return runtime.kind === 'github' ? runtime.service.parentOf(repo) : null;
+    }
+
     /** Returns the open pull requests of a repository of the Review view, from the provider of its host. */
     async repoPullRequests(repo: RepoRef): Promise<RepoPullRequests> {
         const runtime = await this.runtimeFor(repo);

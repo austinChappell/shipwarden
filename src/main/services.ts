@@ -152,7 +152,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         file: join(userData, 'host-repo-refs.json'),
         read: root => reviewProviders.repoFor(root),
         forget: roots => reviewProviders.forgetRemotes(roots),
-        worktrees: async root => (await hostWorktrees.list(root)).map(item => item.path)
+        worktrees: async root => (await hostWorktrees.list(root)).map(item => item.path),
+        parentOf: repo => reviewProviders.parentOf(repo)
     });
     /** The main worktree of the repository of a folder on an SSH host, as a `sw-ssh://` URI. The host runs git. */
     const hostRepoRoot = async (uri: string) => {

@@ -203,7 +203,8 @@ const readHostRepoRefs = () =>
         file: join(userData, 'host-repo-refs.json'),
         read: root => github.repoFor(root),
         forget: roots => roots.forEach(root => github.forgetRemote(root)),
-        worktrees: async root => (await allWorktrees.list(root)).map(item => item.path)
+        worktrees: async root => (await allWorktrees.list(root)).map(item => item.path),
+        parentOf: repo => github.parentOf(repo)
     });
 
 /** The text of the screen of a session, from the output of its terminal. */

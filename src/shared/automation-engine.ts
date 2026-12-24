@@ -29,6 +29,7 @@ import {
 import { checkLine, checkLogLine } from './agent-text';
 import { describeCondition, httpVariables, renderTemplate, type HttpResponse } from './automation-templates';
 import type { CheckRun } from './github';
+import { isHostWaitForUser } from './host-wait';
 import type { RemoteAutomationRun } from './remote';
 import { BUDGET_WAIT_PREFIX, type ProviderUsage } from './usage';
 import { isRemoteWorkspacePath } from './workspace-path';
@@ -45,7 +46,7 @@ export function holdLimitDetail(onHost: boolean): string {
  * Returns the change of a run that must wait now for the reason `hold`: "held", or "failed" after `HOLD_LIMIT_MS`.
  * The time counts from the start of the wait, not from the start of the run. These times do not count:
  * - the time before the approval of the user,
- * - a wait for the app to open,
+ * - a wait for the app to open, also when the app is open without a window or the helper has no permission for the hosts,
  * - a wait for the usage budget. It can take days (a weekly limit).
  */
 export function holdRun(
@@ -54,7 +55,7 @@ export function holdRun(
     onHost: boolean,
     now: number
 ): { status: 'failed'; detail: string } | { status: 'held'; detail: string; heldSince: number } {
-    const free = (detail: string) => detail.startsWith(BUDGET_WAIT_PREFIX) || detail.startsWith(WAIT_FOR_APP_PREFIX);
+    const free = (detail: string) => detail.startsWith(BUDGET_WAIT_PREFIX) || detail.startsWith(WAIT_FOR_APP_PREFIX) || isHostWaitForUser(detail);
     const waited = run.status === 'held' && !free(run.detail ?? '');
     const heldSince = (waited ? run.heldSince : undefined) ?? now;
     if (now - heldSince > HOLD_LIMIT_MS && !free(hold)) return { status: 'failed', detail: holdLimitDetail(onHost) };

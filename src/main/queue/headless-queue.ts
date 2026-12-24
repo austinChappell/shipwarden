@@ -35,6 +35,8 @@ export interface HeadlessQueueOptions {
     hosts: HostWaits;
     /** Makes the branch name of the task of an item. */
     taskBranch(item: QueueItem): Promise<string>;
+    /** Rejects when the branch already has a worktree on the SSH host of the repository, or when the host does not answer. */
+    checkNewBranch(repoPath: string, branch: string): Promise<void>;
     /**
      * Makes the worktree of the task and starts its agent. Throws an error with a message. With `branch`, the worktree is on
      * that branch. With `reuse`, the task uses the worktree that an earlier try made on it.
@@ -150,6 +152,8 @@ export class HeadlessQueue {
             try {
                 // The item keeps the branch before a start on a host, so the next try finds the worktree that the host made.
                 const branch = item.startBranch ?? (isRemoteWorkspacePath(item.repoPath) ? await this.options.taskBranch(item) : undefined);
+                // A worktree that exists before the first start is not from this item. Its agent must not get the prompt.
+                if (branch && item.startBranch === undefined) await this.options.checkNewBranch(item.repoPath, branch);
                 if (branch) await this.change(current => markStartBranch(current, item.id, branch));
                 const { worktree, session } = await this.options.startTask(item, branch, item.startBranch !== undefined);
                 await this.change(state =>

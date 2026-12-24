@@ -16,8 +16,8 @@ export function helperGitHub(
 ): HelperAutomationsOptions['github'] {
     const repoOf = async (root: string, projectRepo: string | undefined) => (await refs().check(root, projectRepo)) ?? (await github.repoFor(root));
     return {
-        checkHostRepo: async (root, projectRepo) => {
-            await refs().check(root, projectRepo);
+        checkHostRepo: async (root, projectRepo, pullRequestUrl) => {
+            await refs().check(root, projectRepo, pullRequestUrl);
         },
         branchSummaries: root => github.branchSummaries(root),
         checks: async (root, projectRepo, sha) => {

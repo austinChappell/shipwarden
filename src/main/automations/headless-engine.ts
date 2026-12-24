@@ -73,6 +73,8 @@ export interface HeadlessAgents {
         model?: string,
         reuse?: boolean
     ): Promise<{ worktree: Pick<Worktree, 'path' | 'branch'>; session: TerminalSession }>;
+    /** Rejects when the branch already has a worktree on the SSH host of the repository, or when the host does not answer. */
+    checkNewBranch(repoPath: string, branch: string): Promise<void>;
     /** Sends a prompt to the agent session, else to the agent of the worktree, else to a new agent in the worktree. */
     promptAgent(
         worktreePath: string,
@@ -90,8 +92,11 @@ export interface HeadlessEngineOptions {
     /** The checks of the SSH hosts. A run on a host that is not connected waits. */
     hosts: HostWaits;
     http(request: AutomationHttpRequest): Promise<HttpResponse>;
-    /** Compares the "origin" remote of a path on an SSH host with the saved repository. It rejects when they are different. */
-    checkHostRepo(path: string, repoPath: string | undefined): Promise<void>;
+    /**
+     * Compares the "origin" remote of a path on an SSH host, and the repository of the pull request, with the saved
+     * repository. It rejects when they are different.
+     */
+    checkHostRepo(path: string, repoPath: string | undefined, pullRequestUrl?: string): Promise<void>;
     /** The checks of a commit, and the saved log of an Actions job. Without them, the {{checks}} variable needs the app. */
     checks?: {
         list(worktreePath: string, repoPath: string | undefined, sha: string): Promise<CheckRun[]>;
@@ -331,7 +336,7 @@ export class HeadlessEngine {
             }
             if (run.status !== 'running') await store.updateRun(run.id, { status: 'running', detail: '' });
             const prPath = pullRequestHostPath(automation, run.event);
-            if (prPath) await this.options.checkHostRepo(prPath, run.event.repoPath);
+            if (prPath) await this.options.checkHostRepo(prPath, run.event.repoPath, run.event.pr?.url);
             const extra = await this.checkVariables(automation, run.event);
             const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {
@@ -455,7 +460,11 @@ export class HeadlessEngine {
                 const earlier = first ? run.startBranch : undefined;
                 const branch = earlier ?? branchName(renderTemplate(template, { ...values, time: values.time?.replace(':', '') }));
                 // The run keeps the branch before the start, so the next try finds the worktree that the host made.
-                if (!earlier && isRemoteWorkspacePath(repoPath)) await store.updateRun(run.id, { startBranch: branch });
+                // A worktree that exists before the first start is not from this run. Its agent must not get the prompt.
+                if (!earlier && isRemoteWorkspacePath(repoPath)) {
+                    await agents.checkNewBranch(repoPath, branch);
+                    await store.updateRun(run.id, { startBranch: branch });
+                }
                 const started = await agents.startInNewWorktree(
                     repoPath,
                     branch,

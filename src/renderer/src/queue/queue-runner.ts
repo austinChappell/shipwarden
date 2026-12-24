@@ -20,7 +20,7 @@ import {
 } from '@shared/task-queue';
 import { taskPrompt, type Task } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
-import { HostSettle } from '@shared/host-wait';
+import { checkNewBranch, HostSettle } from '@shared/host-wait';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Worktree } from '@shared/worktrees';
 import { remoteHosts } from '../hosts/host-queries';
@@ -30,6 +30,8 @@ import { budgetWait } from '../usage-budget';
 import { errorText } from '../util';
 import { cachedQueue, changeQueue, queueQuery } from './queue-queries';
 import { queryClient } from '../query-client';
+
+const api = window.shipwarden;
 
 /** The functions of the app that the runner uses. They do not show dialogs or banners. They throw an error with a message. */
 export interface QueueRunnerActions {
@@ -186,6 +188,8 @@ export class QueueRunner {
             const branch =
                 item.startBranch ??
                 (isRemoteWorkspacePath(item.repoPath) ? (await context.actions.suggestTaskBranch(item.task, item.repoPath)).branch : undefined);
+            // A worktree that exists before the first start is not from this item. Its agent must not get the prompt.
+            if (branch && item.startBranch === undefined) await checkNewBranch(item.repoPath, branch, api.worktrees.list);
             if (branch) await changeQueue(state => markStartBranch(state, item.id, branch));
             const { worktree, session } = await context.actions.startTaskQuietly(
                 item.task,

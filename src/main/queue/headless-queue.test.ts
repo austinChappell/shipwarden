@@ -44,6 +44,7 @@ let queue: HeadlessQueue;
 /** True while the SSH hosts are offline. */
 let offline: boolean;
 let starts: { branch?: string; reuse?: boolean }[];
+let checkNewBranch: (repoPath: string, branch: string) => Promise<void>;
 const REMOTE = 'sw-ssh://build-1/home/me/src/api';
 const hostWait = async (path: string) => (offline && path === REMOTE ? 'Waiting for the host.' : undefined);
 
@@ -57,12 +58,14 @@ beforeEach(async () => {
     failAgent = new Set();
     offline = false;
     starts = [];
+    checkNewBranch = async () => undefined;
     queue = new HeadlessQueue({
         store,
         sessions: async () => sessions,
         summaries: () => ({}),
         hosts: { wait: hostWait, down: hostWait },
         taskBranch: async item => `${item.id}-branch`,
+        checkNewBranch: (repoPath, branch) => checkNewBranch(repoPath, branch),
         startTask: async (item: QueueItem, branch, reuse) => {
             starts.push({ branch, reuse });
             if (item.repoPath === REMOTE && fail.has(item.id)) offline = true;
@@ -195,6 +198,41 @@ describe('HeadlessQueue on an SSH host', () => {
         await queue.tick();
         expect(starts.at(-1)).toEqual({ branch: 'a-branch', reuse: true });
         expect((await itemA())?.status).toBe('running');
+    });
+
+    it('never uses a worktree that was there before the first start', async () => {
+        checkNewBranch = async () => {
+            throw new Error('The branch "a-branch" already has a worktree.');
+        };
+        await store.save(mixed(['a'], 1));
+        await queue.start();
+        await queue.tick();
+        now += 10 * 60_000;
+        await queue.tick();
+        const item = await itemA();
+        expect(item).toMatchObject({ status: 'queued', attempts: 2, error: 'The branch "a-branch" already has a worktree.' });
+        expect(item?.startBranch).toBeUndefined();
+        expect(starts).toEqual([]);
+    });
+
+    it('keeps no branch when the link is down before the check of the branch', async () => {
+        checkNewBranch = async () => {
+            offline = true;
+            throw new Error('The link closed.');
+        };
+        await store.save(mixed(['a'], 1));
+        await queue.start();
+        await queue.tick();
+        const item = await itemA();
+        expect(item).toMatchObject({ status: 'queued', attempts: 0 });
+        expect(item?.startBranch).toBeUndefined();
+        expect(starts).toEqual([]);
+        // The next try checks the branch again, and does not use an older worktree.
+        checkNewBranch = async () => undefined;
+        offline = false;
+        now += 10 * 60_000;
+        await queue.tick();
+        expect(starts).toEqual([{ branch: 'a-branch', reuse: false }]);
     });
 
     it('counts a failed start and keeps the error when the host answers', async () => {
