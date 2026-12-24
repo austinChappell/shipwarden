@@ -68,3 +68,30 @@ describe('the request context of the PTY host server', () => {
         expect(await forwarded.sendRequest('test/agentKey')).toBe('h1');
     });
 });
+
+describe('the idle timer of the PTY host server', () => {
+    it('does not start again when a session exits after the stop', async () => {
+        const folder = mkdtempSync(join(tmpdir(), 'sw-idle-'));
+        const socketPath = join(folder, 'host.sock');
+        let idle = 0;
+        const server = new PtyHostServer({ socketPath, buildId: 'test', idleMs: 20, onIdle: () => idle++ });
+        await server.start();
+        const socket = connect(socketPath);
+        const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
+        connection.listen();
+        try {
+            await connection.sendRequest(HostMethods.create, {
+                options: { cwd: folder, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' },
+                env: { SHELL: '/bin/sh', PATH: process.env.PATH }
+            });
+            server.stop();
+            // The exit of the session comes after the stop.
+            await new Promise(resolve => setTimeout(resolve, 500));
+            expect(idle).toBe(0);
+        } finally {
+            connection.dispose();
+            server.stop();
+            rmSync(folder, { recursive: true, force: true });
+        }
+    });
+});

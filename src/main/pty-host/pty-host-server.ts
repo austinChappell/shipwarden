@@ -391,6 +391,8 @@ export class PtyHostServer {
     /** Starts the idle timer when no app is connected and no session has a running process. */
     private checkIdle(delayMs = this.options.idleMs ?? 10_000): void {
         clearTimeout(this.idleTimer);
+        // `stop` ends the sessions, and their exits come after it. A stopped server is not idle.
+        if (!this.server) return;
         // An app that waits for hello also counts. The hello timer closes it within a short time.
         if (this.clients.size > 0 || this.pending.size > 0 || this.terminals.liveCount() > 0) {
             return;
