@@ -1188,8 +1188,9 @@ Differences from the design above:
   the app.
 - While the app runs without a window, the app has the connections, but the helper has the automation lock. So the runs
   and the queue items on a host wait until the app quits or opens a window. A start on a host from the phone fails.
-- A run or a queue item on a host that is not connected waits. A run fails after 12 hours. Before the start, it saves its
-  branch, so the next try uses the worktree that the host made.
+- A run or a queue item on a host that is not connected waits. A run fails after 12 hours of waiting. A wait for the user
+  to open a window, or to permit the connections of the helper, does not count (`isHostWaitForUser`). Before the start,
+  the run or the item saves its branch, so the next try uses the worktree that the host made.
 - `{{checks}}` has the end of the logs for an agent on a host, not a path of a log file on the Mac.
 - An agent that the helper starts gets no MCP server, on the Mac or on a host.
 - Slack in the helper uses only the repositories on the Mac.
