@@ -442,6 +442,8 @@ With push notifications on, the phone also gets "Agent needs input" for an agent
 - When a host does not answer in 5 seconds, the phone shows the last known worktrees of that host.
 - When a host is not connected, a start or an input fails, and the phone shows the state of the host. The agent does
   not get that input later. Send it again after the reconnect.
+- The first prompt of a new agent is different. When the background helper started the agent, the prompt waits for up to
+  30 minutes for the host. The phone shows the wait.
 
 ### While ShipWarden is closed
 
@@ -450,7 +452,10 @@ these settings:
 
 1. Turn on **Keep agents and phone access running when ShipWarden is closed** in Settings › Mobile. The phone then works
    while ShipWarden is closed.
-2. For the automations and the task queue, also turn on **Run while ShipWarden is closed** in the Automations view.
+2. Make sure that **Connect to SSH hosts when ShipWarden is closed** is on, below that setting. The dialog of the first
+   setting also turns it on. If you turned the first setting on in an older version of ShipWarden, this setting is off.
+   While it is off, the helper works only with the Mac.
+3. For the automations and the task queue, also turn on **Run while ShipWarden is closed** in the Automations view.
 
 The helper uses the hosts of Settings › Hosts, your `~/.ssh/config`, and your SSH agent, as the app does.
 

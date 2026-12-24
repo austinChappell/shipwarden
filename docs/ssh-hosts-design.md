@@ -1180,6 +1180,8 @@ Differences from the design above:
   fail as they do without a connection.
 - The app and the helper use the same ControlMaster, so one login serves both. The helper cannot do "Connect in
   terminal" or the first check of a host.
+- The helper connects only when the user permits it (`settings.remote.connectHosts`). The setting is off for a user who
+  turned the helper on before this setting existed.
 - The helper never forwards the SSH agent (`withoutAgent`). So it makes its own ControlMaster for a host with agent
   forwarding on.
 - While the app is open, the phone server of the helper gets the sessions, the output, and the input of the hosts through
