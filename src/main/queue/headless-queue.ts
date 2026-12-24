@@ -161,7 +161,7 @@ export class HeadlessQueue {
                     )
                 );
             } catch (error) {
-                if (await this.options.hosts.down(item.repoPath, item.repoPath, 'task')) {
+                if (await this.options.hosts.down(item.repoPath, 'task')) {
                     await this.change(current => markStartWaiting(current, item.id, this.now()));
                     continue;
                 }

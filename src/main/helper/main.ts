@@ -274,7 +274,7 @@ const automations = new HelperAutomations({
         return (await places.of(repos)).filter(place => !inReviewFolder(place.worktree.path));
     },
     agents: helperAgents,
-    hosts: hostWaits({ hosts: () => helperHosts.links(), read: repo => allWorktrees.list(repo) }),
+    hosts: hostWaits({ hosts: () => helperHosts.links(), answers: id => helperHosts.answers(id) }),
     github: helperGitHub(github, readHostRepoRefs),
     http: request => sendHttpRequest(request, networkReady),
     notify,

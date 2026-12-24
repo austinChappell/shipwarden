@@ -52,9 +52,11 @@ let notes: string[];
 let engine: HeadlessEngine;
 /** The wait text of the SSH hosts, or undefined while they are connected. */
 let hostWait: string | undefined;
+/** The text when a connected host does not answer after a failed call. */
+let noAnswer: string | undefined;
 const hosts = {
     wait: async (path: string) => (path.startsWith('sw-ssh://') ? hostWait : undefined),
-    down: async (path: string) => (path.startsWith('sw-ssh://') ? hostWait : undefined)
+    down: async (path: string) => (path.startsWith('sw-ssh://') ? (hostWait ?? noAnswer) : undefined)
 };
 
 const checkHostRepo = vi.fn(async (_path: string, _repo: string | undefined) => undefined);
@@ -67,6 +69,7 @@ beforeEach(async () => {
     sessions = [];
     notes = [];
     hostWait = undefined;
+    noAnswer = undefined;
     checkHostRepo.mockReset();
     const started: unknown[] = [];
     const prompts: unknown[] = [];
@@ -368,6 +371,49 @@ describe('HeadlessEngine on an SSH host', () => {
         await engine.tick();
         const run = (await store.runState()).runs.find(item => item.status === 'failed');
         expect(run?.detail).toContain('The run waited for its host for more than 12 hours.');
+    });
+
+    it('fails after 12 hours when the host is "connected" but each start gets no answer', async () => {
+        noAnswer = 'Waiting for the host "Build 1" to answer. The run starts when the host answers.';
+        agents.startInNewWorktree = async () => {
+            throw new Error('The link closed.');
+        };
+        await begin([start]);
+        const { id, heldSince } = await lastRun();
+        const run = async () => (await store.runState()).runs.find(item => item.id === id);
+        expect(await run()).toMatchObject({ status: 'held', detail: noAnswer });
+        now += 6 * 3600_000;
+        await engine.tick();
+        // A new try does not start the time again.
+        expect(await run()).toMatchObject({ status: 'held', heldSince });
+        now += 7 * 3600_000;
+        await engine.tick();
+        expect(await run()).toMatchObject({ status: 'failed', detail: 'The run waited for its host for more than 12 hours.' });
+    });
+
+    it('fails with the error when the host answers', async () => {
+        agents.startInNewWorktree = async () => {
+            throw new Error('The repository does not exist.');
+        };
+        await begin([start]);
+        expect(await lastRun()).toMatchObject({ status: 'failed', detail: 'The repository does not exist.' });
+    });
+
+    it('counts the 12 hours from the approval, not from the start of the run', async () => {
+        await store.save({ ...nightly([start]), limits: { approval: 'ask', maxRunsPerTarget: 3, maxRunning: 2 } });
+        await engine.start();
+        now += 2 * 60_000;
+        await engine.tick();
+        const { id } = await lastRun();
+        const run = async () => (await store.runState()).runs.find(item => item.id === id);
+        now += 13 * 3600_000;
+        hostWait = WAIT;
+        expect(await engine.approve(id)).toBe(true);
+        await vi.waitFor(async () => expect(await run()).toMatchObject({ status: 'held', detail: WAIT, heldSince: now }));
+        hostWait = undefined;
+        now += 30_000;
+        await engine.tick();
+        expect((await run())?.status).toBe('done');
     });
 });
 

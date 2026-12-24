@@ -119,17 +119,28 @@ export class HelperHosts {
     /**
      * The hosts of `hosts.json` with their connection states. A host without a connection in the helper is "connecting"
      * while the handover time runs. It is "offline" when the helper does not connect to it (`hostOwner`), and when the
-     * user does not permit the connections of the helper. While the app is connected to the helper, the app has all hosts,
-     * and `appWithoutWindow` gives this reason.
+     * user does not permit the connections of the helper (`notPermitted`). While the app is connected to the helper, the
+     * app has all hosts, and `appWithoutWindow` gives this reason.
      */
     async links(): Promise<HostLink[]> {
         const configs = await new HostStore(join(this.options.userData, 'hosts.json')).list();
-        const connects = this.started && (await this.options.allowed());
-        return configs.map(config => ({
-            config,
-            connection: this.ssh.get(config.id)?.state ?? (connects && hostOwner(config, this.appConnected) === 'helper' ? 'connecting' : 'offline'),
-            ...(this.appConnected ? { appWithoutWindow: true } : {})
-        }));
+        const allowed = await this.options.allowed();
+        return configs.map(config => {
+            const state = this.ssh.get(config.id)?.state;
+            const owned = hostOwner(config, this.appConnected) === 'helper';
+            return {
+                config,
+                connection: state ?? (this.started && allowed && owned ? 'connecting' : 'offline'),
+                ...(this.appConnected ? { appWithoutWindow: true } : {}),
+                // The permission does not help a host that only the app can connect to.
+                ...(!state && !allowed && owned ? { notPermitted: true } : {})
+            };
+        });
+    }
+
+    /** Sends a ping to a host. Returns false when it does not answer, and when the helper has no connection to it. */
+    async answers(id: string): Promise<boolean> {
+        return (await this.ssh.get(id)?.answers()) ?? false;
     }
 
     /** Connects to the hosts after the handover time, when no app is connected then and the user permits it. */

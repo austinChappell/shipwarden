@@ -6,8 +6,7 @@ import {
     clipDetail,
     decideRun,
     HEADLESS_TRIGGERS,
-    HOLD_LIMIT_MS,
-    holdLimitDetail,
+    holdRun,
     pullRequestHostPath,
     runHostPath,
     runHttpAction,
@@ -322,10 +321,11 @@ export class HeadlessEngine {
             const hostHold = hostPath ? await this.options.hosts.wait(hostPath, 'run') : undefined;
             const hold = hostHold ?? this.holdReason(automation, run, await this.options.agents.sessions(), state);
             if (hold) {
-                if (this.now() - run.createdAt > HOLD_LIMIT_MS) {
-                    await this.fail(run, automation, holdLimitDetail(!!hostHold));
-                } else if (run.status !== 'held' || run.detail !== hold) {
-                    await store.updateRun(run.id, { status: 'held', detail: hold });
+                const next = holdRun(run, hold, !!hostHold, this.now());
+                if (next.status === 'failed') {
+                    await this.fail(run, automation, next.detail);
+                } else if (run.status !== 'held' || run.detail !== hold || run.heldSince === undefined) {
+                    await store.updateRun(run.id, next);
                 }
                 return;
             }
@@ -345,9 +345,11 @@ export class HeadlessEngine {
             // A host that went down is not a failure. The run waits, and the timer tries it again. After a finished action,
             // the run fails, because a new try would do that action again.
             const hostPath = automation && log.actions === 0 ? runHostPath(automation, run.event) : undefined;
-            const down = hostPath ? await this.options.hosts.down(hostPath, run.event.repoPath ?? hostPath, 'run') : undefined;
+            const down = hostPath ? await this.options.hosts.down(hostPath, 'run') : undefined;
             if (down) {
-                await store.updateRun(run.id, { status: 'held', detail: down });
+                const next = holdRun(run, down, true, this.now());
+                if (next.status === 'failed') await this.fail(run, automation, next.detail);
+                else await store.updateRun(run.id, next);
                 return;
             }
             await this.fail(run, automation, [...log.lines.filter(Boolean), errorText(error)].join('\n'));

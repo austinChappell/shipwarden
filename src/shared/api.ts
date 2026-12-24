@@ -665,7 +665,10 @@ export interface ShipWardenApi {
         updateRun(
             id: string,
             change: Partial<
-                Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>
+                Pick<
+                    AutomationRun,
+                    'status' | 'detail' | 'worktreePath' | 'sessionId' | 'heldSince' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'
+                >
             >
         ): Promise<AutomationRun | undefined>;
         /**
@@ -801,6 +804,8 @@ export interface ShipWardenApi {
     hosts: {
         /** The hosts of `hosts.json` with their connection states and their last checks. */
         list(): Promise<HostStatus[]>;
+        /** Sends a ping to a host. Returns false when it does not answer. */
+        answers(id: string): Promise<boolean>;
         /** The aliases of `~/.ssh/config` and its Include files that are not in the list yet. */
         suggestions(): Promise<string[]>;
         /** Adds a host and starts its check. Throws an error when the alias is not valid or is in the list already. */
@@ -1297,6 +1302,7 @@ export const IpcChannels = {
     remoteTestPush: 'remote:testPush',
     remoteChanged: 'remote:changed',
     hostsList: 'hosts:list',
+    hostsAnswers: 'hosts:answers',
     hostsSuggestions: 'hosts:suggestions',
     hostsAdd: 'hosts:add',
     hostsCheck: 'hosts:check',

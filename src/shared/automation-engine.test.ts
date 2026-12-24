@@ -5,6 +5,8 @@ import {
     checksVariable,
     runHostPath,
     decideRun,
+    HOLD_LIMIT_MS,
+    holdRun,
     LIMIT_DETAIL,
     pendingRemoteRuns,
     pullRequestHostPath,
@@ -15,6 +17,7 @@ import {
 } from './automation-engine';
 import { DEFAULT_AUTOMATION_SETTINGS, EMPTY_RUN_STATE, type Automation, type AutomationEvent, type AutomationRun } from './automations';
 import type { CheckRun } from './github';
+import { BUDGET_WAIT_PREFIX } from './usage';
 
 const NOW = new Date(2026, 10, 23, 9, 0).getTime();
 
@@ -204,5 +207,35 @@ describe('pullRequestHostPath', () => {
         expect(pullRequestHostPath(send('{{pr.title}}'), { ...event, worktreePath })).toBeUndefined();
         expect(pullRequestHostPath(send('Fix it'), { ...event, pr, worktreePath })).toBeUndefined();
         expect(pullRequestHostPath({ actions: [{ type: 'notify', title: '{{pr.title}}' }] }, { ...event, pr, worktreePath })).toBeUndefined();
+    });
+});
+
+describe('holdRun', () => {
+    const LATER = NOW + HOLD_LIMIT_MS + 1;
+    const held = { status: 'held' as const, detail: 'Waiting for the agent.', heldSince: NOW };
+
+    it('keeps the start of the wait, also when the reason changes, and fails after the limit', () => {
+        expect(holdRun({ status: 'running' }, 'Waiting for the host.', true, NOW)).toEqual({
+            status: 'held',
+            detail: 'Waiting for the host.',
+            heldSince: NOW
+        });
+        expect(holdRun(held, 'Waiting for the host.', true, NOW + 1000)).toMatchObject({ status: 'held', heldSince: NOW });
+        expect(holdRun(held, 'Waiting for the host.', true, LATER)).toEqual({
+            status: 'failed',
+            detail: 'The run waited for its host for more than 12 hours.'
+        });
+        expect(holdRun(held, 'Waiting for the agent.', false, LATER)).toMatchObject({ status: 'failed', detail: 'The run waited for more than 12 hours.' });
+    });
+
+    it('does not count a wait for the app or for the usage budget', () => {
+        for (const detail of [`${BUDGET_WAIT_PREFIX} until 09:00.`, waitForAppDetail(['"Ask an agent"'])]) {
+            expect(holdRun({ ...held, detail }, 'Waiting for the host.', true, LATER)).toMatchObject({ status: 'held', heldSince: LATER });
+        }
+        expect(holdRun(held, `${BUDGET_WAIT_PREFIX} until 09:00.`, false, LATER)).toMatchObject({ status: 'held' });
+    });
+
+    it('starts the time now for a held run of an older version', () => {
+        expect(holdRun({ status: 'held', detail: 'Waiting for the host.' }, 'Waiting for the host.', true, LATER)).toMatchObject({ heldSince: LATER });
     });
 });

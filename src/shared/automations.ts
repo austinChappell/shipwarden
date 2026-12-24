@@ -1790,6 +1790,8 @@ export interface AutomationRun {
     worktreePath?: string;
     /** The agent session that the run used or started. */
     sessionId?: string;
+    /** The start of the wait of a held run. A run fails when it waits longer than `HOLD_LIMIT_MS`. See `holdRun`. */
+    heldSince?: number;
     /**
      * The branch of a new worktree on an SSH host, from the time before the start. The link can drop during the start, and
      * the host can still make the worktree. The next try of the run then uses the worktree with this branch.

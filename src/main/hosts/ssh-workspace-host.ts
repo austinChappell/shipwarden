@@ -815,6 +815,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
     }
 
     /**
+     * Sends a ping now. Returns true when the host answers it. The last known state can be "connected" while the link is
+     * down. Without an answer, the host closes the link and connects again.
+     */
+    async answers(): Promise<boolean> {
+        return this.ping();
+    }
+
+    /**
      * Stops the daemons of older builds and their sessions. The daemon of the current build continues to run.
      * Returns the number of sessions that stopped.
      */
@@ -1589,11 +1597,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return withRelaySignal(cancel, connection, signal => cli(request, host, signal));
     }
 
-    /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */
-    private async ping(): Promise<void> {
+    /**
+     * Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again.
+     * Returns true when the answer came on the current link.
+     */
+    private async ping(): Promise<boolean> {
         const connection = this.connection;
         const channel = this.channel;
-        if (!connection || !channel || this.currentState !== 'connected') return;
+        if (!connection || !channel || this.currentState !== 'connected') return false;
         clearTimeout(this.pingTimer);
         try {
             const sentAt = Date.now();
@@ -1603,14 +1614,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 `The host did not answer in ${Math.round(this.timing.pingTimeoutMs / 1000)} seconds.`
             );
             // The clock of the host can change, for example after a sync with a time server.
-            if (this.channel === channel) this.setClock(hello, sentAt);
-            if (this.channel === channel) this.schedulePing();
+            if (this.channel !== channel) return false;
+            this.setClock(hello, sentAt);
+            this.schedulePing();
+            return true;
         } catch (error) {
-            if (this.channel !== channel) return;
+            if (this.channel !== channel) return false;
             this.lastError = error instanceof Error ? error.message : String(error);
             // The close of the channel starts the reconnect.
             channel.close();
             this.onClosed(channel, this.lastError);
+            return false;
         }
     }
 

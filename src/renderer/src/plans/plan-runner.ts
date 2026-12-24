@@ -349,7 +349,7 @@ export class PlanRunner {
             }
             // "resendPrompt" uses the agent of the worktree when one runs. Else it starts a new agent.
             await this.resendPrompt(planId, stepId).catch(async error => {
-                const down = await remoteHosts.down(step.worktreePath as string, step.repo as string, 'prompt');
+                const down = await remoteHosts.down(step.worktreePath as string, 'prompt');
                 const latest = cachedPlan(planId);
                 if (down) await this.waitForHost(planId, step, down);
                 else if (latest) await this.attention(latest, step, `The prompt did not get to the agent: ${errorText(error)}`);
@@ -454,7 +454,7 @@ export class PlanRunner {
         } catch (error) {
             // A host that went down is not a failure. The step is pending again, and the timer starts it after the connect.
             // The step keeps its branch: the host possibly made the worktree, and the next try uses that worktree.
-            const down = await remoteHosts.down(repo, repo, 'start');
+            const down = await remoteHosts.down(repo, 'start');
             if (down) {
                 await this.patchStep(plan.id, step.id, { status: 'pending', startedAt: undefined, detail: down });
                 return;
@@ -485,7 +485,7 @@ export class PlanRunner {
             await this.patchStep(plan.id, step.id, { sessionId: session.id, turnFrom, detail: 'The agent is working on the step.' });
         } catch (error) {
             // A host that went down after the worktree exists is not a failure. The timer sends the prompt after the connect.
-            const down = await remoteHosts.down(worktree.path, repo, 'prompt');
+            const down = await remoteHosts.down(worktree.path, 'prompt');
             if (down) {
                 await this.patchStep(plan.id, step.id, { status: 'attention', detail: down });
                 return;
@@ -572,7 +572,7 @@ export class PlanRunner {
         try {
             await api.github.checkHostRepo(worktree.path);
         } catch (error) {
-            const down = await remoteHosts.down(worktree.path, repo, 'check');
+            const down = await remoteHosts.down(worktree.path, 'check');
             if (down) await this.waitForHost(planId, step, down);
             else {
                 await this.attention(
@@ -590,7 +590,7 @@ export class PlanRunner {
             const pr = await this.openPullRequest(plan, index, worktree.path);
             await this.patchStep(planId, stepId, { status: 'done', pr, finishedAt: Date.now(), detail: `Opened pull request #${pr.number}.${notes}` });
         } catch (error) {
-            const down = await remoteHosts.down(worktree.path, repo, 'check');
+            const down = await remoteHosts.down(worktree.path, 'check');
             if (down) {
                 await this.waitForHost(planId, step, down);
                 return;
@@ -778,7 +778,7 @@ export class PlanRunner {
                     detail = `#${merged} merged. The branch already has all commits of ${onto}.`;
                 }
             } catch (error) {
-                const down = await remoteHosts.down(step.worktreePath, step.repo, 'rebase');
+                const down = await remoteHosts.down(step.worktreePath, 'rebase');
                 if (down) {
                     await this.patchStep(planId, stepId, { restack: { ...restack, state: 'failed' }, detail: `#${merged} merged. ${down}` });
                     return;
@@ -904,7 +904,7 @@ export class PlanRunner {
                 return false;
             }
         } catch (error) {
-            const down = step.repo ? await remoteHosts.down(worktreePath, step.repo, 'check') : undefined;
+            const down = step.repo ? await remoteHosts.down(worktreePath, 'check') : undefined;
             if (down) await this.waitForHost(plan.id, step, down);
             else await this.attention(plan, step, `#${mergedPr.number} merged, but the rebase onto ${onto} did not work: ${errorText(error)}`, worktreePath);
             return false;

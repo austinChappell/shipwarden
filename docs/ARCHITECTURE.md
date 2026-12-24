@@ -879,7 +879,8 @@ The user guide and the file format are in [automations.md](automations.md).
 - **Run flow.** A matching rule makes a run: a dry run, a skip (the limit for the target, or the plan usage at or
   above `settings.automations.pauseAtUsage`), a pending run ("ask first"), or a run that starts at once. A run with
   `sendToAgent` waits ("held") while the agent works, starts or waits for an answer. The engine tries held runs again
-  when an agent becomes done or idle, and every 30 seconds. A held run fails after 12 hours. At start, a run that was
+  when an agent becomes done or idle, and every 30 seconds. A held run fails after 12 hours
+  (`holdRun`, from `AutomationRun.heldSince`). At start, a run that was
   "running" fails, because the app closed during it.
 - **Actions.** The app gives the engine quiet versions of its actions: `promptAgent`, `startTaskQuietly`,
   `startInNewWorktree`, `removeWorktreeQuietly` and `moveTaskToStatus`. They show no dialog and no banner, and they do
@@ -1450,7 +1451,9 @@ on a TCP port.
   connected. Before a start on a host, the run or the item saves `startBranch`. After a drop of the link, the next try
   finds the worktree of that branch. `HostSettle.releases` gives the place of a running queue item to other tasks after its
   host is away for `HOST_PLACE_MS`. While the app is open without a window, it has the hosts, and the helper has the
-  automation lock. The runs on hosts then wait with their own reason (`HostLink.appWithoutWindow`). In the helper, `helperTerminals` and `helperSessionHost`
+  automation lock. The runs on hosts then wait with their own reason (`HostLink.appWithoutWindow`). When
+  `connectHosts` is off, the reason is `HostLink.notPermitted`. After a failed call, `hostWaits.down` sends a ping to the
+  host (`SshWorkspaceHost.answers`). When the host answers, the error is a real error, and there is no wait. In the helper, `helperTerminals` and `helperSessionHost`
   (`src/main/helper/helper-workspaces.ts`) send the sessions to the hosts of `HelperHosts`. The snapshot for the phone and
   Slack use only the repositories on the Mac.
 - The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/host-wait.ts`). The PR group

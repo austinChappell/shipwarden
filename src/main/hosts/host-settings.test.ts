@@ -39,7 +39,12 @@ function fakeConnections() {
         get: id => {
             const state = states.get(id);
             return state
-                ? { state, lastError: state === 'offline' ? (errors.get(id) ?? 'The link dropped.') : undefined, retryNow: () => retries.push(id) }
+                ? {
+                      state,
+                      lastError: state === 'offline' ? (errors.get(id) ?? 'The link dropped.') : undefined,
+                      retryNow: () => retries.push(id),
+                      answers: async () => state === 'connected'
+                  }
                 : undefined;
         }
     };

@@ -16,6 +16,11 @@ export type HostLink = Pick<HostStatus, 'config' | 'connection'> & {
      * helper does the work only while no window is open, so the app then has no window.
      */
     appWithoutWindow?: boolean;
+    /**
+     * True when the app is closed and the user does not permit the SSH connections of the background helper
+     * (`RemoteSettings.connectHosts`). The host then stays offline until the user opens the app.
+     */
+    notPermitted?: boolean;
 };
 
 /** Each text of a step that waits for its host contains this. The timer checks these steps again. */
@@ -60,6 +65,9 @@ export function hostWait(path: string, hosts: readonly HostLink[], action: HostW
     if (status.connection === 'connected') return undefined;
     if (status.appWithoutWindow) {
         return `${HOST_WAIT_START}${status.config.displayName}" to connect. ShipWarden is open without a window. Open its window or quit it. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
+    }
+    if (status.notPermitted) {
+        return `${HOST_WAIT_START}${status.config.displayName}" to connect. ShipWarden is closed, and the background helper has no permission to connect to SSH hosts. Open ShipWarden, or turn on "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile. ${HOST_WAIT_NEXT[action]} when the host is connected.`;
     }
     return `${HOST_WAIT_START}${status.config.displayName}" to connect (${HOST_CONNECTION_STATE_LABELS[status.connection].toLowerCase()}). ${HOST_WAIT_NEXT[action]} when the host is connected.`;
 }
@@ -132,8 +140,11 @@ export class HostSettle {
 export interface HostProbe {
     /** All hosts of Settings › Hosts. */
     hosts(): Promise<readonly HostLink[]>;
-    /** Reads the worktrees of the repository from its host. It rejects when the host does not answer. */
-    read(repo: string): Promise<unknown>;
+    /**
+     * Sends a ping to the host with this ID. Returns false when the host does not answer. The ping does not use a
+     * repository, so an error of git on the host does not change the result.
+     */
+    answers(hostId: string): Promise<boolean>;
 }
 
 /** The checks of the hosts before and after a call to a host. */
@@ -144,11 +155,12 @@ export interface HostWaits {
      */
     wait(path: string, action: HostWaitAction): Promise<string | undefined>;
     /**
-     * After a call failed: returns the wait text when the host is not connected, or when it does not answer a read of
-     * `repo`. The last known state can be "connected" while the link is down, until the ping finds the problem. Returns
-     * undefined for a local path and for a host that answers: then the error is a real error.
+     * After a call failed: returns the wait text when the host is not connected, or when it does not answer a
+     * ping. The last known state can be "connected" while the link is down, until a ping finds the problem. Returns
+     * undefined for a local path and for a host that answers: then the error is a real error, for example a repository
+     * folder that does not exist.
      */
-    down(path: string, repo: string, action: HostWaitAction): Promise<string | undefined>;
+    down(path: string, action: HostWaitAction): Promise<string | undefined>;
 }
 
 export function hostWaits(probe: HostProbe): HostWaits {
@@ -159,14 +171,12 @@ export function hostWaits(probe: HostProbe): HostWaits {
     };
     return {
         wait,
-        down: async (path, repo, action) => {
-            if (!isRemoteWorkspacePath(path)) return undefined;
+        down: async (path, action) => {
+            const id = remoteHostOf(path);
+            if (!id) return undefined;
             const text = await wait(path, action);
             if (text) return text;
-            const answers = await probe.read(repo).then(
-                () => true,
-                () => false
-            );
+            const answers = await probe.answers(id).catch(() => false);
             return answers ? undefined : hostNoAnswer(path, await probe.hosts().catch(() => []), action);
         }
     };

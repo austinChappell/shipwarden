@@ -17,7 +17,7 @@ import { sshMessageNeedsTerminal } from './ssh-errors';
 /** The part of `SshHosts` that Settings › Hosts uses. */
 export interface HostConnections {
     sync(configs: readonly HostConfig[]): void;
-    get(id: string): { state: HostConnectionState; lastError: string | undefined; retryNow(): void } | undefined;
+    get(id: string): { state: HostConnectionState; lastError: string | undefined; retryNow(): void; answers(): Promise<boolean> } | undefined;
 }
 
 export interface HostSettingsOptions {
@@ -94,6 +94,12 @@ export class HostSettings {
     async list(): Promise<HostStatus[]> {
         await this.start();
         return this.statuses();
+    }
+
+    /** Sends a ping to a host. Returns false when it does not answer, and when it has no connection. */
+    async answers(id: string): Promise<boolean> {
+        await this.start();
+        return (await this.options.connections.get(id)?.answers()) ?? false;
     }
 
     /** The aliases of `~/.ssh/config` that are not hosts of the list yet. */

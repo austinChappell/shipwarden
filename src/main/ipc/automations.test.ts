@@ -12,6 +12,7 @@ describe('runChangeOf', () => {
             detail: 'Waiting',
             worktreePath: 'sw-ssh://build-1/home/me/wt',
             sessionId: 's1',
+            heldSince: 5,
             startBranch: 'automation/nightly-1',
             noteName: 'note.md',
             tokens: 10,

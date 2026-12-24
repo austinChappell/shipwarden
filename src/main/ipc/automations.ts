@@ -139,7 +139,7 @@ export function runChangeOf(value: unknown): RunChange {
     for (const key of ['detail', 'worktreePath', 'sessionId', 'startBranch', 'noteName'] as const) {
         if (typeof raw[key] === 'string') change[key] = raw[key];
     }
-    for (const key of ['tokens', 'cacheReads'] as const) {
+    for (const key of ['heldSince', 'tokens', 'cacheReads'] as const) {
         const value = raw[key];
         if (typeof value === 'number' && Number.isFinite(value) && value >= 0) change[key] = Math.round(value);
     }

@@ -363,6 +363,7 @@ const api: ShipWardenApi = {
     },
     hosts: {
         list: () => ipcRenderer.invoke(IpcChannels.hostsList),
+        answers: id => ipcRenderer.invoke(IpcChannels.hostsAnswers, id),
         suggestions: () => ipcRenderer.invoke(IpcChannels.hostsSuggestions),
         add: input => ipcRenderer.invoke(IpcChannels.hostsAdd, input),
         check: id => ipcRenderer.invoke(IpcChannels.hostsCheck, id),

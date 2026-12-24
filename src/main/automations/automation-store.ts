@@ -21,7 +21,7 @@ import { JsonStore } from '../tasks/json-store';
 
 /** The fields of a run that `updateRun` can change. */
 export type RunChange = Partial<
-    Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>
+    Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'heldSince' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>
 >;
 
 /**

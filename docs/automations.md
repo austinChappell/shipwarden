@@ -641,7 +641,10 @@ The command `shipwarden project list` shows the path.
 
 - ShipWarden makes the worktree and starts the agent on the host.
 - When the host is not connected, the run waits. The run shows the reason, for example "Waiting for the host "Build 1" to
-  connect (offline)." ShipWarden tries again every 30 seconds. After 12 hours, the run fails. "Skip" stops the wait.
+  connect (offline)." ShipWarden tries again every 30 seconds. After 12 hours of waiting, the run fails. "Skip" stops the wait.
+  The time before your approval, a wait for ShipWarden to open, and a wait for the usage budget do not count.
+- When the host answers but the start fails, the run fails and shows the error. An example is a repository folder that does
+  not exist on the host. A task of the queue then counts a failed start.
 - Only a run that needs the host waits. A run that only shows a notification or posts a message starts at once.
 - When the link drops while ShipWarden starts the agent, the run waits too. The next try uses the worktree that the host
   made. When an earlier action of the run finished already, the run fails, because a new try would do that action again.
@@ -677,6 +680,8 @@ when ShipWarden is closed" on.
   states of its agents, so the helper sees them. The phone does not show the agents on hosts yet.
 - The helper cannot use the hosts while ShipWarden is open without a window, because the app has the connections. The
   runs and the tasks on hosts then wait. Open the window or quit ShipWarden.
+- The helper connects to the hosts only when "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile is on.
+  When it is off, the runs and the tasks on hosts wait until you open ShipWarden, and their text names the setting.
 - A run that asks for approval waits. You can approve or skip it on the iPhone, in the Agents tab. The phone shows
   the runs that are waiting for approval also while the app is open.
 - The helper reads GitHub with `GITHUB_TOKEN` or the GitHub CLI (`gh auth login`). It cannot read a token that you

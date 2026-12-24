@@ -24,7 +24,7 @@ export function loadHostList(): Promise<HostStatus[]> {
 }
 
 /** The checks of the hosts for the plan runner, the automation engine, and the task queue of the page. */
-export const remoteHosts = hostWaits({ hosts: loadHostList, read: repo => window.shipwarden.worktrees.list(repo) });
+export const remoteHosts = hostWaits({ hosts: loadHostList, answers: id => api.answers(id) });
 
 /** The SSH hosts with their connection states. The list loads one time. Then the main process sends each change. */
 export function useHostStatuses(): HostStatus[] {

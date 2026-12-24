@@ -1727,6 +1727,20 @@ describe('SshWorkspaceHost', () => {
         expect(host.lastError).toBeUndefined();
     });
 
+    it('tells if the host answers, also while the last known state is "connected"', async () => {
+        const { host } = makeHost();
+        expect(await host.answers()).toBe(false);
+        await host.start();
+        expect(await host.answers()).toBe(true);
+        // An error of git on the host is not a link that is down.
+        await expect(host.worktrees.list(join(link.home, 'missing'))).rejects.toThrow();
+        expect(await host.answers()).toBe(true);
+        link.freeze();
+        expect(host.state).toBe('connected');
+        expect(await host.answers()).toBe(false);
+        expect(host.state).toBe('reconnecting');
+    });
+
     it('is offline after the first retries fail, and tries at once on retryNow', async () => {
         const { host, recorded } = makeHost({ ...FAST, retryDelaysMs: [10, 10] });
         link.failOpens = 3;

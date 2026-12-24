@@ -208,7 +208,7 @@ export class QueueRunner {
                 )
             );
         } catch (error) {
-            if (await remoteHosts.down(item.repoPath, item.repoPath, 'task')) {
+            if (await remoteHosts.down(item.repoPath, 'task')) {
                 await changeQueue(state => markStartWaiting(state, item.id, Date.now()));
                 return;
             }

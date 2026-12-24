@@ -33,9 +33,8 @@ import {
     clipDetail,
     decideRun,
     describeActions,
-    HOLD_LIMIT_MS,
     actionNeedsHost,
-    holdLimitDetail,
+    holdRun,
     newRunId,
     pullRequestHostPath,
     runHostPath,
@@ -69,7 +68,7 @@ import type { BranchSummary, CheckRun, MergedPullRequest, RepoRef, RequestedRevi
 import type { NotificationSettings } from '@shared/notifications';
 import { linkMatchesTask, pickCollection, type StartStatusResult, type Task, type TaskLink, type TaskPerson, type TaskSource } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
-import { BUDGET_WAIT_PREFIX, type ProviderUsage } from '@shared/usage';
+import type { ProviderUsage } from '@shared/usage';
 import { budgetWait } from '../usage-budget';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Worktree } from '@shared/worktrees';
@@ -773,11 +772,11 @@ export class AutomationEngine {
             const hostHold = hostPath ? await remoteHosts.wait(hostPath, 'run') : undefined;
             const hold = hostHold ?? this.holdReason(context, automation, run);
             if (hold) {
-                // A wait for the usage budget can take days (a weekly limit). It does not fail after HOLD_LIMIT_MS.
-                if (Date.now() - run.createdAt > HOLD_LIMIT_MS && !hold.startsWith(BUDGET_WAIT_PREFIX)) {
-                    await this.fail(run, automation, holdLimitDetail(!!hostHold));
-                } else if (run.status !== 'held' || run.detail !== hold) {
-                    await this.update(run.id, { status: 'held', detail: hold });
+                const next = holdRun(run, hold, !!hostHold, Date.now());
+                if (next.status === 'failed') {
+                    await this.fail(run, automation, next.detail);
+                } else if (run.status !== 'held' || run.detail !== hold || run.heldSince === undefined) {
+                    await this.update(run.id, next);
                 }
                 return;
             }
@@ -800,9 +799,11 @@ export class AutomationEngine {
             // A host that went down is not a failure. The run waits, and the timer tries it again. After a finished action,
             // the run fails, because a new try would do that action again.
             const hostPath = automation && log.actions === 0 ? runHostPath(automation, run.event) : undefined;
-            const down = hostPath ? await remoteHosts.down(hostPath, run.event.repoPath ?? hostPath, 'run') : undefined;
+            const down = hostPath ? await remoteHosts.down(hostPath, 'run') : undefined;
             if (down) {
-                await this.update(run.id, { status: 'held', detail: down });
+                const next = holdRun(run, down, true, Date.now());
+                if (next.status === 'failed') await this.fail(run, automation, next.detail);
+                else await this.update(run.id, next);
                 return;
             }
             // Keep the results of the actions that ran before the error.

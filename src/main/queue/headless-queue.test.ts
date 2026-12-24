@@ -2,7 +2,16 @@ import { mkdtemp, rm } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AgentStartError, addToQueue, changeQueueSettings, EMPTY_QUEUE, START_GRACE_MS, type QueueItem, type QueueState } from '@shared/task-queue';
+import {
+    AgentStartError,
+    addToQueue,
+    changeQueueSettings,
+    EMPTY_QUEUE,
+    MAX_START_ATTEMPTS,
+    START_GRACE_MS,
+    type QueueItem,
+    type QueueState
+} from '@shared/task-queue';
 import type { Task } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { HOST_PLACE_MS } from '@shared/host-wait';
@@ -186,6 +195,17 @@ describe('HeadlessQueue on an SSH host', () => {
         await queue.tick();
         expect(starts.at(-1)).toEqual({ branch: 'a-branch', reuse: true });
         expect((await itemA())?.status).toBe('running');
+    });
+
+    it('counts a failed start and keeps the error when the host answers', async () => {
+        failAgent = new Set(['a']);
+        await store.save(mixed(['a'], 1));
+        await queue.start();
+        for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt += 1) {
+            await queue.tick();
+            now += 10 * 60_000;
+        }
+        expect(await itemA()).toMatchObject({ status: 'failed', attempts: MAX_START_ATTEMPTS, error: 'The agent stopped at its start.' });
     });
 
     it('uses the worktree again when only the agent did not start, on a host and on this Mac', async () => {
