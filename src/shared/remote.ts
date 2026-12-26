@@ -29,6 +29,11 @@ export interface RemoteSettings {
      * A macOS launch agent starts the helper. Off by default.
      */
     keepRunning: boolean;
+    /**
+     * True when the background helper can connect to the SSH hosts of Settings › Hosts while ShipWarden is closed. Off
+     * until the user agrees, also for a user who turned `keepRunning` on before this setting existed.
+     */
+    connectHosts: boolean;
     /** True when ShipWarden sends push notifications to the paired phones through the push relay. Off by default. */
     notifications: boolean;
     /** The address of the push relay (`relay/` in the ShipWarden repository). */
@@ -45,6 +50,7 @@ export const DEFAULT_REMOTE_SETTINGS: RemoteSettings = {
     enabled: false,
     port: DEFAULT_REMOTE_PORT,
     keepRunning: false,
+    connectHosts: false,
     notifications: false,
     relayUrl: DEFAULT_PUSH_RELAY_URL
 };
@@ -80,6 +86,7 @@ export function normalizeRemoteSettings(raw: unknown): RemoteSettings {
         enabled: value.enabled === true,
         port,
         keepRunning: value.keepRunning === true,
+        connectHosts: value.connectHosts === true,
         notifications: value.notifications === true,
         relayUrl: cleanRelayUrl(value.relayUrl) ?? DEFAULT_PUSH_RELAY_URL
     };

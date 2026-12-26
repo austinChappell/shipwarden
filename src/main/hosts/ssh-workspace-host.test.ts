@@ -45,7 +45,7 @@ import { watchNetwork, networkSignature } from './network-watch';
 import { sshControlPath, type SshTarget } from './ssh-args';
 import { sshTransport, type HostChannel, type HostTransport } from './ssh-channel';
 import { forgetOnRuntimeError, keepRuntimeFolder, needsInstall, SshHosts } from './ssh-hosts';
-import { listSocketsScript, parseSockets } from './outdated-daemon';
+import { listSocketsScript, OutdatedDaemon, parseSockets } from './outdated-daemon';
 import {
     bulkParamsRequest,
     changesProxy,
@@ -648,20 +648,23 @@ describe('SshWorkspaceHost', () => {
         agentKey?: string,
         mcp?: SshWorkspaceHostOptions['mcp'],
         appId?: string,
-        cli?: SshWorkspaceHostOptions['cli']
+        cli?: SshWorkspaceHostOptions['cli'],
+        background = false
     ) {
         if (!reuse) link.setup();
         const { events, recorded } = recorder();
+        const transport = link.transport();
         const host = new SshWorkspaceHost({
             id: 'h1',
             name: 'devbox',
-            transport: link.transport(),
+            transport,
             events,
             timing,
             ...(agentKey ? { agentKey } : {}),
             ...(mcp ? { mcp } : {}),
             ...(appId ? { appId } : {}),
             ...(cli ? { cli } : {}),
+            ...(background ? { background } : {}),
             ...(router ? { router } : {}),
             ...(carryOver ? { carryOver } : {}),
             replay: (id, replay) => {
@@ -673,7 +676,7 @@ describe('SshWorkspaceHost', () => {
             onFilesChanged: event => recorded.filesChanged.push(event)
         });
         hosts.push(host);
-        return { host, recorded };
+        return { host, recorded, transport };
     }
 
     it('runs the git changes and the checkpoints on the host, with the sw-ssh paths of the app', async () => {
@@ -1310,6 +1313,59 @@ describe('SshWorkspaceHost', () => {
         second.host.dispose();
     });
 
+    it('connects the app and the background helper at the same time, and sends the relay requests only to the app', async () => {
+        const mcpToken = 'f'.repeat(43);
+        const app = makeHost(
+            FAST,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            async (_token, message) => ({ jsonrpc: '2.0', id: (message as { id: number }).id, result: 'app' }),
+            'install-1:h1',
+            async () => ({ ok: true, result: { text: 'app' } })
+        );
+        await app.host.start();
+        await app.host.writeMcpConfig('codex', mcpToken);
+        // The helper has the same app ID and connects later, so it is the newest connection.
+        const helper = makeHost(FAST, undefined, true, undefined, undefined, undefined, 'install-1:h1', undefined, true);
+        await helper.host.start();
+        expect([app.host.state, helper.host.state]).toEqual(['connected', 'connected']);
+        expect(link.servers).toHaveLength(1);
+
+        // Both get the output, and both can send input.
+        const session = await helper.host.terminals.create({ cwd: link.home, title: 'cat', cols: 80, rows: 24, command: 'cat' }, SHELL_ENV);
+        expect((await app.host.terminals.list()).map(item => item.id)).toEqual([session.id]);
+        app.host.terminals.write(session.id, 'from-app\r');
+        helper.host.terminals.write(session.id, 'from-helper\r');
+        const got = (recorded: Recorded) => ['from-app', 'from-helper'].every(text => (recorded.data[session.id] ?? '').includes(text));
+        await until(() => got(app.recorded) && got(helper.recorded));
+
+        const relayPath = relaySocketPath(link.socketPath, BUILD);
+        const { token } = JSON.parse(readFileSync(join(link.home, '.shipwarden', 'cli.json'), 'utf8')) as { token: string };
+        const mcp = { relay: 'mcp', token: mcpToken, message: { jsonrpc: '2.0', id: 5, method: 'tools/list' } };
+        const cli = { protocol: 1, token, command: 'agent.list', args: {}, cwd: '/home/dev' };
+        // A ping of the helper must not change this.
+        helper.host.retryNow();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(await relay(relayPath, mcp)).toEqual({ ok: true, result: { jsonrpc: '2.0', id: 5, result: 'app' } });
+        expect(await relay(relayPath, cli)).toEqual({ ok: true, result: { text: 'app' } });
+        expect(await relay(relayPath, { ...cli, appId: 'install-1:h1' })).toEqual({ ok: true, result: { text: 'app' } });
+
+        // While only the helper is connected, the agents get the "not connected" error, and the session continues.
+        app.host.dispose();
+        let answer: unknown;
+        for (let tries = 0; tries < 50; tries++) {
+            answer = await relay(relayPath, mcp);
+            if (!(answer as { ok: boolean }).ok) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(answer).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        expect(await relay(relayPath, cli)).toEqual({ ok: false, error: { code: 'noWindow', message: RELAY_NOT_CONNECTED } });
+        expect((await helper.host.terminals.list())[0]).toMatchObject({ id: session.id, exited: false });
+        await helper.host.terminals.kill(session.id);
+    });
+
     it('relays an MCP message of an agent on a daemon of an older build to the app that issued its token', async () => {
         const mcpToken = 'm'.repeat(43);
         const old = makeHost(FAST, undefined, false, undefined, undefined, undefined, 'install-1:h1');
@@ -1375,6 +1431,70 @@ describe('SshWorkspaceHost', () => {
         expect(appA.host.state).toBe('connected');
         expect(link.stops).toEqual([]);
         expect((await appA.host.terminals.list()).find(item => item.id === session.id)?.exited).toBe(false);
+    });
+
+    it('closes the channel at once when the host stops during the token read', async () => {
+        const { host, transport } = makeHost();
+        let readToken: (token: string) => void = () => undefined;
+        const token = vi.fn(() => new Promise<string>(resolve => (readToken = resolve)));
+        transport.token = token;
+        const started = host.start();
+        await until(() => token.mock.calls.length === 1);
+        const channel = link.channel;
+        host.dispose();
+        // The token read has no answer yet.
+        await expect(Promise.race([channel.closed, new Promise(resolve => setTimeout(() => resolve('open'), 1000))])).resolves.not.toBe('open');
+        readToken(TOKEN);
+        await started;
+        expect(host.state).toBe('offline');
+        expect(link.channels).toHaveLength(1);
+    });
+
+    // The helper gives the hosts to the app while it is looking for older daemons.
+    it.each(['openBuild', 'list', 'otherApps'] as const)('leaves no link to an older daemon when the host stops during %s', async step => {
+        const old = makeHost();
+        link.build = OLD_BUILD;
+        await old.host.start();
+        const session = await old.host.terminals.create({ cwd: link.home, title: 'agent', cols: 80, rows: 24, command: 'exec sleep 30' }, SHELL_ENV);
+        old.host.dispose();
+        link.build = BUILD;
+
+        const helper = makeHost(FAST, undefined, true, undefined, undefined, undefined, undefined, undefined, true);
+        const stopAt = async () => {
+            helper.host.dispose();
+            // The app connects only after the helper closed its links.
+            await new Promise(resolve => setTimeout(resolve, 50));
+        };
+        const transport = helper.transport;
+        const openBuild = transport.openBuild?.bind(transport);
+        if (!openBuild) throw new Error('The transport has no openBuild.');
+        const opened: HostChannel[] = [];
+        transport.openBuild = async (...args) => {
+            const channel = await openBuild(...args);
+            opened.push(channel);
+            if (step === 'openBuild') await stopAt();
+            return channel;
+        };
+        const spy =
+            step === 'openBuild'
+                ? undefined
+                : vi.spyOn(OutdatedDaemon.prototype, step).mockImplementationOnce(async function (this: OutdatedDaemon) {
+                      // The answer comes, and the host stops before the search continues.
+                      const answer = step === 'list' ? [{ ...session, hostOutdated: true }] : 0;
+                      this.running.add(session.id);
+                      await stopAt();
+                      return answer as never;
+                  });
+        await helper.host.start();
+        spy?.mockRestore();
+        expect(opened).toHaveLength(1);
+        await expect(Promise.race([opened[0].closed, new Promise(resolve => setTimeout(() => resolve('open'), 1000))])).resolves.not.toBe('open');
+
+        // The app is the only app of the older daemon, so it shows the running agent.
+        const { host, recorded } = makeHost(FAST, undefined, true);
+        await host.start();
+        expect(recorded.sessionLists).toEqual([[session.id]]);
+        expect((await host.terminals.list())[0]).toMatchObject({ id: session.id, hostOutdated: true });
     });
 
     it('refuses "Stop" for an outdated daemon after another app connects to it', async () => {
@@ -1619,6 +1739,27 @@ describe('the ssh transport', () => {
     let folder: string;
     afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
+    it('starts no ssh when the host stops during the install of the runtime', async () => {
+        folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-fake-ssh-')));
+        const fake = join(folder, 'ssh');
+        writeFileSync(fake, '#!/bin/sh\ntouch "$OUT/started"\n');
+        chmodSync(fake, 0o755);
+        let installed: (folder: string) => void = () => undefined;
+        const runtimeFolder = vi.fn(() => new Promise<string>(resolve => (installed = resolve)));
+        const transport = sshTransport(
+            { alias: 'devbox', agentForwarding: false, controlFolder: folder },
+            { runtimeFolder, binary: fake, env: { ...process.env, OUT: folder } }
+        );
+        const host = new SshWorkspaceHost({ id: 'h1', name: 'devbox', transport, events: recorder().events, timing: FAST });
+        const started = host.start();
+        await until(() => runtimeFolder.mock.calls.length === 1);
+        host.dispose();
+        installed('/x');
+        await started;
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(readdirSync(folder)).toEqual(['ssh']);
+    });
+
     it('uses the same ControlMaster for the channel and for the bulk commands', async () => {
         folder = realpathSync(mkdtempSync(join(tmpdir(), 'sw-fake-ssh-')));
         const fake = join(folder, 'ssh');
@@ -1848,6 +1989,7 @@ describe('SshHosts', () => {
             return stop;
         });
         const opens: string[] = [];
+        const agentKeys: (string | undefined)[] = [];
         const install = vi.fn(async () => '/none');
         const hosts = new SshHosts({
             controlFolder: '/tmp/none',
@@ -1857,9 +1999,10 @@ describe('SshHosts', () => {
             install,
             watch,
             timing: { retryDelaysMs: [60_000], steadyRetryMs: 60_000 },
-            transport: (_target, config, runtimeFolder) => ({
+            transport: (_target, config, runtimeFolder, agentKey) => ({
                 open: async () => {
                     await runtimeFolder();
+                    agentKeys.push(agentKey);
                     opens.push(config.id);
                     throw new Error('no ssh in this test');
                 },
@@ -1880,6 +2023,8 @@ describe('SshHosts', () => {
             await until(() => hosts.get('h1')?.state === 'connecting' && opens.length === 2);
             onChange();
             await until(() => opens.length === 3);
+            // The app sends the key also without forwarding, so its connect removes an old agent link.
+            expect(agentKeys).toEqual(['install-a:h1', 'install-a:h1', 'install-a:h1']);
             // One install for each host object. The retry of the second host uses the kept folder.
             expect(install).toHaveBeenCalledTimes(2);
             hosts.sync([]);

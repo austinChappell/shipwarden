@@ -39,10 +39,25 @@ describe('pairing links', () => {
 describe('normalizeRemoteSettings', () => {
     const push = { notifications: false, relayUrl: DEFAULT_PUSH_RELAY_URL };
     it('is off by default and keeps a valid port only', () => {
-        expect(normalizeRemoteSettings(undefined)).toEqual({ enabled: false, port: DEFAULT_REMOTE_PORT, keepRunning: false, ...push });
-        expect(normalizeRemoteSettings({ enabled: true, port: 8443 })).toEqual({ enabled: true, port: 8443, keepRunning: false, ...push });
-        expect(normalizeRemoteSettings({ enabled: true, port: 8443, keepRunning: true })).toEqual({ enabled: true, port: 8443, keepRunning: true, ...push });
-        expect(normalizeRemoteSettings({ enabled: 'yes', port: 80 })).toEqual({ enabled: false, port: DEFAULT_REMOTE_PORT, keepRunning: false, ...push });
+        expect(normalizeRemoteSettings(undefined)).toEqual({ enabled: false, port: DEFAULT_REMOTE_PORT, keepRunning: false, connectHosts: false, ...push });
+        expect(normalizeRemoteSettings({ enabled: true, port: 8443 })).toEqual({ enabled: true, port: 8443, keepRunning: false, connectHosts: false, ...push });
+        expect(normalizeRemoteSettings({ enabled: true, port: 8443, keepRunning: true })).toEqual({
+            enabled: true,
+            port: 8443,
+            keepRunning: true,
+            connectHosts: false,
+            ...push
+        });
+        // A user who turned the helper on before the update did not agree to the SSH connections.
+        expect(normalizeRemoteSettings({ keepRunning: true }).connectHosts).toBe(false);
+        expect(normalizeRemoteSettings({ keepRunning: true, connectHosts: true }).connectHosts).toBe(true);
+        expect(normalizeRemoteSettings({ enabled: 'yes', port: 80 })).toEqual({
+            enabled: false,
+            port: DEFAULT_REMOTE_PORT,
+            keepRunning: false,
+            connectHosts: false,
+            ...push
+        });
     });
 
     it('keeps the notification switch and a valid relay address', () => {

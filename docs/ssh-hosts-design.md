@@ -426,7 +426,8 @@ The `lsp/` group (`LspService` in `src/main/host-runtime/lsp-service.ts`) carrie
   use it too. Git on the host can need it for `git fetch` and `git push` over SSH. With forwarding on, the app sends
   its agent key in each `hello`. The daemon runs each request of that connection with `SSH_AUTH_SOCK` set to the agent
   link of the key (`gitAgentSocket` in `git-changes-service.ts`), so the push of the Changes tab uses the agent too.
-  When git on the host cannot log in, the error tells the fix (`hostGitErrorMessage`).
+  When git on the host cannot log in, the error tells the fix (`hostGitErrorMessage`). The background helper never
+  forwards the agent, also when the setting is on (`withoutAgent` in `src/main/helper/helper-hosts.ts`).
 - **Settings › Hosts** (`HostSettings` in `src/main/hosts/host-settings.ts`) adds a host to `hosts.json` and runs the
   preflight check. The page shows "Ready", or the reason and the fix, and the `loginctl enable-linger` command when
   linger is off. The connection starts only after a good check, when the app knows the CPU type of the host. "Connect in
@@ -533,7 +534,7 @@ The hook server runs in the runtime, as in the PTY host today. Nothing changes f
   keeps it in `<app data>/install-id`. The entry ID comes from the alias, so it alone is not unique.
   - The app runs `env SHIPWARDEN_AGENT_KEY=<key> swr connect`. At each connect, the bridge points the link of the key
     to its own `SSH_AUTH_SOCK` (`updateAgentLink` in `src/main/host-runtime/bridge.ts`). Without agent forwarding, it
-    removes the link of the key.
+    removes the link of the key. The background helper sends no key here, so its connect changes no link.
   - Only when the entry forwards the agent, `SshWorkspaceHost` sends the key with each new session. The daemon gives
     the session the link of the key as `SSH_AUTH_SOCK`, and removes the key from the environment. A session without a
     key gets no `SSH_AUTH_SOCK`.

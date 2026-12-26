@@ -42,10 +42,11 @@ import { ScreenMirror } from '../remote/screen-mirror';
 import { loadLoginShellPath, loginShellCaFile } from '../shell-env';
 import { JsonStore } from '../tasks/json-store';
 import { UsageService } from '../usage/usage-service';
-import { localOnly, WORKTREE_PATHS } from '../hosts/local-workspace-host';
-import { GitWorktreeService, worktreesRoot } from '../worktrees/git-worktree-service';
+import { HostRuntimeStore } from '../hosts/runtime-store';
+import { worktreesRoot } from '../worktrees/git-worktree-service';
 import { HelperAgents } from './headless-agents';
 import { HelperAutomations } from './helper-automations';
+import { HelperHosts, helperLocalHost } from './helper-hosts';
 import { HelperServer } from './helper-server';
 import { helperSocketPath } from './protocol';
 
@@ -127,7 +128,8 @@ function inReviewFolder(target: string): boolean {
  * It has no pull requests: only the app reads GitHub and Azure DevOps (with its tokens and trusted certificates).
  */
 // The helper uses only local git. A `sw-ssh://` path fails with a clear error and does not get to git.
-const worktrees = localOnly(new GitWorktreeService(), 'worktrees', WORKTREE_PATHS);
+const localHost = helperLocalHost(terminals);
+const worktrees = localHost.worktrees;
 
 /**
  * The projects with the repositories on this Mac only. Phase 1 of remote worktrees keeps the repositories on SSH hosts
@@ -162,7 +164,27 @@ const networkReady = new Promise<void>(resolve => {
  * GitHub for the CI automations. The token comes from GITHUB_TOKEN or the GitHub CLI. The saved tokens of
  * Settings › Code review are encrypted with the keychain of the app, so the helper cannot read them.
  */
-const github = new GitHubService(new GitHubClient({ ready: networkReady }));
+const githubClient = new GitHubClient({ ready: networkReady });
+const github = new GitHubService(githubClient);
+
+/**
+ * The SSH hosts while the app is closed. The events of their sessions go nowhere yet: the phone, Slack, the automations,
+ * and the task queue see only the sessions and the repositories of this Mac.
+ */
+const helperHosts = new HelperHosts({
+    userData,
+    local: localHost,
+    isLocalSession: id => terminals.has(id),
+    allowed: async () => (await readSettings()).remote.connectHosts,
+    runtimes: new HostRuntimeStore({
+        folder: join(userData, 'host-runtime'),
+        version,
+        ready: networkReady,
+        token: () => githubClient.optionalToken()
+    }),
+    events: { data: () => undefined, exit: () => undefined, agentState: () => undefined },
+    log: message => log(`[hosts] ${message}`)
+});
 
 /** The text of the screen of a session, from the output of the PTY host. */
 async function screenText(id: string): Promise<string | undefined> {
@@ -412,7 +434,8 @@ const control = new HelperServer({
     onResize: (id, cols, rows) => {
         terminalSizes.set(id, { cols, rows });
         remote.terminalResized(id, cols, rows);
-    }
+    },
+    onAppConnected: connected => helperHosts.setAppConnected(connected)
 });
 
 async function stop(code: number): Promise<never> {
@@ -420,6 +443,8 @@ async function stop(code: number): Promise<never> {
     await automations.stop().catch(() => undefined);
     await slack.stop().catch(() => undefined);
     control.stop();
+    // The SSH links close. The ControlMasters and the runtimes on the hosts continue to run.
+    helperHosts.dispose();
     await remote.stop().catch(() => undefined);
     // The PTY host and its sessions continue to run.
     terminals.dispose();
@@ -443,6 +468,8 @@ async function main(): Promise<void> {
         .apply(settings.network, loginShellCaFile())
         .catch(error => log(`The trusted certificates were not applied: ${error instanceof Error ? error.message : String(error)}`));
     networkStarted();
+    // After the login shell loads: ssh needs its SSH agent.
+    helperHosts.start();
     automations.start();
     await remote.apply(settings.remote);
     const status = await remote.status();

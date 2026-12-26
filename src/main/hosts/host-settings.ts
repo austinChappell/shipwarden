@@ -27,6 +27,8 @@ export interface HostSettingsOptions {
     controlFolder: string;
     /** Makes the control folder with mode 0700 (`ensureSshControlFolder`). */
     prepareControlFolder(): Promise<void>;
+    /** `start` waits for it before the first connection. The app uses it to take the hosts from the background helper. */
+    beforeConnect?(): Promise<void>;
     /** Runs the preflight check on the host (`runPreflight`). */
     preflight(target: SshTarget): Promise<PreflightOutcome>;
     /** Returns the host names of `~/.ssh/config` (`readSshConfigHosts`). */
@@ -78,7 +80,7 @@ export class HostSettings {
      * Call it one time, when the app starts.
      */
     start(): Promise<void> {
-        this.loaded ??= this.options.store.list().then(configs => {
+        this.loaded ??= Promise.all([this.options.store.list(), this.options.beforeConnect?.()]).then(([configs]) => {
             this.configs = configs;
             this.syncConnections();
             for (const config of configs) {

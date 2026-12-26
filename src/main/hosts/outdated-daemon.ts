@@ -4,6 +4,7 @@ import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { MIN_TERMINAL_PROTOCOL, REMOTE_PROTOCOL, RUNTIME_BUILD_ID_LENGTH } from '../host-runtime/protocol';
 import { PtyHostClient } from '../pty-host/pty-host-client';
 import { HostMethods, type PtyHostHello, type PtyHostShutdownParams, type PtyHostShutdownResult } from '../pty-host/protocol';
+import type { PtyHostHelloParams } from '../pty-host/pty-host-server';
 import type { TerminalEvents } from '../terminal/terminal-manager';
 import { shellQuote } from './ssh-args';
 import type { HostChannel } from './ssh-channel';
@@ -65,6 +66,8 @@ export interface OutdatedDaemonOptions {
      * messages of the agents of the app to this link.
      */
     appId?: string;
+    /** True in the background helper (`SshWorkspaceHostOptions.background`). */
+    background?: boolean;
     /** The events of the sessions. The SSH host gives the same functions as for its current daemon. */
     events: TerminalEvents;
     /** Called one time, when the link closes. */
@@ -142,9 +145,9 @@ export class OutdatedDaemon {
     }
 
     /** The params of each `hello`: the token and the app ID. The link sends no agent key, because it makes no sessions. */
-    private helloParams(): { token: string; appId?: string } {
-        const { token, appId } = this.options;
-        return appId ? { token, appId } : { token };
+    private helloParams(): PtyHostHelloParams {
+        const { token, appId, background } = this.options;
+        return { token, ...(appId ? { appId } : {}), ...(background ? { background } : {}) };
     }
 
     replay(id: string): Promise<TerminalReplay> {

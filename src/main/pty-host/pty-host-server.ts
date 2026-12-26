@@ -98,6 +98,12 @@ export interface PtyHostHelloParams {
      * command from the current daemon.
      */
     cli?: boolean;
+    /**
+     * True when the background helper of the app connects, not the app. The helper cannot answer the MCP messages and the
+     * CLI requests, so `newestApp` and `appById` do not return its connection. The agents then get the "not connected"
+     * error while only the helper is connected. An older host ignores the field.
+     */
+    background?: boolean;
 }
 
 /** Returns true when the two tokens are equal. The time of the check does not depend on the content. */
@@ -134,6 +140,8 @@ export class PtyHostServer {
     private readonly pending = new Set<MessageConnection>();
     /** The app ID of each app that sent one in `hello`. */
     private readonly appIds = new Map<MessageConnection, string>();
+    /** The connections of background helpers (`PtyHostHelloParams.background`). They get the events, but no relay requests. */
+    private readonly backgroundClients = new Set<MessageConnection>();
     private readonly terminals: TerminalManager;
     private readonly hookServer: HookServer;
     private server: Server | undefined;
@@ -211,7 +219,7 @@ export class PtyHostServer {
      * on an SSH host sends the relay requests on it.
      */
     newestApp(): MessageConnection | undefined {
-        return [...this.clients].at(-1);
+        return [...this.clients].filter(client => !this.backgroundClients.has(client)).at(-1);
     }
 
     /**
@@ -219,7 +227,7 @@ export class PtyHostServer {
      * connected.
      */
     appById(appId: string): MessageConnection | undefined {
-        return [...this.clients].filter(client => this.appIds.get(client) === appId).at(-1);
+        return [...this.clients].filter(client => this.appIds.get(client) === appId && !this.backgroundClients.has(client)).at(-1);
     }
 
     private accept(socket: Socket): void {
@@ -263,6 +271,7 @@ export class PtyHostServer {
                     setTimeout(() => socket.destroy(), 50);
                     throw new ResponseError(ErrorCodes.InvalidRequest, 'The token is not correct.');
                 }
+                if (params?.background === true) this.backgroundClients.add(connection);
                 if (!authorized) {
                     authorized = true;
                     clearTimeout(helloTimer);
@@ -361,6 +370,7 @@ export class PtyHostServer {
             clearTimeout(helloTimer);
             const known = this.pending.delete(connection);
             this.appIds.delete(connection);
+            this.backgroundClients.delete(connection);
             if (this.clients.delete(connection) || known) {
                 connection.dispose();
                 this.checkIdle();

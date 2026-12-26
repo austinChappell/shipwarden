@@ -66,10 +66,10 @@ import { cloneForProject, projectCloneDeps } from './repo-clone';
 import { WorkspaceHostRegistry } from './hosts/workspace-hosts';
 import { hostGit } from './git/repo-git';
 import { TerminalRouter } from './hosts/terminal-router';
+import { hostInstaller } from './hosts/host-installer';
 import { SshHosts } from './hosts/ssh-hosts';
 import { ensureSshControlFolder, sshControlFolder } from './hosts/ssh-args';
 import { HostRuntimeStore } from './hosts/runtime-store';
-import { installRuntime } from './hosts/runtime-install';
 import { runPreflight } from './hosts/preflight';
 import { HostSettings } from './hosts/host-settings';
 import { readInstallId } from './hosts/install-id';
@@ -91,7 +91,7 @@ import { RemoteDevices } from './remote/remote-devices';
 import { HttpError, localHosts, RemoteServer } from './remote/remote-server';
 import { RemoteSnapshotBuilder } from './remote/remote-snapshot';
 import { ensureTlsIdentity } from './remote/tls-identity';
-import { connectHelper } from './helper/helper-link';
+import { connectHelper, releaseHelperHosts } from './helper/helper-link';
 import { helperPlist, LaunchAgent } from './helper/launch-agent';
 import { HELPER_LABEL, helperSocketPath } from './helper/protocol';
 import { RemoteControl } from './helper/remote-control';
@@ -400,21 +400,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         installId: readInstallId(join(userData, 'install-id')),
         events: terminalEvents(),
         router: terminalRouter,
-        install: async (target, host) => {
-            await ensureSshControlFolder(controlFolder);
-            let arch = host.architecture ?? hostArchitectures.get(host.id);
-            if (!arch) {
-                const outcome = await runPreflight(target);
-                if (outcome.error) throw new Error(outcome.error.message);
-                const refused = outcome.preflight.problems.find(problem => problem.level === 'error');
-                if (refused) throw new Error(refused.message);
-                arch = outcome.preflight.facts.architecture;
-                if (!arch) throw new Error(`ShipWarden has no runtime for the CPU of "${host.displayName}".`);
-                hostArchitectures.set(host.id, arch);
-            }
-            const stored = await hostRuntimes.get(arch);
-            return (await installRuntime(target, stored.package, { log: message => console.log(`[hosts] ${message}`) })).folder;
-        },
+        install: hostInstaller({ controlFolder, runtimes: hostRuntimes, architectures: hostArchitectures, log: message => console.log(`[hosts] ${message}`) }),
         onState: (id, state, error) => {
             console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
             hostSettings?.connectionChanged();
@@ -447,6 +433,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         connections: sshHosts,
         controlFolder,
         prepareControlFolder: () => ensureSshControlFolder(controlFolder),
+        // The background helper has the hosts while the app is closed. It closes its connections first.
+        beforeConnect: () => releaseHelperHosts(helperSocketPath(userData)),
         preflight: target => runPreflight(target),
         readSuggestions: () => readSshConfigHosts(),
         // "Connect in terminal" runs ssh in a local session, in the login shell. So ssh gets the SSH agent of the shell.

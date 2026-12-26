@@ -55,6 +55,31 @@ function tryConnect(socketPath: string): Promise<Socket | undefined> {
     });
 }
 
+/**
+ * Tells the background helper that the app is open, and waits until it closed its connections to the SSH hosts. The app
+ * calls it before its first connection to a host, because the full link (`RemoteControl`) starts later. Without the wait,
+ * the app sees the helper as another app on a runtime of an older build, and it does not show the sessions of that runtime.
+ * Without a helper, the function returns at once. It never rejects.
+ */
+export async function releaseHelperHosts(socketPath: string, timeoutMs = 2000): Promise<void> {
+    const socket = await tryConnect(socketPath);
+    if (!socket) return;
+    const connection = createMessageConnection(new SocketMessageReader(socket), new SocketMessageWriter(socket));
+    connection.onError(() => undefined);
+    connection.listen();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The helper closes the connections before it answers the hello.
+    await Promise.race([
+        connection.sendRequest(HelperMethods.hello).catch(() => undefined),
+        new Promise(resolve => {
+            timer = setTimeout(resolve, timeoutMs);
+        })
+    ]);
+    clearTimeout(timer);
+    connection.dispose();
+    socket.destroy();
+}
+
 /** Connects to the helper socket. Returns undefined when no helper listens. */
 export async function connectHelper(socketPath: string, requests: HelperRequests): Promise<HelperConnection | undefined> {
     const socket = await tryConnect(socketPath);

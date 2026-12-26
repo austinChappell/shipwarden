@@ -100,6 +100,18 @@ describe('HostSettings', () => {
         return { settings, ...fake, changes, preflight, control };
     }
 
+    it('waits for the background helper before the first connection', async () => {
+        await store.save({ id: 'h1', alias: 'devbox', displayName: 'devbox', architecture: 'x64', settings: { agentForwarding: false, appTools: true } });
+        let release: () => void = () => undefined;
+        const { settings, synced } = create({ beforeConnect: () => new Promise(resolve => (release = resolve)) });
+        const started = settings.start();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(synced).toEqual([]);
+        release();
+        await started;
+        expect(synced.map(list => list.map(host => host.id))).toEqual([['h1']]);
+    });
+
     it('adds a host, checks it, keeps the CPU type, and then connects', async () => {
         const { settings, synced, retries, preflight } = create();
         const added = await settings.add({ alias: ' me@build-1:2222 ' });

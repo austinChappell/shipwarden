@@ -159,12 +159,26 @@ export function MobileSettings({ settings, onSave }: Props) {
             !(await confirmDialog({
                 title: 'Run a background helper?',
                 message:
-                    'ShipWarden adds a launch agent to ~/Library/LaunchAgents. The helper starts at login and runs the phone connection while ShipWarden is closed. Turn this setting off to remove it.',
+                    'ShipWarden adds a launch agent to ~/Library/LaunchAgents. The helper starts at login and runs the phone connection while ShipWarden is closed.\n\nWhile ShipWarden is closed, the helper also connects to the hosts of Settings › Hosts with your SSH keys, and stays connected. Each paired phone can then read the screens of the agents on these hosts and type to them. A phone with “Start agents” on can start agents there. The automations and the task queue can also start agents there when “Run while ShipWarden is closed” is on. The helper does not forward your SSH agent. You can turn off only the access to the hosts below this setting.\n\nTurn this setting off to remove the helper.',
                 confirmLabel: 'Add helper'
             }))
         )
             return;
-        await save({ keepRunning: on });
+        // The dialog names the SSH connections, so "Add helper" permits them too.
+        await save({ keepRunning: on, connectHosts: on });
+    };
+    const toggleConnectHosts = async (on: boolean) => {
+        if (
+            on &&
+            !(await confirmDialog({
+                title: 'Connect to your SSH hosts while ShipWarden is closed?',
+                message:
+                    'The background helper then connects to the hosts of Settings › Hosts with your SSH keys. It connects after login and when ShipWarden closes, and stays connected while ShipWarden is closed. It does not forward your SSH agent.\n\nEach paired phone can then read the screens of the agents on these hosts and type to them, also while ShipWarden is closed. A phone with “Start agents” on can start agents there. The automations and the task queue can also start agents there when “Run while ShipWarden is closed” is on.\n\nIf you lose a phone, remove it from the paired phones.',
+                confirmLabel: 'Connect'
+            }))
+        )
+            return;
+        await save({ connectHosts: on });
     };
     const commitPort = () => {
         const value = Number(port);
@@ -259,9 +273,9 @@ export function MobileSettings({ settings, onSave }: Props) {
                 description={
                     <>
                         The ShipWarden iPhone app shows your agents, their terminal screens, and the pull requests of the worktrees. You can reply to an agent,
-                        answer its questions, and approve a pull request. A phone with “Start agents” on can also start an agent in a new worktree. The phone
-                        connects to this Mac over HTTPS on your network. ShipWarden must be open, but the window can be closed. A background helper can keep the
-                        connection open while ShipWarden is closed.
+                        answer its questions, and approve a pull request. A phone with “Start agents” on can also start an agent in a new worktree, on this Mac
+                        and on your SSH hosts. The phone connects to this Mac over HTTPS on your network. ShipWarden must be open, but the window can be closed.
+                        A background helper can keep the connection open while ShipWarden is closed.
                     </>
                 }
                 card
@@ -289,7 +303,7 @@ export function MobileSettings({ settings, onSave }: Props) {
                 </SettingsRow>
                 <SettingsRow
                     label="Keep agents and phone access running when ShipWarden is closed"
-                    description="A background helper runs the phone connection, and the automations when you turn that on in Automations. macOS starts it at login and lists it in System Settings › General › Login Items. The agents always continue to run when ShipWarden quits."
+                    description="A background helper runs the phone connection, and the automations when you turn that on in Automations. It can also connect to the hosts of Settings › Hosts with your SSH keys. macOS starts it at login and lists it in System Settings › General › Login Items. The agents always continue to run when ShipWarden quits."
                     control={
                         <Switch
                             checked={remote.keepRunning}
@@ -313,6 +327,20 @@ export function MobileSettings({ settings, onSave }: Props) {
                             )
                         ))}
                 </SettingsRow>
+                {remote.keepRunning && (
+                    <SettingsRow
+                        label="Connect to SSH hosts when ShipWarden is closed"
+                        description="The background helper connects to the hosts of Settings › Hosts with your SSH keys, and stays connected while ShipWarden is closed. The paired phones can then read and type to the agents on these hosts, and a phone with “Start agents” on can start agents there. The automations and the task queue can start agents there too when “Run while ShipWarden is closed” is on. The helper does not forward your SSH agent. When this is off, the helper works only with this Mac."
+                        control={
+                            <Switch
+                                checked={remote.connectHosts}
+                                title={remote.connectHosts ? 'On' : 'Off'}
+                                disabled={saving}
+                                onChange={value => void toggleConnectHosts(value)}
+                            />
+                        }
+                    />
+                )}
                 <SettingsRow
                     label="Port"
                     description="The TCP port of the server. A change disconnects the phones. They find the new port only after a new pairing."
@@ -435,7 +463,7 @@ export function MobileSettings({ settings, onSave }: Props) {
                             Start agents
                             <Switch
                                 checked={device.canStartAgents === true}
-                                title="Start agents: the phone can make a worktree and start an agent in it."
+                                title="Start agents: the phone can make a worktree and start an agent in it, on this Mac and on the SSH hosts of Settings › Hosts."
                                 onChange={on => void setStartAgents(device.id, on)}
                             />
                         </span>
