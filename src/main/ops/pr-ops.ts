@@ -17,7 +17,7 @@ import { stackEntryOf, stackText } from '@shared/pr-stack';
 import { aheadOf, mergeQueueText } from '@shared/merge-queue';
 import { CliError } from '../cli/cli-server';
 import { appliedChange, changeText, clip, pullRequestChanges, pullRequestSummary, threadOf, type McpWorktree } from '../mcp/tools';
-import { findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { findUniqueRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** The conclusions of a failed check. */
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'error']);
@@ -88,7 +88,7 @@ export async function checkHostRepo(call: OpCall, target: RepoRef): Promise<void
  */
 async function hostPlaceOf(call: OpCall, wanted: string | undefined): Promise<PrPlace> {
     if (wanted) {
-        const repo = findRepo(await call.repos(), wanted);
+        const repo = findUniqueRepo(await call.repos(), wanted);
         if (repo) {
             const ref = await trustedRepoRef(call, repo);
             return { target: ref, label: repoRefText(ref) };
@@ -109,7 +109,7 @@ export async function placeOf(call: OpCall): Promise<PrPlace> {
     if (call.requestHost) return hostPlaceOf(call, wanted);
     if (wanted) {
         // A repository of a project. A repository on an SSH host reads its remote URL on the host.
-        const repo = findRepo(await call.repos(), wanted);
+        const repo = findUniqueRepo(await call.repos(), wanted);
         if (repo) return { target: repo, label: basename(repo) };
         const match = /^([\w.-]+)\/([\w.-]+)$/.exec(wanted.trim());
         if (match) return { target: { owner: match[1], name: match[2] }, label: wanted.trim() };

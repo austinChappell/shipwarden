@@ -11,12 +11,14 @@ import {
     type AutomationStatus,
     type StationChoice
 } from '@shared/automations';
+import { agentModeLabel } from '@shared/agent-modes';
 import { STATIONS, stationOf, withStation } from '@shared/blueprints';
 import { DraftFailedError, draftAutomation } from '../automations/automation-drafter';
 import { CliError } from '../cli/cli-server';
 import { clip } from '../mcp/tools';
 import { isRemoteWorkspacePath } from '@shared/workspace-path';
-import { checkLocalRepo, findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { hostPathOf } from './host-paths';
+import { findUniqueRepo, type OpCall, type OpHandler } from './ops-runner';
 
 /** A short text of an automation for a person: the trigger, the actions, the repositories, and the limits. */
 export function automationText(automation: Automation): string {
@@ -96,18 +98,42 @@ function checkRestoredSecrets(call: OpCall, value: Record<string, unknown>, save
 }
 
 /**
- * Refuses an automation with a repository on an SSH host. The store keeps only the repositories on this Mac, so the
- * automation would act on all repositories.
- * @throws A `CliError` that tells the agent what to give.
+ * Checks the repositories of a binding, and returns the value with the paths of the app.
+ * - A repository on an SSH host must be in a project. The store removes a path that is not valid without an error, and an
+ *   automation without repositories acts on all repositories.
+ * - In a request from an SSH host, an absolute path is a path on that host, also when a project has the same path on the
+ *   Mac. A project must have the repository. A path that the saved automation has already does not change.
+ * In a request of the Mac, a repository on this Mac that no project has stays: the Automations view shows it as a problem.
+ * @throws A `CliError` with the repositories on SSH hosts.
  */
-function checkLocalRepos(value: Record<string, unknown>): void {
+function withBindingRepos(call: OpCall, value: Record<string, unknown>, known: readonly string[], saved: Automation | undefined): Record<string, unknown> {
     const binding = value.binding as { repos?: unknown; labelRepos?: unknown } | undefined;
-    if (!binding || typeof binding !== 'object') return;
-    const repos = Array.isArray(binding.repos) ? binding.repos : [];
-    const ruleRepos = Array.isArray(binding.labelRepos) ? binding.labelRepos.map(rule => (rule as { repo?: unknown } | null)?.repo) : [];
-    for (const repo of [...repos, ...ruleRepos]) {
-        if (typeof repo === 'string') checkLocalRepo(repo);
-    }
+    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return value;
+    const kept = new Set([...(saved?.binding.repos ?? []), ...(saved?.binding.labelRepos ?? []).map(rule => rule.repo)]);
+    const check = (repo: unknown): unknown => {
+        if (typeof repo !== 'string' || kept.has(repo)) return repo;
+        const path = call.requestHost ? hostPathOf(repo, call.requestHost) : repo;
+        if (known.includes(path) || (!call.requestHost && !isRemoteWorkspacePath(path))) return path;
+        const remote = [...new Set(known.filter(isRemoteWorkspacePath))];
+        throw new CliError(
+            'badRequest',
+            `No project of ShipWarden has the repository "${path}". The repositories on SSH hosts are: ${remote.join(', ') || 'none. Use project.repo.add'}.`
+        );
+    };
+    return {
+        ...value,
+        binding: {
+            ...binding,
+            ...(Array.isArray(binding.repos) ? { repos: binding.repos.map(check) } : {}),
+            ...(Array.isArray(binding.labelRepos)
+                ? {
+                      labelRepos: binding.labelRepos.map(rule =>
+                          rule && typeof rule === 'object' && 'repo' in rule ? { ...rule, repo: check((rule as { repo: unknown }).repo) } : rule
+                      )
+                  }
+                : {})
+        }
+    };
 }
 
 /** Returns the label of an action type. */
@@ -115,11 +141,14 @@ function actionLabel(action: AutomationAction): string {
     return ACTION_TYPES.find(item => item.type === action.type)?.label ?? action.type;
 }
 
-/** Returns the text of one action for an approval: its label, the start of its prompt, or the address of its request. */
+/** Returns the text of one action for an approval: its label, its permission mode, the start of its prompt, or the address of its request. */
 function actionDetail(action: AutomationAction): string {
     switch (action.type) {
         case 'sendToAgent':
-        case 'startAgent':
+        case 'startAgent': {
+            const mode = action.mode ? ` in the mode "${agentModeLabel(action.mode)}"` : '';
+            return `${actionLabel(action)}${mode}: "${clip(action.prompt, 160)}"`;
+        }
         case 'runHeadless':
             return `${actionLabel(action)}: "${clip(action.prompt, 160)}"`;
         case 'http':
@@ -130,14 +159,16 @@ function actionDetail(action: AutomationAction): string {
 }
 
 /**
- * Returns the text of an automation for the approval of a request from an SSH host: the trigger, the repositories, and
- * all actions, also the actions in "If" actions. The user must see what the host wants to save.
+ * Returns the text of an automation for the approval of a request from an SSH host: the trigger, the repositories, the
+ * label rules, and all actions, also the actions in "If" actions. A label rule has priority over the repositories. The user must see what the host wants to save.
  */
 export function automationDetails(automation: Automation): string {
     const trigger = TRIGGER_TYPES.find(item => item.type === automation.trigger.type)?.label ?? automation.trigger.type;
     const repos = automation.binding.repos?.length ? automation.binding.repos.join(', ') : 'all repositories';
+    const rules = (automation.binding.labelRepos ?? []).map(rule => `Label "${clip(rule.label, 80)}": ${rule.repo}`);
+    const labels = rules.length > 0 ? ` ${rules.join('; ')}.` : '';
     const actions = flattenActions(automation.actions).map(actionDetail);
-    return `When: ${trigger}. Repositories: ${repos}. Actions: ${actions.join('; ') || 'none'}.`;
+    return `When: ${trigger}. Repositories: ${repos}.${labels} Actions: ${actions.join('; ') || 'none'}.`;
 }
 
 /** Saves an automation. The store checks it and gives an error with the reason for a wrong value. */
@@ -158,12 +189,12 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
     async 'automation.save'(call) {
         const value = call.input.automation;
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CliError('badRequest', 'The automation must be a JSON object.');
-        const raw = value as Record<string, unknown>;
+        const given = value as Record<string, unknown>;
         const previousId = call.text('previousId');
         const existing = (await call.service.automations.list()).automations;
-        const replaces = existing.find(item => item.id === raw.id || (previousId && item.id === previousId));
+        const replaces = existing.find(item => item.id === given.id || (previousId && item.id === previousId));
+        const raw = withBindingRepos(call, given, await call.repos(), replaces);
         const name = typeof raw.name === 'string' ? raw.name : String(raw.id ?? '');
-        checkLocalRepos(raw);
         const { value: withSecrets, restored } = withSavedSecrets(raw, replaces);
         checkRestoredSecrets(call, raw, replaces, restored);
         const status = typeof raw.status === 'string' ? ` with the status "${raw.status}"` : '';
@@ -188,13 +219,11 @@ export const AUTOMATION_OPS: Record<string, OpHandler> = {
         const description = call.text('description')?.trim() ?? '';
         const repos = await call.repos();
         const wanted = (call.input.repo as string[] | undefined)?.map(item => {
-            const repo = findRepo(repos, item);
+            const repo = findUniqueRepo(repos, item);
             if (!repo) throw new CliError('notFound', `No project of ShipWarden has the repository "${item}".`);
-            return checkLocalRepo(repo);
+            return repo;
         });
-        // An automation uses only repositories on this Mac. A repository on an SSH host is not a hint for the drafter.
-        const current = (await call.here())?.repo;
-        const here = current && !isRemoteWorkspacePath(current) ? current : undefined;
+        const here = (await call.here())?.repo;
         const requested = call.text('status') as AutomationStatus | undefined;
         // The drafter runs an agent on the Mac with the description in its prompt. A request from an SSH host must not
         // start it without the user, also for a draft.

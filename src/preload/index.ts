@@ -195,7 +195,7 @@ const api: ShipWardenApi = {
         changePullRequest: (target, number, change) => ipcRenderer.invoke(IpcChannels.githubChangePullRequest, target, number, change),
         repositories: () => ipcRenderer.invoke(IpcChannels.githubRepositories),
         repoOf: root => ipcRenderer.invoke(IpcChannels.githubRepoOf, root),
-        checkHostRepo: root => ipcRenderer.invoke(IpcChannels.githubCheckHostRepo, root),
+        checkHostRepo: (root, pullRequestUrl) => ipcRenderer.invoke(IpcChannels.githubCheckHostRepo, root, pullRequestUrl),
         pullRequests: (repo, filter, query) => ipcRenderer.invoke(IpcChannels.githubPullRequests, repo, filter, query),
         repoPullRequests: repo => ipcRenderer.invoke(IpcChannels.githubRepoPullRequests, repo),
         dashboardPullRequests: () => ipcRenderer.invoke(IpcChannels.githubDashboardPullRequests),
@@ -363,6 +363,7 @@ const api: ShipWardenApi = {
     },
     hosts: {
         list: () => ipcRenderer.invoke(IpcChannels.hostsList),
+        answers: id => ipcRenderer.invoke(IpcChannels.hostsAnswers, id),
         suggestions: () => ipcRenderer.invoke(IpcChannels.hostsSuggestions),
         add: input => ipcRenderer.invoke(IpcChannels.hostsAdd, input),
         check: id => ipcRenderer.invoke(IpcChannels.hostsCheck, id),

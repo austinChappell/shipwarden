@@ -1,4 +1,4 @@
-import { isRemoteWorkspacePath } from '@shared/workspace-path';
+import { isRemoteWorkspacePath, onSameHost } from '@shared/workspace-path';
 import type { Dispatch, SetStateAction } from 'react';
 import type { NoteTarget } from '@shared/code-note';
 import { agentModeLabel, agentStartCommand, claudeModeOnScreen, SHIFT_TAB, type AgentMode } from '@shared/agent-modes';
@@ -399,9 +399,13 @@ export function useAgentActions({ sessions, setSessions, appSettings, selectedPa
             ? undefined
             : target.sessionId
               ? sessions.find(item => item.id === target.sessionId && !item.exited)
-              : sessions.find(item => item.worktreePath === worktree.path && item.isAgent && !item.exited);
+              : sessions.find(item => item.worktreePath === worktree.path && onSameHost(item.cwd, worktree.path) && item.isAgent && !item.exited);
         if (target.sessionId && !session) {
             throw new Error('The agent tab closed.');
+        }
+        // The input goes to the host of the session, but the checks of the host use the worktree.
+        if (session && !onSameHost(session.cwd, worktree.path)) {
+            throw new Error('The agent is not on the host of the worktree. It did not get the prompt.');
         }
         const fresh = !session;
         if (!session) {

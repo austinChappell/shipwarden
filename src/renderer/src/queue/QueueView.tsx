@@ -28,9 +28,11 @@ import { EmptyState } from '../components/EmptyState';
 import { SettingsGroup, SettingsRow, Switch } from '../components/settings-ui';
 import { Button, Chip, IconButton, Input, PageHeader, Select, type ChipTone } from '../components/ui';
 import { useReorder } from '../components/use-reorder';
+import { useHostWaitOf } from '../hosts/host-queries';
 import { useBudgetWaitFor } from '../usage-budget';
 import { errorText } from '../util';
 import { changeQueue, useTaskQueue } from './queue-queries';
+import { queueRunner } from './queue-runner';
 
 interface Props {
     repoLabel(repo: string): string;
@@ -69,7 +71,14 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
     );
     const empty = loaded && state.items.length === 0;
     // The next task that can start now, without the budget. When the budget stops it, the queue waits.
-    const next = nextStarts(state, Date.now()).items[0];
+    const hostWaitOf = useHostWaitOf();
+    const hostWaits = new Map(
+        [...active, ...queued].flatMap(item => {
+            const wait = hostWaitOf(item.repoPath, item.status === 'queued' ? 'task' : 'agent');
+            return wait ? [[item.id, wait] as const] : [];
+        })
+    );
+    const next = nextStarts(state, Date.now(), undefined, hostWaits, queueRunner.released).items[0];
     const budgetWait = useBudgetWaitFor(next?.agentId, next?.repoPath);
     const waiting = next ? budgetWait : undefined;
 
@@ -174,7 +183,7 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
                                             key={item.id}
                                             item={item}
                                             repoLabel={repoLabel}
-                                            detail={item.startedAt ? `started ${formatAgo(new Date(item.startedAt).toISOString())}` : 'Making the worktree'}
+                                            detail={activeDetail(item, hostWaits.get(item.id), queueRunner.released.has(item.id))}
                                         >
                                             {item.worktreePath && (
                                                 <Button icon={<GitBranch size={14} />} onClick={() => onOpenWorktree(item.worktreePath ?? '', item.sessionId)}>
@@ -211,7 +220,7 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
                                                 hint: reorder.hint,
                                                 onKeyDown: event => reorder.moveByKey(event, item.id)
                                             }}
-                                            detail={queuedDetail(item)}
+                                            detail={queuedDetail(item, hostWaits.get(item.id))}
                                         >
                                             <IconButton size="sm" icon={<X size={14} />} label="Remove from the queue" onClick={() => remove(item)} />
                                         </QueueRow>
@@ -248,9 +257,18 @@ export function QueueView({ repoLabel, onOpenWorktree, onOpenTasks }: Props) {
     );
 }
 
-/** The second line of a queued item: who added it, and the error of the last failed start. */
-function queuedDetail(item: QueueItem): string {
+/** The second line of a running item: its start, and why ShipWarden does not know the state of its agent on an SSH host. */
+function activeDetail(item: QueueItem, hostWait: string | undefined, released: boolean): string {
+    if (!item.startedAt) return 'Making the worktree';
+    const started = `started ${formatAgo(new Date(item.startedAt).toISOString())}`;
+    if (!hostWait) return started;
+    return `${started} · ${hostWait}${released ? ' Other tasks can use its place now.' : ''}`;
+}
+
+/** The second line of a queued item: who added it, and why it waits for its SSH host, or the error of the last failed start. */
+function queuedDetail(item: QueueItem, hostWait: string | undefined): string {
     const added = `added ${formatAgo(new Date(item.addedAt).toISOString())}${item.addedBy ? ` by “${item.addedBy}”` : ''}`;
+    if (hostWait) return `${added} · ${hostWait}`;
     if (!item.error) return added;
     return `${added} · Start ${item.attempts} of ${MAX_START_ATTEMPTS} failed: ${item.error}`;
 }

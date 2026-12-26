@@ -8,6 +8,7 @@ import type { Services } from '../services';
  */
 export function registerHostIpc({ hostSettings }: Pick<Services, 'hostSettings'>): void {
     ipcMain.handle(IpcChannels.hostsList, () => hostSettings.list());
+    ipcMain.handle(IpcChannels.hostsAnswers, (_event, id: unknown) => hostSettings.answers(String(id)));
     ipcMain.handle(IpcChannels.hostsSuggestions, () => hostSettings.suggestions());
     ipcMain.handle(IpcChannels.hostsAdd, (_event, input: unknown) => {
         const alias = input && typeof input === 'object' ? (input as Record<string, unknown>).alias : undefined;

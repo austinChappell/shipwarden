@@ -1,18 +1,24 @@
 import type { BranchSummary } from '@shared/github';
 import {
+    AgentStartError,
     finishReason,
     markFinished,
     markStarted,
+    markStartBranch,
     markStartFailed,
     markStarting,
+    markStartWaiting,
     nextStarts,
     observeQueueAgent,
+    queueHostWaits,
     recoverQueue,
     START_GRACE_MS,
     type QueueItem,
     type QueueState
 } from '@shared/task-queue';
+import { HostSettle, type HostWaits } from '@shared/host-wait';
 import type { TerminalSession } from '@shared/terminal';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 
 /** The part of the queue store that the runner uses. `QueueStore` has this shape. */
 export interface HeadlessQueueStore {
@@ -25,8 +31,17 @@ export interface HeadlessQueueOptions {
     sessions(): Promise<TerminalSession[]>;
     /** The newest branch summaries by repository. The "pull request" mode finishes an item with a pull request. */
     summaries(): Record<string, Record<string, BranchSummary>>;
-    /** Makes the worktree of the task and starts its agent. Throws an error with a message. */
-    startTask(item: QueueItem): Promise<{ worktree: { path: string; branch?: string }; session: TerminalSession }>;
+    /** The checks of the SSH hosts. */
+    hosts: HostWaits;
+    /** Makes the branch name of the task of an item. */
+    taskBranch(item: QueueItem): Promise<string>;
+    /** Rejects when the branch already has a worktree on the SSH host of the repository, or when the host does not answer. */
+    checkNewBranch(repoPath: string, branch: string): Promise<void>;
+    /**
+     * Makes the worktree of the task and starts its agent. Throws an error with a message. With `branch`, the worktree is on
+     * that branch. With `reuse`, the task uses the worktree that an earlier try made on it.
+     */
+    startTask(item: QueueItem, branch?: string, reuse?: boolean): Promise<{ worktree: { path: string; branch?: string }; session: TerminalSession }>;
     now?: () => number;
     log?: (message: string) => void;
 }
@@ -45,6 +60,8 @@ export class HeadlessQueue {
     private readonly options: HeadlessQueueOptions;
     private readonly now: () => number;
     private startedAt = 0;
+    /** The running items whose host connected a moment ago. */
+    private readonly hostSettle = new HostSettle();
     private started = false;
     private round: Promise<void> | undefined;
 
@@ -100,20 +117,23 @@ export class HeadlessQueue {
 
     private async finishItems(): Promise<void> {
         const now = this.now();
+        // The waits come before the list: a host that connects between them can be missing from the list.
+        const hostWaits = await queueHostWaits(await this.options.store.get(), this.options.hosts);
         const sessions = await this.options.sessions();
         const summaries = this.options.summaries();
+        for (const id of hostWaits.keys()) this.hostSettle.waits(id, now);
         // Just after the start, the session list can still miss the agents that kept working. Do not count them as exited yet.
         const settling = now - this.startedAt < START_GRACE_MS;
         await this.change(state => {
             let next = state;
             for (const item of state.items) {
-                if (item.status !== 'running') continue;
+                if (item.status !== 'running' || hostWaits.has(item.id)) continue;
                 const seen = observeQueueAgent(item, sessions, summaries, now, session => ({
                     state: session.agentState,
                     at: session.agentStateAt,
                     lastOutput: session.lastActiveAt
                 }));
-                if (settling && !seen.alive) continue;
+                if ((settling || this.hostSettle.settling(item.id, now)) && !seen.alive) continue;
                 const reason = finishReason(item, seen, state.settings, now);
                 if (reason) next = markFinished(next, item.id, reason, now);
             }
@@ -122,13 +142,20 @@ export class HeadlessQueue {
     }
 
     private async startItems(): Promise<void> {
-        const plan = nextStarts(await this.options.store.get(), this.now());
+        const state = await this.options.store.get();
+        const hostWaits = await queueHostWaits(state, this.options.hosts);
+        const plan = nextStarts(state, this.now(), undefined, hostWaits, this.hostSettle.releases(hostWaits.keys(), this.now()));
         // The starts run one after the other. Two git worktree commands at the same time can fail on the same repository.
         for (const item of plan.items) {
             if (!this.started) return;
             await this.change(state => markStarting(state, item.id, this.now()));
             try {
-                const { worktree, session } = await this.options.startTask(item);
+                // The item keeps the branch before a start on a host, so the next try finds the worktree that the host made.
+                const branch = item.startBranch ?? (isRemoteWorkspacePath(item.repoPath) ? await this.options.taskBranch(item) : undefined);
+                // A worktree that exists before the first start is not from this item. Its agent must not get the prompt.
+                if (branch && item.startBranch === undefined) await this.options.checkNewBranch(item.repoPath, branch);
+                if (branch) await this.change(current => markStartBranch(current, item.id, branch));
+                const { worktree, session } = await this.options.startTask(item, branch, item.startBranch !== undefined);
                 await this.change(state =>
                     markStarted(
                         state,
@@ -138,8 +165,14 @@ export class HeadlessQueue {
                     )
                 );
             } catch (error) {
+                if (await this.options.hosts.down(item.repoPath, 'task')) {
+                    await this.change(current => markStartWaiting(current, item.id, this.now()));
+                    continue;
+                }
+                // The worktree is from this item. The next start uses it.
+                const keptBranch = error instanceof AgentStartError ? error.branch : undefined;
                 this.options.log?.(`${item.task.key ?? item.task.title} did not start: ${errorText(error)}`);
-                await this.change(state => markStartFailed(state, item.id, errorText(error), this.now()));
+                await this.change(state => markStartFailed(state, item.id, errorText(error), this.now(), keptBranch));
             }
         }
     }

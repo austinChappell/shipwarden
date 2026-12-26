@@ -479,8 +479,9 @@ export interface ShipWardenApi {
         /**
          * Checks a worktree or a repository on an SSH host before a write with the code host token of this Mac: its "origin"
          * remote must give the saved repository of its project repository. A path on this Mac passes.
+         * With `pullRequestUrl`, the pull request must be of the saved repository too, or of its parent when it is a fork.
          */
-        checkHostRepo(root: string): Promise<void>;
+        checkHostRepo(root: string, pullRequestUrl?: string): Promise<void>;
         /** The pull requests of a repository for a filter of the Review view. */
         pullRequests(repo: RepoRef, filter: PullRequestFilter, query?: string): Promise<PullRequestSummary[]>;
         /** The open pull requests of a repository, with the review state of the viewer, for the Review view. */
@@ -664,7 +665,12 @@ export interface ShipWardenApi {
         claim(run: AutomationRun): Promise<AutomationRun | null>;
         updateRun(
             id: string,
-            change: Partial<Pick<AutomationRun, 'status' | 'detail' | 'worktreePath' | 'sessionId' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'>>
+            change: Partial<
+                Pick<
+                    AutomationRun,
+                    'status' | 'detail' | 'worktreePath' | 'sessionId' | 'heldSince' | 'startBranch' | 'noteName' | 'tokens' | 'cacheReads' | 'turn'
+                >
+            >
         ): Promise<AutomationRun | undefined>;
         /**
          * Counts the tokens of the responses of a Claude Code transcript from `from` to `to` (milliseconds). Input, cache
@@ -799,6 +805,8 @@ export interface ShipWardenApi {
     hosts: {
         /** The hosts of `hosts.json` with their connection states and their last checks. */
         list(): Promise<HostStatus[]>;
+        /** Sends a ping to a host. Returns false when it does not answer. */
+        answers(id: string): Promise<boolean>;
         /** The aliases of `~/.ssh/config` and its Include files that are not in the list yet. */
         suggestions(): Promise<string[]>;
         /** Adds a host and starts its check. Throws an error when the alias is not valid or is in the list already. */
@@ -1295,6 +1303,7 @@ export const IpcChannels = {
     remoteTestPush: 'remote:testPush',
     remoteChanged: 'remote:changed',
     hostsList: 'hosts:list',
+    hostsAnswers: 'hosts:answers',
     hostsSuggestions: 'hosts:suggestions',
     hostsAdd: 'hosts:add',
     hostsCheck: 'hosts:check',

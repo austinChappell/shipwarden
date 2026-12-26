@@ -24,7 +24,7 @@ describe('PullRequestWatcher', () => {
         watcher.onEvent(failed);
         await Promise.resolve();
         expect(send).toHaveBeenCalledTimes(1);
-        expect(send).toHaveBeenCalledWith(watch, expect.stringContaining('A check failed on pull request #7'));
+        expect(send).toHaveBeenCalledWith(watch, expect.stringContaining('A check failed on pull request #7'), 'u');
     });
 
     it('ends the watch when the agent tab closed', async () => {
@@ -49,7 +49,7 @@ describe('PullRequestWatcher', () => {
         expect(end).not.toHaveBeenCalled();
         watcher.onClosed('/w/a', 7);
         await Promise.resolve();
-        expect(send).toHaveBeenCalledWith(watch, expect.stringContaining('#7 is not open anymore'));
+        expect(send).toHaveBeenCalledWith(watch, expect.stringContaining('#7 is not open anymore'), undefined);
         expect(end).toHaveBeenCalledWith(watch);
         expect(watcher.active()).toBe(false);
     });

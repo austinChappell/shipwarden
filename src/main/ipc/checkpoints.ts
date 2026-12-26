@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron';
+import { bracketedPaste } from '@shared/agent-text';
 import { IpcChannels } from '@shared/api';
 import { rewindNote, type RewindOptions } from '@shared/checkpoints';
 import type { Services } from '../services';
@@ -29,7 +30,7 @@ export function registerCheckpointsIpc({ projectWorktrees, terminalSessions, hos
             if (session) {
                 // A bracketed paste keeps the note in one piece. Then Enter sends it.
                 const { terminals } = hosts.ofSession(session.id);
-                terminals.write(session.id, `\x1b[200~${rewindNote(checkpoint, result.reset)}\x1b[201~`);
+                terminals.write(session.id, bracketedPaste(rewindNote(checkpoint, result.reset)));
                 setTimeout(() => terminals.write(session.id, '\r'), 200);
             }
         }

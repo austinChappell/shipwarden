@@ -509,8 +509,13 @@ with `--draft`. The agent gets the description of the host in its prompt.
 
 `automation run` from a host asks you at each call. The actions run in the app on the Mac.
 
-Automations and factories use only repositories on the Mac. `automation create`, `automation save`, `factory create`,
-`factory update`, and `blueprint apply` refuse a repository on a host.
+Automations and factories can use repositories on hosts. See
+[Repositories on SSH hosts](automations.md#repositories-on-ssh-hosts). In a request from a host, an absolute path of a
+repository is a path on that host, also in the JSON of `automation save`. A project must have that repository, else the
+save fails. A path that the saved automation has already does not change.
+
+"Send to agent" for a failed check compares the "origin" remote on the host with the repository that ShipWarden saved.
+When they are different, an agent on the host gets no data of the check, and ShipWarden shows the reason.
 
 ## Limits
 
@@ -538,7 +543,7 @@ Automations and factories use only repositories on the Mac. `automation create`,
   reads the transcript and names the pin. ShipWarden does not send the session text of a host to the login of the Mac.
   Rename the pin in Agents › Pinned sessions.
 - **No setup or teardown scripts** for remote worktrees.
-- **No background work.** Automations, the task queue, and the phone do not use remote worktrees yet (phase 6).
+- **No phone.** The iPhone app does not show remote worktrees yet (phase 6). Automations and the task queue use them.
 - **The usage view** shows only the logins of the Mac.
 - **Linux hosts only.** macOS and Windows hosts do not work.
 - **A Mac that cannot reach GitHub** cannot install the runtime. See [The first runtime download](#the-first-runtime-download).

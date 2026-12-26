@@ -28,7 +28,7 @@ import type { AgentDefinition, RepoScript } from '@shared/settings';
 import type { ConnectionInfo, Task, TaskSource, TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { appToolsOffText, HOST_CONNECTION_STATE_LABELS, type HostConnectionState } from '@shared/hosts';
-import { isRemoteWorkspacePath, outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
+import { outsideCallerHost, remoteHostOf } from '@shared/workspace-path';
 import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
 import { hostPaths } from './host-paths';
@@ -224,16 +224,18 @@ export function findRepo(repos: readonly string[], wanted: string): string | und
 }
 
 /**
- * Refuses a repository on an SSH host for an automation or a factory. They support only repositories on this Mac: the
- * automation store and the factory store remove other repositories without an error.
- * @throws A `CliError` that tells the agent what to give.
+ * Finds a repository by its path or its folder name, as `findRepo`. A folder name can be on this Mac and on SSH hosts at
+ * the same time, so a name that two repositories have gives an error with their full paths. `place` tells where the
+ * repositories are, for the error.
+ * @throws A `CliError` when the folder name is not unique.
  */
-export function checkLocalRepo(repo: string): string {
-    if (!isRemoteWorkspacePath(repo)) return repo;
-    throw new CliError(
-        'badRequest',
-        `The repository "${repo}" is on an SSH host. Automations and factories use only repositories on this Mac. Give a repository on this Mac.`
-    );
+export function findUniqueRepo(repos: readonly string[], wanted: string, place = 'the projects'): string | undefined {
+    const found = findRepo(repos, wanted);
+    const name = wanted.trim().replace(/\/+$/, '');
+    if (!found || found === name) return found;
+    const sameName = [...new Set(repos)].filter(repo => basename(repo) === name);
+    if (sameName.length === 1) return found;
+    throw new CliError('badRequest', `${sameName.length} repositories of ${place} have the name "${name}". Give the full path of one: ${sameName.join(', ')}.`);
 }
 
 /**

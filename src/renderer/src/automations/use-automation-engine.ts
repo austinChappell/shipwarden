@@ -7,6 +7,7 @@ import type { BranchSummary } from '@shared/github';
 import type { AppSettings } from '@shared/settings';
 import type { TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Worktree } from '@shared/worktrees';
 import { onDashboardNews } from '../dashboard-store';
 import { branchSummariesQuery, summariesByRepo } from '../github/use-branch-status';
@@ -61,10 +62,16 @@ export function useAutomationEngine(options: Options): void {
     // The worktrees of all projects. An agent or a pull request of another project can start a run too.
     const repoKey = options.allRepos.join('\0');
     const otherRepos = useMemo(() => (repoKey ? repoKey.split('\0') : []).filter(repo => !options.activeRepos.includes(repo)), [repoKey, options.activeRepos]);
+    const placesKey = [...keyRoots.automations, 'places', ...otherRepos];
     const otherWorktrees = useQuery({
-        queryKey: [...keyRoots.automations, 'places', ...otherRepos],
-        queryFn: async () =>
-            Object.fromEntries(await Promise.all(otherRepos.map(async repo => [repo, await window.shipwarden.worktrees.list(repo).catch(() => [])] as const))),
+        queryKey: placesKey,
+        queryFn: async () => {
+            // A repository on an offline host keeps its last list, so its events still find their worktrees.
+            const last = queryClient.getQueryData<Record<string, Worktree[]>>(placesKey);
+            const listOf = (repo: string) =>
+                window.shipwarden.worktrees.list(repo).catch((): Worktree[] => (isRemoteWorkspacePath(repo) ? (last?.[repo] ?? []) : []));
+            return Object.fromEntries(await Promise.all(otherRepos.map(async repo => [repo, await listOf(repo)] as const)));
+        },
         enabled: (active.length > 0 || watchesWorktrees) && otherRepos.length > 0,
         staleTime: PLACES_MS,
         refetchInterval: PLACES_MS

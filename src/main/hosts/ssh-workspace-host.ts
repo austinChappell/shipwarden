@@ -695,6 +695,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 const sessionEnv = agentKey ? { ...env, [AGENT_KEY_ENV]: agentKey } : env;
                 return this.whileWaiting(async () => {
                     const session = this.toApp(await this.client.create(this.toHostOptions(createOptions), sessionEnv));
+                    if (!session) throw new Error(`The host "${this.options.name}" gave a session with a path that is not on this host.`);
                     if (this.belongsToOther(session.id)) {
                         throw new Error(`The host "${this.options.name}" gave the ID of a session that is not on this host.`);
                     }
@@ -811,6 +812,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         }
         this.failures = 0;
         void this.connectNow();
+    }
+
+    /**
+     * Sends a ping now. Returns true when the host answers it. The last known state can be "connected" while the link is
+     * down. Without an answer, the host closes the link and connects again.
+     */
+    async answers(): Promise<boolean> {
+        return this.ping();
     }
 
     /**
@@ -946,18 +955,34 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return workspacePath({ host: this.id, path: file });
     }
 
-    /** Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. The transcript is a path too. */
-    private toApp(session: TerminalSession): TerminalSession {
-        const uri = (path: string) => this.toAppPath(path);
+    /**
+     * Returns the session with the `sw-ssh://` paths of this host, as the app keeps them. The transcript is a path too.
+     * The values come from the host. So the function returns undefined for a session with a folder or a worktree that is not
+     * an absolute path, for example a `sw-ssh://` path of a different host. Else the session looks like an agent of that
+     * host, and it gets the prompts for that host.
+     */
+    private toApp(session: TerminalSession): TerminalSession | undefined {
+        const absolute = (value: unknown) => typeof value === 'string' && value.startsWith('/');
+        if (!absolute(session.cwd) || (session.worktreePath && !absolute(session.worktreePath))) {
+            console.warn(`[hosts] "${this.options.name}" listed the session ${session.id} with a path that is not on the host. The app ignores it.`);
+            return undefined;
+        }
+        const uri = (path: string) => workspacePath({ host: this.id, path });
         const { agentTranscript, ...rest } = session;
         const transcript = this.toAppTranscript(agentTranscript);
         return {
             ...rest,
             ...(session.agentStateAt !== undefined ? { agentStateAt: this.toAppTime(session.agentStateAt) } : {}),
+            ...(session.lastActiveAt !== undefined ? { lastActiveAt: this.toAppTime(session.lastActiveAt) } : {}),
             cwd: uri(session.cwd),
             ...(session.worktreePath ? { worktreePath: uri(session.worktreePath) } : {}),
             ...(transcript ? { agentTranscript: transcript } : {})
         };
+    }
+
+    /** Returns the sessions of a list of the host, as the app keeps them. See `toApp`. */
+    private toAppSessions(sessions: readonly TerminalSession[]): TerminalSession[] {
+        return sessions.flatMap(session => this.toApp(session) ?? []);
     }
 
     /**
@@ -1214,10 +1239,10 @@ export class SshWorkspaceHost implements WorkspaceHost {
     private async listAll(): Promise<TerminalSession[]> {
         // The last known sessions already have the sw-ssh:// paths.
         const lists = await Promise.all([
-            this.client.list().then(list => list.map(session => this.toApp(session))),
+            this.client.list().then(list => this.toAppSessions(list)),
             ...[...this.outdated].map(daemon =>
                 daemon.list().then(
-                    list => list.map(session => this.toApp(session)),
+                    list => this.toAppSessions(list),
                     () => [...this.sessions.values()].filter(session => this.outdatedOwners.get(session.id) === daemon)
                 )
             )
@@ -1334,7 +1359,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
                     this.outdatedOwners.set(session.id, daemon);
                     this.outdatedBuilds.set(session.id, socket.buildId);
                 }
-                sessions.push(...listed.map(session => this.toApp(session)));
+                sessions.push(...this.toAppSessions(listed));
             } catch (error) {
                 daemon?.close();
                 if (this.channel !== opened) break;
@@ -1390,7 +1415,7 @@ export class SshWorkspaceHost implements WorkspaceHost {
             );
             this.setClock(this.hello, sentAt);
             // After the clock: the sessions have times of the host.
-            const sessions = hostSessions.map(session => this.toApp(session));
+            const sessions = this.toAppSessions(hostSessions);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
             const outdated = await this.discoverOutdated(this.hello, token, opened);
             if (this.channel !== opened) throw new Error(this.lastError ?? 'The connection closed.');
@@ -1572,11 +1597,14 @@ export class SshWorkspaceHost implements WorkspaceHost {
         return withRelaySignal(cancel, connection, signal => cli(request, host, signal));
     }
 
-    /** Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again. */
-    private async ping(): Promise<void> {
+    /**
+     * Sends a `hello`. Without an answer in time, the link is down: the host closes the channel and connects again.
+     * Returns true when the answer came on the current link.
+     */
+    private async ping(): Promise<boolean> {
         const connection = this.connection;
         const channel = this.channel;
-        if (!connection || !channel || this.currentState !== 'connected') return;
+        if (!connection || !channel || this.currentState !== 'connected') return false;
         clearTimeout(this.pingTimer);
         try {
             const sentAt = Date.now();
@@ -1586,14 +1614,17 @@ export class SshWorkspaceHost implements WorkspaceHost {
                 `The host did not answer in ${Math.round(this.timing.pingTimeoutMs / 1000)} seconds.`
             );
             // The clock of the host can change, for example after a sync with a time server.
-            if (this.channel === channel) this.setClock(hello, sentAt);
-            if (this.channel === channel) this.schedulePing();
+            if (this.channel !== channel) return false;
+            this.setClock(hello, sentAt);
+            this.schedulePing();
+            return true;
         } catch (error) {
-            if (this.channel !== channel) return;
+            if (this.channel !== channel) return false;
             this.lastError = error instanceof Error ? error.message : String(error);
             // The close of the channel starts the reconnect.
             channel.close();
             this.onClosed(channel, this.lastError);
+            return false;
         }
     }
 

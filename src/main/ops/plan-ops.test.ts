@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { hostWait, newPlan, newStep, type Plan } from '@shared/plans';
+import { hostWait } from '@shared/host-wait';
+import { newPlan, newStep, type Plan } from '@shared/plans';
 import { planText } from './plan-ops';
 
 const REMOTE = 'sw-ssh://build-1/home/me/src/api';

@@ -629,6 +629,41 @@ a dry run only. A manual run does not count for `maxRunsPerTarget`. Its tokens c
   or above a limit: a whole number from 5% to 100% (90% by default). "No limit" turns the check off, for example
   when you use the API and have no plan.
 
+## Repositories on SSH hosts
+
+An automation, a factory, and the task queue can use a repository on an SSH host (see [remote-hosts.md](remote-hosts.md)).
+Select the repository in the same lists as a repository on this Mac. In the JSON, the repository has a `sw-ssh://` path.
+The command `shipwarden project list` shows the path.
+
+```json
+"binding": { "repos": ["sw-ssh://build-1/home/me/src/api"] }
+```
+
+- ShipWarden makes the worktree and starts the agent on the host.
+- The Automations view shows a repository on a host with the name of the host, for example "api on Build 1".
+- When the host is not connected, the run waits. The run shows the reason, for example "Waiting for the host "Build 1" to
+  connect (offline)." ShipWarden tries again every 30 seconds. After 12 hours of waiting, the run fails. "Skip" stops the wait.
+  The time before your approval, a wait for ShipWarden to open, and a wait for the usage budget do not count. A wait for
+  you to open a window, or to permit the connections of the background helper, does not count either.
+- When the host answers but the start fails, the run fails and shows the error. An example is a repository folder that does
+  not exist on the host. A task of the queue then counts a failed start.
+- Only a run that needs the host waits. A run that only shows a notification or posts a message starts at once.
+- When the link drops while ShipWarden starts the agent, the run waits too. The next try uses the worktree that the host
+  made. When an earlier action of the run finished already, the run fails, because a new try would do that action again.
+- When the branch has a worktree on the host before the first start, the run fails, and its agent gets no prompt. A task
+  of the queue then counts a failed start. With a fixed branch name, remove the worktree before the next run.
+- A task of the queue on an offline host keeps its place and shows the reason. The queue starts the tasks of the other
+  repositories. The wait does not count as a failed start.
+- A running task of the queue keeps its place for 5 minutes after its host disconnects. Then the other tasks can use the
+  place. When the host connects again, more agents than the limit can work for a time.
+- In a prompt, `{{checks}}` has the end of the log of each failed GitHub Actions job. An agent on the host cannot read a
+  log file on this Mac. The other actions, for example an HTTP request, get the link of each check and no log text.
+- An agent on a host gets the data of a pull request or its checks only when the "origin" remote on the host is the
+  repository that ShipWarden saved, and the pull request is of that repository. For a fork on GitHub, the pull request can
+  be of its parent. When they are different, or ShipWarden has no saved repository, the run fails and shows the
+  reason. The window still shows the pull requests and their checks.
+- `shipwarden automation save` refuses a repository on a host that is in no project.
+
 ## While ShipWarden is closed
 
 The switch "Run while ShipWarden is closed" in the Automations view lets the background helper run automations while
@@ -646,6 +681,12 @@ when ShipWarden is closed" on.
   without the agent (the `{taskShortDescription}` variable comes from the title).
 - The agents start in the PTY host, so they show in the app when you open it. They do not get the ShipWarden MCP
   server. While the app is closed, the helper sees only the output of an agent, not its hook state.
+- For a repository on an SSH host, the helper connects to the host and starts the agent there. The host keeps the hook
+  states of its agents, so the helper sees them. The phone does not show the agents on hosts yet.
+- The helper cannot use the hosts while ShipWarden is open without a window, because the app has the connections. The
+  runs and the tasks on hosts then wait. Open the window or quit ShipWarden.
+- The helper connects to the hosts only when "Connect to SSH hosts when ShipWarden is closed" in Settings › Mobile is on.
+  When it is off, the runs and the tasks on hosts wait until you open ShipWarden, and their text names the setting.
 - A run that asks for approval waits. You can approve or skip it on the iPhone, in the Agents tab. The phone shows
   the runs that are waiting for approval also while the app is open.
 - The helper reads GitHub with `GITHUB_TOKEN` or the GitHub CLI (`gh auth login`). It cannot read a token that you

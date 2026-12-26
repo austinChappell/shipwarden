@@ -96,7 +96,7 @@ export class GitHubService {
     }
 
     /** Returns the parent of a fork, or null for a repository that is not a fork. One request for each repository. */
-    private async parentOf(repo: RepoRef): Promise<RepoRef | null> {
+    async parentOf(repo: RepoRef): Promise<RepoRef | null> {
         const key = `${repo.owner}/${repo.name}`.toLowerCase();
         if (!this.parents.has(key)) {
             const info = await this.client.rest<{ fork?: boolean; parent?: { name: string; owner: { login: string } } }>(

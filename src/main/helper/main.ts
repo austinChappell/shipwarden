@@ -3,7 +3,7 @@
  * A macOS launch agent starts it with Electron's Node runtime (ELECTRON_RUN_AS_NODE=1), at login and after a stop.
  * It runs the phone server while ShipWarden is closed. The agents stay in the PTY host.
  * When the user turns on "Run while ShipWarden is closed", it also runs the schedule and CI automations and the task
- * queue while no ShipWarden window is open (see `HelperAutomations`).
+ * queue while no ShipWarden window is open, also for repositories on SSH hosts (see `HelperAutomations`).
  * Arguments: <app data folder> <app version>.
  */
 import { execFile } from 'child_process';
@@ -14,6 +14,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'path';
 import { ResponseError } from 'vscode-jsonrpc/node';
 import { pendingRemoteRuns } from '@shared/automation-engine';
 import { normalizeRunState } from '@shared/automations';
+import { hostWaits } from '@shared/host-wait';
 import { localProjects, normalizeProjects } from '@shared/projects';
 import type { TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
@@ -42,11 +43,16 @@ import { ScreenMirror } from '../remote/screen-mirror';
 import { loadLoginShellPath, loginShellCaFile } from '../shell-env';
 import { JsonStore } from '../tasks/json-store';
 import { UsageService } from '../usage/usage-service';
+import { hostGit } from '../git/repo-git';
+import { HostRepoRefs } from '../hosts/host-repo-refs';
+import { uriWorktrees } from '../hosts/uri-worktrees';
 import { HostRuntimeStore } from '../hosts/runtime-store';
 import { worktreesRoot } from '../worktrees/git-worktree-service';
 import { HelperAgents } from './headless-agents';
 import { HelperAutomations } from './helper-automations';
+import { helperGitHub, originRepo } from './helper-github';
 import { HelperHosts, helperLocalHost } from './helper-hosts';
+import { HelperPlaces, helperSessionHost, helperTerminals } from './helper-workspaces';
 import { HelperServer } from './helper-server';
 import { helperSocketPath } from './protocol';
 
@@ -127,16 +133,15 @@ function inReviewFolder(target: string): boolean {
  * The snapshot while the app is closed. Each call reads the files again, because the app changes them.
  * It has no pull requests: only the app reads GitHub and Azure DevOps (with its tokens and trusted certificates).
  */
-// The helper uses only local git. A `sw-ssh://` path fails with a clear error and does not get to git.
+// The snapshot uses only local git. A `sw-ssh://` path fails with a clear error and does not get to git.
 const localHost = helperLocalHost(terminals);
 const worktrees = localHost.worktrees;
 
-/**
- * The projects with the repositories on this Mac only. Phase 1 of remote worktrees keeps the repositories on SSH hosts
- * out of the helper: the snapshot, the starts from the phone, and the automations do not see them.
- */
-const readProjectsState = async () =>
-    localProjects(normalizeProjects(JSON.parse(await fs.readFile(join(userData, 'projects.json'), 'utf8').catch(() => '{}')), randomUUID));
+/** The projects with all repositories, also on SSH hosts. The automations and the task queue use them. */
+const readAllProjects = async () => normalizeProjects(JSON.parse(await fs.readFile(join(userData, 'projects.json'), 'utf8').catch(() => '{}')), randomUUID);
+
+/** The projects with the repositories on this Mac only. The snapshot, the starts from the phone, and Slack use them. */
+const readProjectsState = async () => localProjects(await readAllProjects());
 
 const ownSnapshot = new RemoteSnapshotBuilder({
     projects: readProjectsState,
@@ -165,11 +170,9 @@ const networkReady = new Promise<void>(resolve => {
  * Settings › Code review are encrypted with the keychain of the app, so the helper cannot read them.
  */
 const githubClient = new GitHubClient({ ready: networkReady });
-const github = new GitHubService(githubClient);
-
 /**
- * The SSH hosts while the app is closed. The events of their sessions go nowhere yet: the phone, Slack, the automations,
- * and the task queue see only the sessions and the repositories of this Mac.
+ * The SSH hosts while the app is closed. The automations and the task queue read the sessions of the hosts at each round.
+ * The events of these sessions go nowhere yet: the phone and Slack see only the sessions and the repositories of this Mac.
  */
 const helperHosts = new HelperHosts({
     userData,
@@ -186,12 +189,31 @@ const helperHosts = new HelperHosts({
     log: message => log(`[hosts] ${message}`)
 });
 
-/** The text of the screen of a session, from the output of the PTY host. */
+/** The worktrees and the terminals of this Mac and of the SSH hosts, for the automations and the task queue. */
+const allWorktrees = uriWorktrees(helperHosts.hosts);
+const allTerminals = helperTerminals(helperHosts.hosts);
+const places = new HelperPlaces(repo => allWorktrees.list(repo));
+
+/** GitHub for the CI automations. For a repository on a host, git runs on that host. */
+const repoGit = hostGit(helperHosts.hosts);
+const github = new GitHubService(githubClient, repoGit);
+
+/** The saved repository on the code host of each repository on an SSH host. The app writes the file. */
+const readHostRepoRefs = () =>
+    new HostRepoRefs({
+        file: join(userData, 'host-repo-refs.json'),
+        read: originRepo(repoGit),
+        forget: roots => roots.forEach(root => github.forgetRemote(root)),
+        worktrees: async root => (await allWorktrees.list(root)).map(item => item.path),
+        parentOf: repo => github.parentOf(repo)
+    });
+
+/** The text of the screen of a session, from the output of its terminal. */
 async function screenText(id: string): Promise<string | undefined> {
-    const session = terminalSizes.get(id) ?? (await terminals.list()).find(item => item.id === id);
+    const session = terminalSizes.get(id) ?? (await allTerminals.list()).find(item => item.id === id);
     const mirror = new ScreenMirror(session?.cols ?? 120, session?.rows ?? 32);
     try {
-        const replay = await terminals.replay(id);
+        const replay = await allTerminals.replay(id);
         await mirror.write(replay.data, replay.seq);
         return mirror.screenText();
     } catch {
@@ -203,8 +225,9 @@ async function screenText(id: string): Promise<string | undefined> {
 
 const hookPaths = hookSettingsPaths(userData);
 const helperAgents = new HelperAgents({
-    terminals,
-    worktrees,
+    terminals: allTerminals,
+    worktrees: allWorktrees,
+    host: path => helperSessionHost(helperHosts, path),
     settings: readSettings,
     hookPaths,
     env: () => {
@@ -249,23 +272,12 @@ const automations = new HelperAutomations({
     automationsFolder: join(homedir(), '.shipwarden', 'automations'),
     settings: readSettings,
     places: async () => {
-        const repos = [...new Set((await readProjects()).flatMap(project => project.repos))];
-        const lists = await Promise.all(repos.map(async repo => (await worktrees.list(repo).catch(() => [])).map(worktree => ({ repo, worktree }))));
-        return lists.flat().filter(place => !inReviewFolder(place.worktree.path));
+        const repos = [...new Set((await readAllProjects()).projects.flatMap(project => project.repos))];
+        return (await places.of(repos)).filter(place => !inReviewFolder(place.worktree.path));
     },
     agents: helperAgents,
-    github: {
-        branchSummaries: root => github.branchSummaries(root),
-        checks: async (root, sha) => {
-            const repo = await github.repoFor(root);
-            return repo ? github.checks(repo, sha) : [];
-        },
-        saveJobLog: async (root, jobId) => {
-            const repo = await github.repoFor(root);
-            if (!repo) throw new Error('The worktree has no GitHub repository.');
-            return github.saveJobLog(repo, jobId);
-        }
-    },
+    hosts: hostWaits({ hosts: () => helperHosts.links(), answers: id => helperHosts.answers(id) }),
+    github: helperGitHub(github, readHostRepoRefs),
     http: request => sendHttpRequest(request, networkReady),
     notify,
     onPending: run => void push.send(approvalMessage(run)).catch(() => undefined),

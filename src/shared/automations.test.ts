@@ -222,6 +222,16 @@ describe('export and import', () => {
         expect(imported.binding).toEqual({});
     });
 
+    it('keeps the repositories on SSH hosts, and drops a path that is not valid', () => {
+        const remote = 'sw-ssh://build-1/home/me/src/api';
+        const result = normalizeAutomation({
+            ...automation({ trigger: { type: 'task.new' }, actions: [{ type: 'startAgent', prompt: 'x' }] }),
+            binding: { repos: ['/a', remote, 'sw-ssh://build-1'], labelRepos: [{ label: 'api', repo: remote }] }
+        });
+        expect(result.binding.repos).toEqual(['/a', remote]);
+        expect(result.binding.labelRepos).toEqual([{ label: 'api', repo: remote }]);
+    });
+
     it('ignores the binding and the status of an import', () => {
         const definition = parseAutomationImport(JSON.stringify({ ...automation(), status: 'on', binding: { repos: ['/x'] } }));
         expect(definition).not.toHaveProperty('binding');

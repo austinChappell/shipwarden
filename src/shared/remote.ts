@@ -1,3 +1,4 @@
+import { bracketedPaste } from './agent-text';
 import type { AgentState } from './agents';
 import { cleanBranchName } from './branch-template';
 import type { Task, TaskLink } from './tasks';
@@ -541,7 +542,7 @@ export function inputWrites(input: RemoteInput, modes: InputModes): string[] {
     const writes: string[] = [];
     const text = typeof input.text === 'string' ? input.text.slice(0, MAX_INPUT_LENGTH) : '';
     if (text) {
-        writes.push(modes.bracketedPaste && /[\r\n]/.test(text) ? `\x1b[200~${text}\x1b[201~` : text);
+        writes.push(modes.bracketedPaste && /[\r\n]/.test(text) ? bracketedPaste(text) : text);
     }
     let key = keyBytes(input.key);
     if (key && modes.applicationCursorKeys && /^\x1b\[[ABCD]$/.test(key)) {

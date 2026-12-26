@@ -109,12 +109,25 @@ describe('HelperHosts', () => {
         await wait(40);
         expect(opens).toEqual([]);
         expect(helper.hosts.all().map(item => item.id)).toEqual(['local']);
+        // The host is not "connecting", because the helper does not connect to it.
+        expect(await helper.links()).toMatchObject([{ connection: 'offline', notPermitted: true }]);
+        expect(await helper.answers('h1')).toBe(false);
 
         // The user opens the app and permits it.
         helper.setAppConnected(true);
+        expect((await helper.links())[0].notPermitted).toBeUndefined();
         permitted = true;
         helper.setAppConnected(false);
         await vi.waitFor(() => expect(opens).toEqual(['h1']));
+    });
+
+    it('does not name the permission for a host that only the app can connect to', async () => {
+        await new HostStore(join(userData, 'hosts.json')).save(host('new', false));
+        const { helper } = make(undefined, async () => false);
+        helper.start();
+        const [link] = await helper.links();
+        expect(link.connection).toBe('offline');
+        expect(link.notPermitted).toBeUndefined();
     });
 
     it('does not forward the SSH agent, also for a host with agent forwarding on', async () => {
@@ -128,6 +141,28 @@ describe('HelperHosts', () => {
         expect(agentKeys).toEqual([undefined]);
         // The setting of the user does not change.
         expect((await store.list())[0].settings.agentForwarding).toBe(true);
+    });
+
+    it('gives the states of all hosts of hosts.json, also before the connections', async () => {
+        const store = new HostStore(join(userData, 'hosts.json'));
+        for (const config of [host('h1'), host('new', false)]) await store.save(config);
+        const { helper, opens } = make();
+        const states = async () => (await helper.links()).map(item => [item.config.id, item.connection]);
+        expect(await states()).toEqual([
+            ['h1', 'offline'],
+            ['new', 'offline']
+        ]);
+        helper.start();
+        expect(await states()).toEqual([
+            ['h1', 'connecting'],
+            ['new', 'offline']
+        ]);
+        await vi.waitFor(() => expect(opens).toEqual(['h1']));
+        expect((await states())[0]).toEqual(['h1', 'connecting']);
+        expect((await helper.links())[0].appWithoutWindow).toBeUndefined();
+        expect((await helper.links())[0].notPermitted).toBeUndefined();
+        helper.setAppConnected(true);
+        expect((await helper.links())[0]).toMatchObject({ connection: 'offline', appWithoutWindow: true });
     });
 
     it('closes the connections at once when the app connects, and reads hosts.json again after the app closes', async () => {

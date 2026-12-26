@@ -12,7 +12,10 @@ import {
     markFinished,
     markStarted,
     markStartFailed,
+    markStartBranch,
     markStarting,
+    markStartWaiting,
+    queueHostWaits,
     MAX_START_ATTEMPTS,
     moveInQueue,
     nextStarts,
@@ -317,5 +320,46 @@ describe('observeQueueAgent', () => {
             hasPullRequest: true
         });
         expect(observeQueueAgent(item, [{ ...session, exited: true }], {}, NOW, () => ({})).alive).toBe(false);
+    });
+});
+
+describe('a repository on an SSH host', () => {
+    const REMOTE = 'sw-ssh://build-1/home/me/src/api';
+    /** The first task is on the host, and the second task is on this Mac. */
+    const mixed = () => {
+        const state = queueOf(['a', 'b'], 1);
+        return { ...state, items: state.items.map(item => (item.id === 'a' ? { ...item, repoPath: REMOTE } : item)) };
+    };
+
+    it('skips the items of an offline host, and starts the others', async () => {
+        const state = mixed();
+        const waits = await queueHostWaits(state, { wait: async path => (path === REMOTE ? 'Waiting for the host.' : undefined) });
+        expect([...waits]).toEqual([['a', 'Waiting for the host.']]);
+        expect(nextStarts(state, NOW, undefined, waits).items.map(item => item.id)).toEqual(['b']);
+        expect(startIds(state)).toEqual(['a']);
+    });
+
+    it('keeps the branch of a start that did not end when the process stopped', () => {
+        const state = markStartBranch(markStarting(mixed(), 'a', NOW), 'a', 'a-branch');
+        const read = recoverQueue(normalizeQueueState(JSON.parse(JSON.stringify(state))), NOW);
+        expect(read.items.find(item => item.id === 'a')).toMatchObject({ status: 'queued', attempts: 1, startBranch: 'a-branch' });
+    });
+
+    it('starts another task in the place of a running item whose host is away', () => {
+        const state = startAll(mixed(), ['a']);
+        const waits = new Map([['a', 'Waiting for the host.']]);
+        expect(nextStarts(state, NOW, undefined, waits).items).toEqual([]);
+        expect(nextStarts(state, NOW, undefined, waits, new Set(['a'])).items.map(item => item.id)).toEqual(['b']);
+    });
+
+    it('puts an item back in its place without a failed attempt, and keeps the branch of the start', () => {
+        let state = markStartBranch(markStarting(mixed(), 'a', NOW), 'a', 'a-branch');
+        state = markStartWaiting(state, 'a', NOW);
+        expect(ids(state)).toEqual(['a', 'b']);
+        expect(state.items[0]).toMatchObject({ status: 'queued', attempts: 0, startBranch: 'a-branch', retryAt: NOW + RETRY_DELAY_MS });
+        expect(normalizeQueueState(JSON.parse(JSON.stringify(state))).items[0].startBranch).toBe('a-branch');
+        const again = markStarting(state, 'a', NOW);
+        expect(markStarted(again, 'a', { worktreePath: `${REMOTE}-a`, branch: 'a-branch', sessionId: 's' }, NOW).items[0].startBranch).toBeUndefined();
+        expect(markStartFailed(again, 'a', 'git refused the branch.', NOW).items.find(item => item.id === 'a')?.startBranch).toBeUndefined();
     });
 });

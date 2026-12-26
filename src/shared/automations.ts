@@ -5,6 +5,7 @@ import type { AgentWaitKind } from './agents';
 import type { RequestedReviewer } from './github';
 import type { Factory } from './factories';
 import { pluralize } from './format';
+import { isWorkspacePathKey } from './workspace-path';
 import {
     ConditionError,
     MAX_NESTING,
@@ -259,7 +260,7 @@ export interface LabelRepo {
 /** The local part of an automation. An export does not contain it. */
 export interface AutomationBinding {
     /**
-     * The repository folders. Pull request and agent triggers: only these repositories (empty: all).
+     * The repository folders: local paths, or `sw-ssh://` paths of repositories on SSH hosts. Pull request and agent triggers: only these repositories (empty: all).
      * Tasks and schedules: the first one. For tasks, it is the repository when no rule of `labelRepos` matches.
      */
     repos?: string[];
@@ -593,7 +594,15 @@ export function triggerVariables(trigger: Trigger): VariableInfo[] {
 
 /** The variables of the prompts, for each trigger. The editor shows them. A manual trigger uses `triggerVariables`. */
 export const TRIGGER_VARIABLES: Record<Exclude<TriggerType, 'manual'>, VariableInfo[]> = {
-    'ci.failed': [{ name: 'checks', description: 'One line for each failed check, with the path of its saved log' }, ...prVariables(), ...worktreeVariables()],
+    'ci.failed': [
+        {
+            name: 'checks',
+            description:
+                'One line for each failed check, with the path of its saved log. For a repository on an SSH host, a prompt gets the end of the log, and the other actions get the link of the check'
+        },
+        ...prVariables(),
+        ...worktreeVariables()
+    ],
     'pr.comment': [
         { name: 'comment.author', description: 'The author of the comment' },
         { name: 'comment.body', description: 'The text of the comment' },
@@ -1075,7 +1084,7 @@ function normalizeLabelRepos(value: unknown): LabelRepo[] {
     for (const item of Array.isArray(value) ? value : []) {
         const label = text(record(item).label, 200)?.trim();
         const repo = text(record(item).repo, 1000);
-        if (!label || !repo?.startsWith('/')) continue;
+        if (!label || !repo || !isWorkspacePathKey(repo)) continue;
         if (!result.some(other => other.label.toLowerCase() === label.toLowerCase())) result.push({ label, repo });
     }
     return result;
@@ -1094,7 +1103,7 @@ function normalizeSecrets(value: unknown): Record<string, string> {
 
 function normalizeBinding(value: unknown, trigger: Trigger): AutomationBinding {
     const raw = record(value);
-    const repos = names(raw.repos)?.filter(repo => repo.startsWith('/'));
+    const repos = names(raw.repos)?.filter(isWorkspacePathKey);
     const connectionId = text(raw.connectionId, 200);
     const collections = normalizeCollections(raw);
     // Only a task trigger uses the label rules.
@@ -1781,6 +1790,13 @@ export interface AutomationRun {
     worktreePath?: string;
     /** The agent session that the run used or started. */
     sessionId?: string;
+    /** The start of the wait of a held run. A run fails when it waits longer than `HOLD_LIMIT_MS`. See `holdRun`. */
+    heldSince?: number;
+    /**
+     * The branch of a new worktree on an SSH host, from the time before the start. The link can drop during the start, and
+     * the host can still make the worktree. The next try of the run then uses the worktree with this branch.
+     */
+    startBranch?: string;
     /** The note with the answer of a "runHeadless" action. */
     noteName?: string;
     /** The tokens that the run used. Only Claude Code and Codex report them. See `countedTokens`. */

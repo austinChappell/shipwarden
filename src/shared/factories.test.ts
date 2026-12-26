@@ -41,6 +41,11 @@ const ciEvent = (repoPath: string): AutomationEvent => ({
 });
 
 describe('scopedAutomations', () => {
+    it('keeps a repository on an SSH host', () => {
+        const repo = 'sw-ssh://build-1/home/me/src/api';
+        expect(checkFactories([{ id: 'r', name: 'Remote', repos: [repo] }])[0].repos).toEqual([repo]);
+    });
+
     it('gives an automation in factories the repositories of all its factories', () => {
         const [shared] = scopedAutomations([automation({ binding: { factories: ['a', 'c'], repos: ['/r/x'] } })], factories);
         expect(shared.binding.repos).toEqual(['/r/a', '/r/b', '/r/c']);

@@ -6,6 +6,7 @@ import type { ProjectsState } from '@shared/projects';
 import type { RepoClones } from '@shared/repo-clones';
 import { remoteHostOf } from '@shared/workspace-path';
 import { agentForRepo, type AppSettings, type AgentDefinition, type RepoScript, withScript } from '@shared/settings';
+import { AgentStartError } from '@shared/task-queue';
 import { applyStartStatus, taskPrompt, type StartStatusResult, type Task, type TaskLink, type TaskStatus } from '@shared/tasks';
 import { isOpenShell, openShellCount, type TerminalSession } from '@shared/terminal';
 import { snoozeEnd, worktreeLabel, type CreatedWorktree, type HiddenWorktree, type Worktree } from '@shared/worktrees';
@@ -248,7 +249,9 @@ export function useWorktreeActions(options: Options) {
     /**
      * Starts work on a task for an automation: the same steps as `startTask`, but the selected worktree and the view do
      * not change. `prompt` replaces the default task prompt. `model` replaces the model of the agent, and `branchName`
-     * replaces the branch from the branch template. Returns the new worktree and the agent session.
+     * replaces the branch from the branch template. With `reuse`, the task uses the worktree that an earlier try made on
+     * `branchName`. Returns the new worktree and the agent session. Throws an `AgentStartError` when the worktree is ready,
+     * but the agent did not get the prompt.
      */
     const startTaskQuietly = async (
         task: Task,
@@ -259,31 +262,62 @@ export function useWorktreeActions(options: Options) {
         agentId?: string,
         mode?: AgentMode,
         model?: string,
-        branchName?: string
+        branchName?: string,
+        reuse?: boolean
     ): Promise<{ worktree: CreatedWorktree; session: TerminalSession }> => {
         const branch = branchName ?? (await suggestTaskBranch(task, repoPath)).branch;
         const agentName = (agentId ? appSettings.agents.find(agent => agent.id === agentId) : undefined)?.name ?? agentForRepo(appSettings, repoPath).name;
-        const worktree = await createTaskWorktree(task, connectionId, pluginId, repoPath, branch, agentName);
+        const worktree = await createTaskWorktree(task, connectionId, pluginId, repoPath, branch, agentName, reuse);
         void moveTaskToStartStatus(task, connectionId);
-        const session = await options.promptAgent(worktree, prompt(branch), { agentId, repoPath, mode, ...(model ? { model } : {}) });
-        return { worktree, session };
+        try {
+            const session = await options.promptAgent(worktree, prompt(branch), {
+                agentId,
+                repoPath,
+                mode: modeOf(worktree, mode, reuse),
+                ...(model ? { model } : {})
+            });
+            return { worktree, session };
+        } catch (error) {
+            throw new AgentStartError(error, branch);
+        }
     };
 
-    /** Makes a worktree on a new branch for a task, runs the setup of the repository, and links the worktree to the task. */
+    /**
+     * Makes a worktree on a new branch. With `reuse`, it first looks for a worktree on the branch: the link to an SSH host
+     * can drop during a start, and the host can still make the worktree.
+     */
+    const makeWorktree = async (repoPath: string, branch: string, reuse: boolean): Promise<CreatedWorktree> => {
+        const existing = reuse ? (await api.worktrees.list(repoPath)).find(item => item.branch === branch && !item.isMain) : undefined;
+        return existing ? { ...existing, copied: [] } : api.worktrees.create({ repoPath, branch });
+    };
+
+    /** The mode for the prompt. An agent that an earlier try started runs in its mode already. */
+    const modeOf = (worktree: Worktree, mode: AgentMode | undefined, reuse = false) =>
+        reuse && options.sessions.some(session => session.worktreePath === worktree.path && session.isAgent && !session.exited) ? undefined : mode;
+
+    /**
+     * Makes a worktree on a new branch for a task, runs the setup of the repository, and links the worktree to the task.
+     * Throws an `AgentStartError` when a step after the worktree fails.
+     */
     const createTaskWorktree = async (
         task: Task,
         connectionId: string,
         pluginId: string,
         repoPath: string,
         branch: string,
-        agentName: string
+        agentName: string,
+        reuse = false
     ): Promise<CreatedWorktree> => {
-        const worktree = await api.worktrees.create({ repoPath, branch });
-        recordTaskStart(worktree.path, task, agentName);
-        await options.prepareWorktree(repoPath, worktree);
-        await saveTaskLink(queryClient, worktree.path, taskLinkOf(task, connectionId, pluginId));
-        await refreshWorktrees(repoPath);
-        return worktree;
+        const worktree = await makeWorktree(repoPath, branch, reuse);
+        try {
+            recordTaskStart(worktree.path, task, agentName);
+            await options.prepareWorktree(repoPath, worktree);
+            await saveTaskLink(queryClient, worktree.path, taskLinkOf(task, connectionId, pluginId));
+            await refreshWorktrees(repoPath);
+            return worktree;
+        } catch (error) {
+            throw new AgentStartError(error, branch);
+        }
     };
 
     /**
@@ -361,12 +395,13 @@ export function useWorktreeActions(options: Options) {
         prompt: string,
         agentId?: string,
         mode?: AgentMode,
-        model?: string
+        model?: string,
+        reuse = false
     ): Promise<{ worktree: CreatedWorktree; session: TerminalSession }> => {
-        const worktree = await api.worktrees.create({ repoPath, branch });
+        const worktree = await makeWorktree(repoPath, branch, reuse);
         await options.prepareWorktree(repoPath, worktree);
         await refreshWorktrees(repoPath);
-        const session = await options.promptAgent(worktree, prompt, { agentId, repoPath, mode, ...(model ? { model } : {}) });
+        const session = await options.promptAgent(worktree, prompt, { agentId, repoPath, mode: modeOf(worktree, mode, reuse), ...(model ? { model } : {}) });
         return { worktree, session };
     };
 

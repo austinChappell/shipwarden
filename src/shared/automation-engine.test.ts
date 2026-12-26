@@ -3,9 +3,13 @@ import {
     APPROVAL_DETAIL,
     appOnlyActions,
     checksVariable,
+    runHostPath,
     decideRun,
+    HOLD_LIMIT_MS,
+    holdRun,
     LIMIT_DETAIL,
     pendingRemoteRuns,
+    pullRequestHostPath,
     runHttpAction,
     scheduleEvent,
     waitForAppDetail,
@@ -13,6 +17,8 @@ import {
 } from './automation-engine';
 import { DEFAULT_AUTOMATION_SETTINGS, EMPTY_RUN_STATE, type Automation, type AutomationEvent, type AutomationRun } from './automations';
 import type { CheckRun } from './github';
+import { hostWait, type HostLink } from './host-wait';
+import { BUDGET_WAIT_PREFIX } from './usage';
 
 const NOW = new Date(2026, 10, 23, 9, 0).getTime();
 
@@ -114,10 +120,20 @@ describe('checksVariable', () => {
             { id: 2, name: 'lint', conclusion: 'success', isActions: true, url: 'https://ci/2' },
             { id: 3, name: 'deploy', conclusion: 'timed_out', isActions: false, url: 'https://ci/3' }
         ] as CheckRun[];
-        expect(await checksVariable(checks, async check => `/logs/${check.id}.log`)).toBe(
-            '- "build": the full log is in /logs/1.log\n- "deploy": the details are at https://ci/3'
-        );
-        expect(await checksVariable([], async () => undefined)).toContain('found no failed checks');
+        expect(await checksVariable(checks, async check => `/logs/${check.id}.log`)).toEqual({
+            text: '- "build": the full log is in /logs/1.log\n- "deploy": the details are at https://ci/3'
+        });
+        expect((await checksVariable([], async () => undefined)).text).toContain('found no failed checks');
+    });
+
+    it('gives the end of the log only to an agent on a host, and no path of this Mac', async () => {
+        const checks = [{ id: 1, name: 'build', conclusion: 'failure', isActions: true, url: 'https://ci/1' }] as CheckRun[];
+        const saveLog = async () => '/logs/1.log';
+        const { text, agentText } = await checksVariable(checks, saveLog, async () => 'Error: no such module');
+        expect(agentText).toContain('Error: no such module');
+        expect(agentText).not.toContain('/logs/1.log');
+        expect(text).toBe('- "build": the details are at https://ci/1');
+        expect((await checksVariable(checks, saveLog, async () => undefined)).agentText).toContain('https://ci/1');
     });
 });
 
@@ -160,5 +176,83 @@ describe('pendingRemoteRuns', () => {
         expect(pendingRemoteRuns({ runs })).toEqual([
             { id: 'a', automationName: 'Fix CI', label: '#7 Fix login', trigger: 'ci.failed', worktreePath: '/wt', createdAt: NOW - 1000 }
         ]);
+    });
+});
+
+describe('runHostPath', () => {
+    const event = { trigger: 'schedule', key: 'k', target: 't', label: 'l', at: 1 } as const;
+    const remote = 'sw-ssh://build-1/home/me/src/api';
+
+    it('gives the path of the run only when an action needs the host', () => {
+        const binding = { repos: [remote] };
+        expect(runHostPath({ actions: [{ type: 'startAgent', prompt: 'x' }], binding }, event)).toBe(remote);
+        expect(runHostPath({ actions: [{ type: 'notify', title: 'x' }], binding }, event)).toBeUndefined();
+        expect(runHostPath({ actions: [{ type: 'notify', title: '{{checks}}' }], binding }, { ...event, worktreePath: `${remote}-wt` })).toBe(`${remote}-wt`);
+    });
+});
+
+describe('pullRequestHostPath', () => {
+    const worktreePath = 'sw-ssh://build-1/home/me/wt/fix';
+    const pr = { number: 7, title: 'Fix login', url: 'https://github.com/o/r/pull/7' } as AutomationEvent['pr'];
+    const send = (prompt: string) => ({ actions: [{ type: 'sendToAgent' as const, prompt }] });
+
+    it('gives the path when an agent on the host gets data of the pull request', () => {
+        for (const name of ['pr.title', 'comment.body', 'checks']) {
+            expect(pullRequestHostPath(send(`{{${name}}}`), { ...event, pr, worktreePath })).toBe(worktreePath);
+        }
+        expect(pullRequestHostPath({ actions: [{ type: 'notify', title: '{{pr.summary}}' }] }, { ...event, pr, worktreePath })).toBe(worktreePath);
+    });
+
+    it('gives nothing for this Mac, for a prompt without the data, and for a notification', () => {
+        expect(pullRequestHostPath(send('{{pr.title}}'), { ...event, pr })).toBeUndefined();
+        expect(pullRequestHostPath(send('{{pr.title}}'), { ...event, worktreePath })).toBeUndefined();
+        expect(pullRequestHostPath(send('Fix it'), { ...event, pr, worktreePath })).toBeUndefined();
+        expect(pullRequestHostPath({ actions: [{ type: 'notify', title: '{{pr.title}}' }] }, { ...event, pr, worktreePath })).toBeUndefined();
+    });
+});
+
+describe('holdRun', () => {
+    const LATER = NOW + HOLD_LIMIT_MS + 1;
+    const held = { status: 'held' as const, detail: 'Waiting for the agent.', heldSince: NOW };
+
+    it('keeps the start of the wait, also when the reason changes, and fails after the limit', () => {
+        expect(holdRun({ status: 'running' }, 'Waiting for the host.', true, NOW)).toEqual({
+            status: 'held',
+            detail: 'Waiting for the host.',
+            heldSince: NOW
+        });
+        expect(holdRun(held, 'Waiting for the host.', true, NOW + 1000)).toMatchObject({ status: 'held', heldSince: NOW });
+        expect(holdRun(held, 'Waiting for the host.', true, LATER)).toEqual({
+            status: 'failed',
+            detail: 'The run waited for its host for more than 12 hours.'
+        });
+        expect(holdRun(held, 'Waiting for the agent.', false, LATER)).toMatchObject({ status: 'failed', detail: 'The run waited for more than 12 hours.' });
+    });
+
+    it('does not count a wait for the app or for the usage budget', () => {
+        for (const detail of [`${BUDGET_WAIT_PREFIX} until 09:00.`, waitForAppDetail(['"Ask an agent"'])]) {
+            expect(holdRun({ ...held, detail }, 'Waiting for the host.', true, LATER)).toMatchObject({ status: 'held', heldSince: LATER });
+        }
+        expect(holdRun(held, `${BUDGET_WAIT_PREFIX} until 09:00.`, false, LATER)).toMatchObject({ status: 'held' });
+    });
+
+    it('does not count a wait on a host that ends only when the user acts, and starts the time after it', async () => {
+        const repo = 'sw-ssh://build-1/home/me/src/api';
+        const link: HostLink = {
+            config: { id: 'build-1', alias: 'build-1', displayName: 'Build 1', settings: { agentForwarding: false, appTools: true } },
+            connection: 'offline'
+        };
+        const offline = hostWait(repo, [link], 'run') ?? '';
+        expect(holdRun({ ...held, detail: offline }, offline, true, LATER)).toMatchObject({ status: 'failed' });
+        for (const reason of [{ notPermitted: true }, { appWithoutWindow: true }]) {
+            const detail = hostWait(repo, [{ ...link, ...reason }], 'run') ?? '';
+            expect(holdRun({ ...held, detail }, detail, true, LATER)).toMatchObject({ status: 'held', detail });
+            // The app opened, and the host is connecting now.
+            expect(holdRun({ ...held, detail }, offline, true, LATER)).toEqual({ status: 'held', detail: offline, heldSince: LATER });
+        }
+    });
+
+    it('starts the time now for a held run of an older version', () => {
+        expect(holdRun({ status: 'held', detail: 'Waiting for the host.' }, 'Waiting for the host.', true, LATER)).toMatchObject({ heldSince: LATER });
     });
 });

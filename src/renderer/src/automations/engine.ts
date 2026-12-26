@@ -28,14 +28,20 @@ import {
 import { conditionHolds, describeCondition } from '@shared/automation-templates';
 import {
     channelLabel,
+    checksRunVariables,
     checksVariable,
     clipDetail,
     decideRun,
     describeActions,
-    HOLD_LIMIT_MS,
+    actionNeedsHost,
+    holdRun,
     newRunId,
+    pullRequestHostPath,
+    runHostPath,
     runHttpAction,
     StopRun,
+    type RunLog,
+    type RunVariables,
     OPEN_RUN_STATES,
     scheduleEvent
 } from '@shared/automation-engine';
@@ -58,12 +64,13 @@ import {
     type WorktreePlace
 } from '@shared/automation-events';
 import type { AgentUpdate } from '@shared/agents';
-import type { BranchSummary, MergedPullRequest, RepoRef, RequestedReviewer } from '@shared/github';
+import type { BranchSummary, CheckRun, MergedPullRequest, RepoRef, RequestedReviewer } from '@shared/github';
 import type { NotificationSettings } from '@shared/notifications';
 import { linkMatchesTask, pickCollection, type StartStatusResult, type Task, type TaskLink, type TaskPerson, type TaskSource } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
-import { BUDGET_WAIT_PREFIX, type ProviderUsage } from '@shared/usage';
+import type { ProviderUsage } from '@shared/usage';
 import { budgetWait } from '../usage-budget';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import type { Worktree } from '@shared/worktrees';
 import { PEOPLE_STALE_MS } from '../components/tasks/use-assignee-filter';
 import { loadTaskList } from '../components/tasks/use-task-list';
@@ -79,6 +86,8 @@ import { agentStateStore } from '../terminal/agent-state-store';
 import { outputActivity } from '../terminal/output-activity';
 import { addRunToCache, automationRunsQuery, cachedRunState, patchRunState, replaceRunInCache } from './automation-queries';
 import { chatConnectionOf } from './chat-queries';
+import { checkNewBranch, HostSettle } from '@shared/host-wait';
+import { remoteHosts } from '../hosts/host-queries';
 import { queueTask } from '../queue/queue-queries';
 import type { McpWatch } from '@shared/mcp';
 import { PullRequestWatcher } from './pr-watcher';
@@ -115,14 +124,22 @@ export interface EngineActions {
         repoPath: string,
         prompt: (branch: string) => string,
         agentId?: string,
-        mode?: AgentMode
+        mode?: AgentMode,
+        model?: string,
+        branchName?: string,
+        reuse?: boolean
     ): Promise<{ worktree: Worktree; session: TerminalSession }>;
+    /** Makes the branch name of a task, as `startTaskQuietly` does without `branchName`. */
+    suggestTaskBranch(task: Task, repoPath: string): Promise<{ branch: string }>;
+    /** With `reuse`, a worktree that an earlier try made on the branch gets the prompt. */
     startInNewWorktree(
         repoPath: string,
         branch: string,
         prompt: string,
         agentId?: string,
-        mode?: AgentMode
+        mode?: AgentMode,
+        model?: string,
+        reuse?: boolean
     ): Promise<{ worktree: Worktree; session: TerminalSession }>;
     removeWorktreeQuietly(repoPath: string, worktree: Worktree, deleteBranch: boolean, mergedHead?: string): Promise<string>;
     moveTaskToStatus(task: Task, connectionId: string, status: string): Promise<StartStatusResult>;
@@ -226,9 +243,11 @@ export class AutomationEngine {
     private lastUsage: readonly ProviderUsage[] | undefined;
     /** Sends the events of the watched pull requests to their agents (the MCP tool watch_pull_request). */
     private readonly watcher = new PullRequestWatcher({
-        send: async (watch, message) => {
+        send: async (watch, message, pullRequestUrl) => {
             const actions = this.context?.actions;
             if (!actions) throw new Error('The automation engine is not ready.');
+            // The message has data of the pull request. See `pullRequestHostPath`.
+            if (isRemoteWorkspacePath(watch.worktree)) await api.github.checkHostRepo(watch.worktree, pullRequestUrl);
             await actions.promptAgent({ path: watch.worktree }, message, { sessionId: watch.sessionId });
         },
         end: watch => api.mcp.unwatch(watch.id)
@@ -727,7 +746,7 @@ export class AutomationEngine {
         const context = this.ready;
         if (!context || this.executing.has(run.id)) return;
         this.executing.add(run.id);
-        const details: string[] = [];
+        const log: RunLog = { lines: [], actions: 0 };
         try {
             const automation = context.automations.find(item => item.id === run.automationId);
             if (!automation) {
@@ -749,31 +768,46 @@ export class AutomationEngine {
                 await this.update(run.id, { status: 'skipped', detail: overLimit });
                 return;
             }
-            const hold = this.holdReason(context, automation, run);
+            const hostPath = runHostPath(automation, run.event);
+            const hostHold = hostPath ? await remoteHosts.wait(hostPath, 'run') : undefined;
+            const hold = hostHold ?? this.holdReason(context, automation, run);
             if (hold) {
-                // A wait for the usage budget can take days (a weekly limit). It does not fail after HOLD_LIMIT_MS.
-                if (Date.now() - run.createdAt > HOLD_LIMIT_MS && !hold.startsWith(BUDGET_WAIT_PREFIX)) {
-                    await this.fail(run, automation, 'The run waited for more than 12 hours.');
-                } else if (run.status !== 'held' || run.detail !== hold) {
-                    await this.update(run.id, { status: 'held', detail: hold });
+                const next = holdRun(run, hold, !!hostHold, Date.now());
+                if (next.status === 'failed') {
+                    await this.fail(run, automation, next.detail);
+                } else if (run.status !== 'held' || run.detail !== hold || run.heldSince === undefined) {
+                    await this.update(run.id, next);
                 }
                 return;
             }
             if (run.status !== 'running') await this.update(run.id, { status: 'running', detail: '' });
             // Load the task lists before the actions, so a task lookup reads the cache and the Tasks view has the same data.
             if (looksUpTask(automation, run.event)) await this.hydrateTaskLists(context, automation, run.event);
-            const values = eventVariables(run.event, await this.extraVariables(context, automation, run.event));
+            const prPath = pullRequestHostPath(automation, run.event);
+            if (prPath) await api.github.checkHostRepo(prPath, run.event.pr?.url);
+            const extra = await this.extraVariables(context, automation, run.event);
+            const variables = { ...extra, values: eventVariables(run.event, extra.values) };
             try {
-                await this.runActions(context, automation, run, automation.actions, values, details);
+                await this.runActions(context, automation, run, automation.actions, variables, log);
             } catch (error) {
                 if (!(error instanceof StopRun)) throw error;
-                details.push(error.detail);
+                log.lines.push(error.detail);
             }
-            await this.update(run.id, { status: 'done', detail: clipDetail(details.filter(Boolean).join('\n')) });
+            await this.update(run.id, { status: 'done', detail: clipDetail(log.lines.filter(Boolean).join('\n')) });
         } catch (error) {
             const automation = context.automations.find(item => item.id === run.automationId);
+            // A host that went down is not a failure. The run waits, and the timer tries it again. After a finished action,
+            // the run fails, because a new try would do that action again.
+            const hostPath = automation && log.actions === 0 ? runHostPath(automation, run.event) : undefined;
+            const down = hostPath ? await remoteHosts.down(hostPath, 'run') : undefined;
+            if (down) {
+                const next = holdRun(run, down, true, Date.now());
+                if (next.status === 'failed') await this.fail(run, automation, next.detail);
+                else await this.update(run.id, next);
+                return;
+            }
             // Keep the results of the actions that ran before the error.
-            await this.fail(run, automation, [...details.filter(Boolean), errorText(error)].join('\n'));
+            await this.fail(run, automation, [...log.lines.filter(Boolean), errorText(error)].join('\n'));
         } finally {
             this.executing.delete(run.id);
         }
@@ -789,6 +823,9 @@ export class AutomationEngine {
         }
     }
 
+    /** The runs whose host connected a moment ago. */
+    private readonly hostSettle = new HostSettle();
+
     /** Counts the tokens of the turns that did not end, and of the ended turns without a last count. */
     private async countOpenTurns(context: EngineContext): Promise<void> {
         const since = Date.now() - 2 * 24 * 3600_000;
@@ -796,6 +833,9 @@ export class AutomationEngine {
             const turn = run.turn;
             if (!turn || turn.counted || run.createdAt < since) continue;
             // A closed tab ends the turn. Its transcript stays, so the last count still works.
+            // While a host is offline, its sessions and transcripts are not available. The count continues after the connect.
+            if (run.worktreePath && (await remoteHosts.wait(run.worktreePath, 'run'))) this.hostSettle.waits(run.id, Date.now());
+            if (this.hostSettle.settling(run.id, Date.now())) continue;
             if (turn.to === undefined && !context.sessions.some(item => item.id === turn.sessionId && !item.exited)) {
                 const updated = await this.update(run.id, { turn: { ...turn, to: Date.now() } });
                 if (updated) await this.countTurn(updated);
@@ -840,13 +880,13 @@ export class AutomationEngine {
      * details of the task of a worktree, and the summary of a pull request. They load only when a text of the
      * automation uses them.
      */
-    private async extraVariables(context: EngineContext, automation: Automation, event: AutomationEvent): Promise<Record<string, string | undefined>> {
+    private async extraVariables(context: EngineContext, automation: Automation, event: AutomationEvent): Promise<RunVariables> {
         const [task, checks, summary] = await Promise.all([
             this.linkedTaskVariables(context, automation, event),
             this.checkVariables(automation, event),
             this.summaryVariables(automation, event)
         ]);
-        return { ...task, ...checks, ...summary };
+        return { values: { ...task, ...checks.values, ...summary }, agentValues: checks.agentValues };
     }
 
     /**
@@ -884,13 +924,29 @@ export class AutomationEngine {
         }
     }
 
-    private async checkVariables(automation: Automation, event: AutomationEvent): Promise<Record<string, string>> {
+    private async checkVariables(automation: Automation, event: AutomationEvent): Promise<RunVariables> {
         const canHaveChecks = event.trigger === 'ci.failed' || event.trigger === 'manual';
-        if (!canHaveChecks || !usesVariable(automation, 'checks') || !event.worktreePath || !event.pr?.headSha) return {};
+        if (!canHaveChecks || !usesVariable(automation, 'checks') || !event.worktreePath || !event.pr?.headSha) {
+            return { values: {}, agentValues: {} };
+        }
         const target = event.worktreePath;
         const sha = event.pr.headSha;
+        // The names of the checks and the logs can go to the SSH host. A process on the host can change the "origin" remote,
+        // so the check compares the remote with the saved repository before each read. When they are different, the run fails.
+        if (isRemoteWorkspacePath(target)) await api.github.checkHostRepo(target);
         const checks = await queryClient.fetchQuery({ queryKey: ciKeys.checks(target, sha), queryFn: () => api.github.checks(target, sha), staleTime: 0 });
-        return { checks: await checksVariable(checks, check => api.github.saveJobLog(target, check.id).catch(() => undefined)) };
+        // Without a log, the line has the link of the check.
+        const readLog = async (check: CheckRun) => {
+            await api.github.checkHostRepo(target);
+            return api.github.jobLog(target, check.id);
+        };
+        return checksRunVariables(
+            await checksVariable(
+                checks,
+                check => api.github.saveJobLog(target, check.id).catch(() => undefined),
+                isRemoteWorkspacePath(target) ? check => readLog(check).catch(() => undefined) : undefined
+            )
+        );
     }
 
     /** Runs a list of actions in order. An "If" action runs one of its lists. A "Stop" action throws `StopRun`. */
@@ -899,14 +955,15 @@ export class AutomationEngine {
         automation: Automation,
         run: AutomationRun,
         actions: readonly AutomationAction[],
-        values: Record<string, string | undefined>,
-        details: string[]
+        variables: RunVariables,
+        log: RunLog
     ): Promise<void> {
+        const { values } = variables;
         for (const action of actions) {
             if (action.type === 'if') {
                 const agrees = conditionHolds(action.condition, values);
-                details.push(`If ${describeCondition(action.condition)}: ${agrees ? 'yes' : 'no'}.`);
-                await this.runActions(context, automation, run, agrees ? action.then : (action.else ?? []), values, details);
+                log.lines.push(`If ${describeCondition(action.condition)}: ${agrees ? 'yes' : 'no'}.`);
+                await this.runActions(context, automation, run, agrees ? action.then : (action.else ?? []), variables, log);
                 continue;
             }
             if (action.type === 'stop') {
@@ -914,7 +971,8 @@ export class AutomationEngine {
                 if (action.fail) throw new Error(reason ?? 'A "Stop" action failed the run.');
                 throw new StopRun(reason ?? 'A "Stop" action stopped the run.');
             }
-            details.push(await this.runAction(context, automation, run, action, values));
+            log.lines.push(await this.runAction(context, automation, run, action, variables, log.actions === 0));
+            log.actions += 1;
         }
     }
 
@@ -923,16 +981,16 @@ export class AutomationEngine {
         automation: Automation,
         run: AutomationRun,
         action: AutomationAction,
-        values: Record<string, string | undefined>
+        variables: RunVariables,
+        first: boolean
     ): Promise<string> {
+        const { values, agentValues } = variables;
         const event = run.event;
-        const place = event.worktreePath
-            ? (context.places.find(item => item.worktree.path === event.worktreePath) ?? this.manualPlaces.get(event.worktreePath))
-            : undefined;
+        const place = await this.placeOf(context, event, actionNeedsHost(action.type));
         switch (action.type) {
             case 'sendToAgent': {
                 if (!place) throw new Error('The worktree does not exist anymore.');
-                const session = await context.actions.promptAgent(place.worktree, renderTemplate(action.prompt, values), {
+                const session = await context.actions.promptAgent(place.worktree, renderTemplate(action.prompt, { ...values, ...agentValues }), {
                     ...(event.trigger === 'agent.done' && event.sessionId ? { sessionId: event.sessionId } : {}),
                     repoPath: place.repo,
                     ...(action.mode ? { mode: action.mode } : {})
@@ -943,6 +1001,15 @@ export class AutomationEngine {
             case 'startAgent': {
                 const repoPath = event.repoPath ?? automation.binding.repos?.[0];
                 if (!repoPath) throw new Error('The automation has no repository. Select one in the editor.');
+                // The branch of an earlier try whose host went down. Only the first action of a run can have it.
+                const earlier = first ? run.startBranch : undefined;
+                const onHost = isRemoteWorkspacePath(repoPath);
+                // The run keeps the branch before the start, so the next try finds the worktree that the host made.
+                const taskBranch =
+                    onHost && event.trigger === 'task.new' && event.task
+                        ? (earlier ?? (await context.actions.suggestTaskBranch(event.task, repoPath)).branch)
+                        : undefined;
+                if (taskBranch && !earlier) await this.keepNewBranch(run, repoPath, taskBranch);
                 const started =
                     event.trigger === 'task.new' && event.task && event.connectionId && event.pluginId
                         ? await context.actions.startTaskQuietly(
@@ -950,11 +1017,14 @@ export class AutomationEngine {
                               event.connectionId,
                               event.pluginId,
                               repoPath,
-                              branch => renderTemplate(action.prompt, { ...values, branch }),
+                              branch => renderTemplate(action.prompt, { ...values, ...agentValues, branch }),
                               action.agentId,
-                              action.mode
+                              action.mode,
+                              undefined,
+                              taskBranch,
+                              !!earlier
                           )
-                        : await this.startScheduled(context, automation, action, repoPath, values);
+                        : await this.startScheduled(context, automation, run, action, repoPath, variables, earlier);
                 await this.update(run.id, {
                     sessionId: started.session.id,
                     worktreePath: started.worktree.path,
@@ -983,7 +1053,7 @@ export class AutomationEngine {
                 const result = await api.ask.run({
                     id: `automation-${run.id}`,
                     worktree: folder,
-                    prompt: renderTemplate(action.prompt, values),
+                    prompt: renderTemplate(action.prompt, { ...values, ...agentValues }),
                     withTokens: true
                 });
                 if (result.tokens !== undefined) {
@@ -1034,17 +1104,51 @@ export class AutomationEngine {
         }
     }
 
+    /**
+     * The worktree of an event. A worktree on an SSH host is possibly not in the lists yet when its host connected just
+     * now. With `needsHost`, the function then reads the list of its repository from the host.
+     */
+    private async placeOf(context: EngineContext, event: AutomationEvent, needsHost: boolean): Promise<EnginePlace | undefined> {
+        const path = event.worktreePath;
+        if (!path) return undefined;
+        const known = context.places.find(item => item.worktree.path === path) ?? this.manualPlaces.get(path);
+        if (known || !needsHost || !event.repoPath || !isRemoteWorkspacePath(path)) return known;
+        const repo = event.repoPath;
+        const worktree = (await api.worktrees.list(repo)).find(item => item.path === path);
+        return worktree ? { repo, worktree } : undefined;
+    }
+
+    /**
+     * Saves the branch of the first start on an SSH host. A worktree that exists before is not from this run, and its agent
+     * must not get the prompt. So the run fails then.
+     */
+    private async keepNewBranch(run: AutomationRun, repoPath: string, branch: string): Promise<void> {
+        await checkNewBranch(repoPath, branch, api.worktrees.list);
+        await this.update(run.id, { startBranch: branch });
+    }
+
     /** Makes a worktree for a scheduled run. The branch name comes from the action, with the variables. */
     private async startScheduled(
         context: EngineContext,
         automation: Automation,
+        run: AutomationRun,
         action: Extract<AutomationAction, { type: 'startAgent' }>,
         repoPath: string,
-        values: Record<string, string | undefined>
+        { values, agentValues }: RunVariables,
+        earlier: string | undefined
     ) {
         const template = action.branch ?? `automation/${automation.id}-{{date}}-{{time}}`;
-        const branch = branchName(renderTemplate(template, { ...values, time: values.time?.replace(':', '') }));
-        return context.actions.startInNewWorktree(repoPath, branch, renderTemplate(action.prompt, { ...values, branch }), action.agentId, action.mode);
+        const branch = earlier ?? branchName(renderTemplate(template, { ...values, time: values.time?.replace(':', '') }));
+        if (!earlier && isRemoteWorkspacePath(repoPath)) await this.keepNewBranch(run, repoPath, branch);
+        return context.actions.startInNewWorktree(
+            repoPath,
+            branch,
+            renderTemplate(action.prompt, { ...values, ...agentValues, branch }),
+            action.agentId,
+            action.mode,
+            undefined,
+            !!earlier
+        );
     }
 
     /**

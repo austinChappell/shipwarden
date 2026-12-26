@@ -96,6 +96,9 @@ shipwarden pr merge 42 --repo acme/api --method squash
 # Create an automation from a description. It starts in dry-run.
 shipwarden automation create "When CI fails on an eng-* branch, send the failed checks to the agent of the worktree"
 
+# Use a repository on an SSH host. `shipwarden project list` shows its path.
+shipwarden automation create "Each Monday, update the dependencies" --repo sw-ssh://build-1/home/me/src/api
+
 # Start a worktree from a task. The task moves to the start status of its task manager.
 # Use --task-status <status> for another status, or --keep-task-status for no change.
 shipwarden worktree create eng-42-login --task 86a1b2c --agent claude-code
@@ -231,6 +234,8 @@ branch, or a name. See [remote-hosts.md](remote-hosts.md).
 - `plan step add` and `plan step update` accept the `sw-ssh://` key as `--repo`. When the Mac and a host both have a
   clone with the same folder name, a folder name alone gives an error with the full paths. The plan runner waits while
   the host of a step is not connected.
+- The other commands with `--repo`, for example `factory create`, `blueprint apply`, `worktree create`, and `pr list`,
+  give the same error for a folder name that more than one repository has. Give the full path or the `sw-ssh://` key.
 
 ### On an SSH host
 

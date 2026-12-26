@@ -1,4 +1,3 @@
-import { basename } from 'path';
 import { AUTOMATION_TEMPLATES, AutomationError, type Automation } from '@shared/automations';
 import {
     BUILT_IN_BLUEPRINTS,
@@ -16,7 +15,8 @@ import {
 } from '@shared/blueprints';
 import { automationsOf, checkFactories, findFactory, isLoose, leaveFactory, removeFactory, requireRepos, withFactory, type Factory } from '@shared/factories';
 import { CliError } from '../cli/cli-server';
-import { checkLocalRepo, findRepo, type OpCall, type OpHandler } from './ops-runner';
+import { findUniqueRepo, type OpCall, type OpHandler } from './ops-runner';
+import { repoName } from './plan-ops';
 
 const STATE_TEXT: Record<StationState, string> = {
     on: 'on',
@@ -56,9 +56,9 @@ function factoryNamed(factories: readonly Factory[], wanted: string): Factory {
 
 function reposNamed(known: readonly string[], wanted: readonly string[] | undefined): string[] {
     return (wanted ?? []).map(item => {
-        const repo = findRepo(known, item);
+        const repo = findUniqueRepo(known, item);
         if (!repo) throw new CliError('notFound', `No project of ShipWarden has the repository "${item}". Use project.list to get the repositories.`);
-        return checkLocalRepo(repo);
+        return repo;
     });
 }
 
@@ -87,7 +87,11 @@ function builtInNames(): string {
     return BUILT_IN_BLUEPRINTS.map(item => `${item.id} ("${item.name}")`).join(', ');
 }
 
-const repoNames = (repos: readonly string[]) => (repos.length > 0 ? repos.map(repo => basename(repo)).join(', ') : 'no repositories');
+/** The names of the repositories for a list: the folder names, and the hosts of the repositories on SSH hosts. */
+const repoNames = (repos: readonly string[]) => (repos.length > 0 ? repos.map(repoName).join(', ') : 'no repositories');
+
+/** The full paths of the repositories for an approval. The same folder name can be on this Mac and on SSH hosts. */
+const repoPaths = (repos: readonly string[]) => (repos.length > 0 ? repos.join(', ') : 'no repositories');
 
 /** The lines of the map of one line of automations. */
 function mapLines(automations: readonly Automation[], repos: readonly string[]): string[] {
@@ -177,7 +181,7 @@ export const FACTORY_OPS: Record<string, OpHandler> = {
         );
         const members = automationsNamed(automations, call.input.automation as string[] | undefined);
         await call.approve(
-            `Create the factory "${factory.factory.name}" for ${repoNames(factory.factory.repos)}${members.length > 0 ? ` with ${members.map(item => item.name).join(', ')}` : ''}`
+            `Create the factory "${factory.factory.name}" for ${repoPaths(factory.factory.repos)}${members.length > 0 ? ` with ${members.map(item => item.name).join(', ')}` : ''}`
         );
         await saveFactories(call, factory.factories ?? factories);
         await saveAll(
@@ -196,7 +200,7 @@ export const FACTORY_OPS: Record<string, OpHandler> = {
         const add = reposNamed(repos, call.input.addRepo as string[] | undefined);
         // A repository to remove may be gone from the projects already, so the exact folder also counts.
         const remove = ((call.input.removeRepo as string[] | undefined) ?? []).map(item => {
-            const repo = findRepo(current.repos, item);
+            const repo = findUniqueRepo(current.repos, item, 'the factory');
             if (!repo)
                 throw new CliError(
                     'notFound',
@@ -222,8 +226,8 @@ export const FACTORY_OPS: Record<string, OpHandler> = {
         const factoryChanged = JSON.stringify(next) !== JSON.stringify(current);
         if (!factoryChanged && changed.length === 0) return { message: `The factory "${current.name}" has these values already.`, factory: current };
         const parts = [
-            add.length > 0 ? `add ${repoNames(add)}` : '',
-            remove.length > 0 ? `remove ${repoNames(remove)}` : '',
+            add.length > 0 ? `add ${repoPaths(add)}` : '',
+            remove.length > 0 ? `remove ${repoPaths(remove)}` : '',
             joining.length > 0 ? `add ${joining.map(item => `"${item.name}"`).join(', ')}` : '',
             leaving.length > 0 ? `remove ${leaving.map(item => `"${item.name}"`).join(', ')}` : '',
             next.name !== current.name ? `rename to "${next.name}"` : '',
@@ -326,9 +330,9 @@ export const FACTORY_OPS: Record<string, OpHandler> = {
             throw new CliError('badRequest', `Nothing to do for "${blueprint.name}". ${skipped.map(item => item.skipped).join(' ')}`);
         }
         const where = factory
-            ? `${existing ? 'in the factory' : 'in the new factory'} "${factory.name}" (${repoNames(factory.repos)})`
+            ? `${existing ? 'in the factory' : 'in the new factory'} "${factory.name}" (${repoPaths(factory.repos)})`
             : repos.length > 0
-              ? `in ${repoNames(repos)}`
+              ? `in ${repoPaths(repos)}`
               : 'in no factory';
         await call.approve(
             [

@@ -10,8 +10,11 @@ export const WATCH_RETRY_MS = 60_000;
 export const WATCH_MAX_TRIES = 10;
 
 export interface PullRequestWatcherDeps {
-    /** Types the message into the session of the watch. Rejects with TAB_CLOSED_ERROR when the session does not run. */
-    send(watch: McpWatch, message: string): Promise<void>;
+    /**
+     * Types the message into the session of the watch. Rejects with TAB_CLOSED_ERROR when the session does not run.
+     * `pullRequestUrl` is the pull request whose data is in the message.
+     */
+    send(watch: McpWatch, message: string, pullRequestUrl?: string): Promise<void>;
     /** Ends a watch in the main process. */
     end(watch: McpWatch): Promise<void>;
 }
@@ -48,7 +51,7 @@ export class PullRequestWatcher {
             const key = `${watch.id}\0${event.key}`;
             if (this.sent.has(key)) continue;
             this.sent.add(key);
-            this.deliver(watch, watchMessage(event), 1);
+            this.deliver(watch, watchMessage(event), 1, event.pr?.url);
         }
     }
 
@@ -61,8 +64,8 @@ export class PullRequestWatcher {
         }
     }
 
-    private deliver(watch: McpWatch, message: string, attempt: number): void {
-        this.deps.send(watch, message).catch(error => {
+    private deliver(watch: McpWatch, message: string, attempt: number, pullRequestUrl?: string): void {
+        this.deps.send(watch, message, pullRequestUrl).catch(error => {
             if (errorText(error) === TAB_CLOSED_ERROR) {
                 this.watches = this.watches.filter(item => item.id !== watch.id);
                 this.deps.end(watch).catch(() => undefined);
@@ -72,7 +75,7 @@ export class PullRequestWatcher {
                 console.warn(`[mcp] A watch message did not go to the agent: ${errorText(error)}`);
                 return;
             }
-            setTimeout(() => this.deliver(watch, message, attempt + 1), this.retryMs);
+            setTimeout(() => this.deliver(watch, message, attempt + 1, pullRequestUrl), this.retryMs);
         });
     }
 }

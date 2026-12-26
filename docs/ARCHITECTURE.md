@@ -879,7 +879,8 @@ The user guide and the file format are in [automations.md](automations.md).
 - **Run flow.** A matching rule makes a run: a dry run, a skip (the limit for the target, or the plan usage at or
   above `settings.automations.pauseAtUsage`), a pending run ("ask first"), or a run that starts at once. A run with
   `sendToAgent` waits ("held") while the agent works, starts or waits for an answer. The engine tries held runs again
-  when an agent becomes done or idle, and every 30 seconds. A held run fails after 12 hours. At start, a run that was
+  when an agent becomes done or idle, and every 30 seconds. A held run fails after 12 hours
+  (`holdRun`, from `AutomationRun.heldSince`). At start, a run that was
   "running" fails, because the app closed during it.
 - **Actions.** The app gives the engine quiet versions of its actions: `promptAgent`, `startTaskQuietly`,
   `startInNewWorktree`, `removeWorktreeQuietly` and `moveTaskToStatus`. They show no dialog and no banner, and they do
@@ -950,7 +951,8 @@ The user guide and the file format are in [automations.md](automations.md).
   With `'idle'`, `idleMinutes` without work finishes it. An agent that exits finishes the item in both modes, after
   `START_GRACE_MS` for a new session.
 - **Failures.** A failed start goes to the end of the queue with its error and waits `RETRY_DELAY_MS`. After
-  `MAX_START_ATTEMPTS`, the item gets the status "failed".
+  `MAX_START_ATTEMPTS`, the item gets the status "failed". When the worktree is ready and only the agent fails, the
+  start throws an `AgentStartError`. The item then keeps the branch, and the next start uses the same worktree.
 - **Store.** `QueueStore` (main process) keeps `task-queue.json` in the app data folder (`queue:get`, `queue:save`). The
   page is the only writer while the app holds the automation lock. The background helper writes it while it holds the
   lock. `changeQueue` (`src/renderer/src/queue/queue-queries.ts`) applies a scheduler function to the
@@ -1444,7 +1446,18 @@ on a TCP port.
   daemon after a reconnect.
 - `WorkspaceHost.ask` runs `ask_agent` and `ask.run` on the host of the target worktree (`hostAsk` in
   `ssh-workspace-host.ts`).
-- The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/plans.ts`). The PR group
+- The automation engine and the task queue use the repositories on hosts, in the app and in the helper. Both use
+  `hostWaits` (`src/shared/host-wait.ts`): a run becomes "held" and a queue item stays "queued" while the host is not
+  connected. Before a start on a host, `checkNewBranch` refuses a branch that has a worktree, and then the
+  run or the item saves `startBranch`. After a drop of the link, the next try
+  finds the worktree of that branch. `HostSettle.releases` gives the place of a running queue item to other tasks after its
+  host is away for `HOST_PLACE_MS`. While the app is open without a window, it has the hosts, and the helper has the
+  automation lock. The runs on hosts then wait with their own reason (`HostLink.appWithoutWindow`). When
+  `connectHosts` is off, the reason is `HostLink.notPermitted`. These two waits have no time limit (`isHostWaitForUser`). After a failed call, `hostWaits.down` sends a ping to the
+  host (`SshWorkspaceHost.answers`). When the host answers, the error is a real error, and there is no wait. In the helper, `helperTerminals` and `helperSessionHost`
+  (`src/main/helper/helper-workspaces.ts`) send the sessions to the hosts of `HelperHosts`. The snapshot for the phone and
+  Slack use only the repositories on the Mac.
+- The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/host-wait.ts`). The PR group
   agents look for the head branch in each clone of the repository (`findRepoPaths`).
 
 ## Planned parts

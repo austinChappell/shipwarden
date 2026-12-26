@@ -33,10 +33,6 @@ import {
     stepBranch,
     stepBranchTask,
     freeBranchName,
-    hostNoAnswer,
-    hostWait,
-    isHostWait,
-    isPromptHostWait,
     localPromptRepos,
     stepPrompt,
     stepStatusLabel,
@@ -45,6 +41,7 @@ import {
     type Plan,
     type PlanStep
 } from './plans';
+import { hostNoAnswer, hostWait, isHostWait, isPromptHostWait } from './host-wait';
 
 const API = '/code/api';
 const WEB = '/code/web';

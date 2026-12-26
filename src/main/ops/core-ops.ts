@@ -12,7 +12,7 @@ import { isRemoteWorkspacePath, isWorkspacePathKey, remoteHostOf, workspacePath 
 import { waitForAgent, waitTimeoutMs } from '../cli/agent-wait';
 import { CliError } from '../cli/cli-server';
 import type { McpWorktree } from '../mcp/tools';
-import { findRepo, worktreeAt, type OpCall, type OpHandler, type OpsHost } from './ops-runner';
+import { findUniqueRepo, worktreeAt, type OpCall, type OpHandler, type OpsHost } from './ops-runner';
 import { projectOf } from './plan-ops';
 import { worktreeTaskOf } from './task-ops';
 
@@ -280,7 +280,7 @@ export const CORE_OPS: Record<string, OpHandler> = {
         const branch = call.text('branch')?.trim() ?? '';
         const list = await call.worktrees();
         const wantedRepo = call.text('repo');
-        const repo = wantedRepo ? findRepo(await call.repos(), wantedRepo) : (await call.here())?.repo;
+        const repo = wantedRepo ? findUniqueRepo(await call.repos(), wantedRepo) : (await call.here())?.repo;
         if (!repo) {
             throw new CliError(
                 wantedRepo ? 'notFound' : 'badRequest',

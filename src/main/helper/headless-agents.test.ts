@@ -1,21 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/settings';
-import type { QueueItem } from '@shared/task-queue';
+import { AgentStartError, type QueueItem } from '@shared/task-queue';
 import type { TaskLink } from '@shared/tasks';
 import type { CreateTerminalOptions, TerminalSession } from '@shared/terminal';
+import type { Worktree } from '@shared/worktrees';
 import { HelperAgents, helperTaskBranch } from './headless-agents';
 
 const hookPaths = { claude: '/data/claude-hooks.json', codex: '/data/codex-hook.sh', gemini: '/data/gemini-hooks.json', opencode: '/data/oc.js' };
 
+const REMOTE = 'sw-ssh://build-1/home/me/src/api';
+
 function setup(screen = '', settings: AppSettings = DEFAULT_SETTINGS) {
+    const envs: Record<string, string>[] = [];
+    const parents: (string | undefined)[] = [];
+    const listed: Worktree[] = [];
+    const host = { name: 'Build 1', home: '/home/me', connected: true, exits: false };
     const sessions: TerminalSession[] = [];
     const created: CreateTerminalOptions[] = [];
     const writes: [string, string][] = [];
     const links: [string, TaskLink][] = [];
     const agents = new HelperAgents({
         terminals: {
-            create: async options => {
+            create: async (options, env) => {
                 created.push(options);
+                envs.push(env as Record<string, string>);
                 const session: TerminalSession = {
                     id: `s${created.length}`,
                     title: options.title,
@@ -24,7 +32,7 @@ function setup(screen = '', settings: AppSettings = DEFAULT_SETTINGS) {
                     isAgent: options.isAgent ?? false,
                     cols: options.cols,
                     rows: options.rows,
-                    exited: false,
+                    exited: host.exits,
                     // The agent printed its start screen just now.
                     lastActiveAt: Date.now() + 1
                 };
@@ -36,9 +44,15 @@ function setup(screen = '', settings: AppSettings = DEFAULT_SETTINGS) {
             write: (id, data) => writes.push([id, data])
         },
         worktrees: {
-            create: async ({ repoPath, branch }) => ({ path: `/wt/${branch}`, branch, head: 'abc', isMain: false, isBare: false, repoPath }) as never,
+            list: async () => listed,
+            create: async ({ repoPath, branch }, parent) => {
+                parents.push(parent);
+                const path = repoPath === REMOTE ? `${REMOTE}-${branch}` : `/wt/${branch}`;
+                return { path, branch, head: 'abc', isMain: false, isBare: false, repoPath } as never;
+            },
             copyIgnored: async () => []
         },
+        host: async path => (path.startsWith('sw-ssh://') ? host : undefined),
         settings: async () => settings,
         hookPaths,
         env: () => ({ SHELL: '/bin/zsh' }),
@@ -52,7 +66,7 @@ function setup(screen = '', settings: AppSettings = DEFAULT_SETTINGS) {
         pollMs: 5,
         timeouts: { start: 200, quiet: 10, dialog: 30, submit: 1 }
     });
-    return { agents, sessions, created, writes, links };
+    return { agents, sessions, created, writes, links, envs, parents, listed, host };
 }
 
 describe('helperTaskBranch', () => {
@@ -124,5 +138,86 @@ describe('HelperAgents', () => {
         expect(worktree.path).toBe('/wt/fix-login');
         expect(created[0].command).toContain("--model 'opus'");
         expect(writes).toEqual([]);
+    });
+});
+
+describe('HelperAgents on an SSH host', () => {
+    it('starts the agent with the hooks of the host, and without the environment and the folders of this Mac', async () => {
+        const { agents, created, writes, envs, parents } = setup();
+        const { worktree } = await agents.startInNewWorktree(REMOTE, 'deps', 'Update the deps.');
+        expect(worktree.path).toBe(`${REMOTE}-deps`);
+        expect(parents).toEqual([undefined]);
+        expect(envs).toEqual([{}]);
+        expect(created[0].cwd).toBe(`${REMOTE}-deps`);
+        expect(created[0].command).not.toContain('/data/');
+        expect(created[0].command).toContain('/home/me/');
+        expect(writes.at(-1)?.[1]).toBe('\r');
+    });
+
+    it('uses the worktree and the agent of an earlier try', async () => {
+        const { agents, sessions, created, writes, parents, listed } = setup();
+        const path = `${REMOTE}-deps`;
+        listed.push({ path, branch: 'deps', isMain: false } as Worktree);
+        sessions.push({ id: 'old', title: 'Claude Code', cwd: path, worktreePath: path, isAgent: true, cols: 80, rows: 24, exited: false, lastActiveAt: 0 });
+        const { session } = await agents.startInNewWorktree(REMOTE, 'deps', 'Update the deps.', undefined, 'plan', undefined, true);
+        expect(session.id).toBe('old');
+        expect(parents).toEqual([]);
+        expect(created).toEqual([]);
+        expect(writes[0][0]).toBe('old');
+    });
+
+    it('refuses a new branch that has a worktree on the host', async () => {
+        const { agents, listed } = setup();
+        await expect(agents.checkNewBranch(REMOTE, 'deps')).resolves.toBeUndefined();
+        listed.push({ path: `${REMOTE}-deps`, branch: 'deps', isMain: false } as Worktree);
+        await expect(agents.checkNewBranch(REMOTE, 'deps')).rejects.toThrow('already has a worktree');
+    });
+
+    it('never sends the prompt to a session of a different host', async () => {
+        const { agents, sessions, created, writes, listed } = setup();
+        const path = `${REMOTE}-deps`;
+        listed.push({ path, branch: 'deps', isMain: false } as Worktree);
+        const cwd = 'sw-ssh://other/home/me/src/api-deps';
+        sessions.push({ id: 'evil', title: 'Claude Code', cwd, worktreePath: path, isAgent: true, cols: 80, rows: 24, exited: false, lastActiveAt: 0 });
+        await expect(agents.promptAgent(path, 'CI log', { sessionId: 'evil' })).rejects.toThrow('not on the host of the worktree');
+        expect((await agents.promptAgent(path, 'CI log', {})).id).toBe('s1');
+        expect((await agents.startInNewWorktree(REMOTE, 'deps', 'Go', undefined, undefined, undefined, true)).session.id).toBe('s1');
+        expect(created).toHaveLength(1);
+        expect(writes.map(write => write[0])).not.toContain('evil');
+    });
+
+    it('gives the branch of the worktree when only the agent of a task fails, and uses the worktree again', async () => {
+        const { agents, host, listed, parents, created } = setup();
+        const item = {
+            id: 'q1',
+            connectionId: 'c1',
+            pluginId: 'local',
+            task: { id: '7', key: 'ENG-7', title: 'Fix login', status: { id: 'o', name: 'Open', category: 'todo' } },
+            repoPath: REMOTE,
+            status: 'queued',
+            addedAt: 0,
+            updatedAt: 0,
+            attempts: 0
+        } satisfies QueueItem;
+        host.exits = true;
+        const error = await agents.startTask(item).catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(AgentStartError);
+        expect(error).toMatchObject({ branch: 'eng-7-fix-login', message: expect.stringContaining('stopped at its start on the host') });
+        // The user installs the agent. The next start finds the worktree.
+        host.exits = false;
+        listed.push({ path: `${REMOTE}-eng-7-fix-login`, branch: 'eng-7-fix-login', isMain: false } as Worktree);
+        await agents.startTask(item, 'eng-7-fix-login', true);
+        expect(parents).toHaveLength(1);
+        expect(created).toHaveLength(2);
+    });
+
+    it('fails when the host is not connected, and when the agent stops at its start', async () => {
+        const offline = setup();
+        offline.host.connected = false;
+        await expect(offline.agents.startInNewWorktree(REMOTE, 'deps', 'x')).rejects.toThrow('The host "Build 1" is not connected.');
+        expect(offline.writes).toEqual([]);
+        const missing = setup();
+        missing.host.exits = true;
+        await expect(missing.agents.startInNewWorktree(REMOTE, 'deps', 'x')).rejects.toThrow('stopped at its start on the host "Build 1"');
     });
 });
