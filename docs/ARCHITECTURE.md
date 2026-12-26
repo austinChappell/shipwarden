@@ -1453,10 +1453,13 @@ on a TCP port.
   finds the worktree of that branch. `HostSettle.releases` gives the place of a running queue item to other tasks after its
   host is away for `HOST_PLACE_MS`. While the app is open without a window, it has the hosts, and the helper has the
   automation lock. The runs on hosts then wait with their own reason (`HostLink.appWithoutWindow`). When
-  `connectHosts` is off, the reason is `HostLink.notPermitted`. These two waits have no time limit (`isHostWaitForUser`). After a failed call, `hostWaits.down` sends a ping to the
-  host (`SshWorkspaceHost.answers`). When the host answers, the error is a real error, and there is no wait. In the helper, `helperTerminals` and `helperSessionHost`
-  (`src/main/helper/helper-workspaces.ts`) send the sessions to the hosts of `HelperHosts`. The snapshot for the phone and
-  Slack use only the repositories on the Mac.
+  `connectHosts` is off, the reason is `HostLink.notPermitted`. These two waits have no time limit
+  (`isHostWaitForUser`). After a failed call, `hostWaits.down` sends a ping to the host (`SshWorkspaceHost.answers`). When
+  the host answers, the error is a real error, and there is no wait. In the helper, `helperTerminals` and
+  `helperSessionHost` (`src/main/helper/helper-workspaces.ts`) send the sessions to the hosts of `HelperHosts`. Slack in
+  the helper uses only the repositories on the Mac.
+- The phone shows the worktrees and the agents on hosts, and it can start an agent on a host. See "SSH hosts" in
+  [Mobile](#mobile-goal-5).
 - The plan runner waits while the host of a step is not connected (`hostWait` in `src/shared/host-wait.ts`). The PR group
   agents look for the head branch in each clone of the repository (`findRepoPaths`).
 
@@ -2034,6 +2037,7 @@ finds a difference: the unit tests write sample JSON from the TypeScript types t
   - `GET /v1/state`: the projects, repositories, worktrees (with task links and pull requests) and agents.
     The pull requests of a repository stay for 60 seconds (`RemoteSnapshotBuilder`).
   - `GET /v1/events`: server-sent events. `agents` sends the agent list after each change (200 ms debounce).
+    `snapshot` sends the full state after each connect of an SSH host.
   - `GET /v1/sessions/<id>/screen`: server-sent events. `screen` sends the screen, `exit` the end of the agent.
   - `POST /v1/sessions/<id>/input`: `{ text, key, submit }`. Only agent sessions accept input. A phone cannot type
     in a shell.
@@ -2055,6 +2059,16 @@ finds a difference: the unit tests write sample JSON from the TypeScript types t
     question of the new agent (for example folder trust) does not block the answer. The answer has the new agent and
     the new worktree (`RemoteStartResult`). The phone adds both to its lists and does not load them again.
   - Each stream gets a comment every 15 seconds, so the phone finds a dead connection.
+- **SSH hosts.** The snapshot has the repositories on SSH hosts, with their `sw-ssh://` paths. `RemoteRepo.host` and
+  `RemoteRepoChoice.host` have the name of the host.
+  - The snapshot waits at most 5 seconds for a host. A host that does not answer shows its last known worktrees.
+  - The helper remembers the worktrees of the hosts from each snapshot of the app (`RemoteSnapshotBuilder.merge`). It uses
+    them after the app closes, and also when a new app is not connected to the hosts yet.
+  - A start on a host that is not connected gets 409 with the state of the host. Input for an agent on such a host also
+    gets 409 (`checkInput`), because the host drops the input without an error.
+  - After each connect of a host, `RemoteServer.hostConnected` loads the open screens of the host again, because the
+    process can miss output. It also ends the screens of the agents that stopped, and starts the wait of 10 seconds for
+    each agent that began to wait after the start of the phone server.
 - **Permissions.** A paired phone has `canStartAgents` in `remote-devices.json`. A new phone does not. The switch
   "Start agents" in Settings › Mobile changes it (`remote:setDevicePermissions`, through `RemoteControl` to the owner
   of the server). Without it, the two start routes answer 403.
@@ -2125,8 +2139,8 @@ default) runs the phone server in a background helper. The page asks before it t
   on a task needs the app, because only the page has the task lists. While the app is closed, the helper reads `projects.json`, `settings.json` and `task-links.json`
   again for each snapshot, and runs `git worktree list`. It shows no pull requests then, and an approval gets 503.
 - **SSH hosts.** `HelperHosts` (`src/main/helper/helper-hosts.ts`) has a `WorkspaceHostRegistry` with the local host and an
-  `SshWorkspaceHost` for each host of `hosts.json` with a known CPU type. No feature of the helper uses the SSH hosts yet:
-  the phone, Slack, the automations, and the task queue see only the repositories of this Mac.
+  `SshWorkspaceHost` for each host of `hosts.json` with a known CPU type. The phone, the automations, and the task queue use
+  the SSH hosts. Slack sees only the repositories of this Mac.
   - **Permission.** The helper connects only when `settings.remote.connectHosts` is on. It reads the setting before each
     connect. The dialog of `keepRunning` names the SSH connections and turns both settings on. A user who turned
     `keepRunning` on before this setting existed did not agree, so the setting is off for that user. Settings › Mobile
@@ -2151,6 +2165,21 @@ default) runs the phone server in a background helper. The page asks before it t
     the helper cannot remove the agent link of the app. The `ControlPath` includes the forwarding, so the helper makes its own
     master for such a host. When the host needs a password or a one-time code, the helper cannot connect to it, because
     "Connect in terminal" makes only the master of the app.
+  - **Phone.** `HostSessions` (`src/main/helper/host-sessions.ts`) gives the sessions on the hosts to the phone server.
+    While the app is open, the list, the replay, and the input go through the app (`hostSessions`, `hostReplay`, and
+    `hostWrite`). The app sends the events of these sessions to the helper (`RemoteControl.hosts`), so the screens and
+    "Agent needs input" work. While the app is closed, the helper uses its own connections. While a
+    host is not connected, the phone shows its last known sessions, and input gets 409. `markAwaySessions`
+    (`src/main/remote/remote-hosts.ts`) marks these sessions in both processes: the phone gets no agent state, and the
+    message of the agent is the reason, for example the missing permission. The input and a new screen find their session
+    with `findSession`, which reads the sessions of the Mac first. So a slow host does not delay an agent on the Mac.
+  - **Prompt of a new agent.** `PhonePrompts` (`src/main/helper/phone-prompts.ts`) keeps the prompt of an agent that the
+    helper started for the phone. It waits for up to 30 minutes while the agent asks a question or the host is not
+    connected. Each try uses the process that has the hosts, so the prompt also arrives after the app opens. The phone
+    shows the wait as the message of the agent. After a failure, the phone gets "Agent needs input", and the Mac shows a
+    notification when the "Automations" notifications are on. A stop of the helper loses a prompt that is waiting.
+  - **App without a window.** The app then has the hosts, but no page can start an agent. A start on a host gets 503. A
+    start on this Mac runs in the helper.
   - **Reconnect.** The helper has no `powerMonitor`. It uses the ping, the network watch, and the retry times of the app.
     After a sleep without a network change, the ping finds a dead link in about 40 seconds.
 - **Automations.** `HelperAutomations` (`src/main/helper/helper-automations.ts`) runs the automations and the task queue

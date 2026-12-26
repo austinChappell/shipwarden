@@ -114,7 +114,7 @@ final class DemoState {
                         return RemoteWorktree(path: worktree.path, branch: worktree.branch, name: worktree.name, isMain: worktree.isMain, task: worktree.task,
                                               pullRequest: RemotePullRequest(number: pr.number, title: pr.title, url: pr.url, isDraft: pr.isDraft,
                                                                              reviewDecision: "APPROVED", checks: pr.checks, headSha: pr.headSha))
-                    })
+                    }, host: repo.host)
                 })
             },
             agents: []

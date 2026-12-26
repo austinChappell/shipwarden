@@ -9,7 +9,9 @@ import type {
     RemoteStartResult,
     RemoteStatus
 } from '@shared/remote';
+import type { TerminalReplay } from '@shared/terminal';
 import { HttpError } from '../remote/remote-server';
+import type { HostSessionEvents, HostSessionList } from './host-sessions';
 import { AppMethods, HelperMethods, type AnswerRunParams, type ApproveParams, type HelperHello } from './protocol';
 
 /** The app's connection to the background helper. */
@@ -22,6 +24,8 @@ export interface HelperConnection {
     removeDevice(id: string): Promise<void>;
     setDevicePermissions(id: string, permissions: RemoteDevicePermissions): Promise<void>;
     terminalResized(id: string, cols: number, rows: number): void;
+    /** Sends the events of the sessions on the SSH hosts to the phone server of the helper. */
+    hosts: HostSessionEvents;
     onClose(listener: () => void): void;
     /** Closes the connection. The helper continues to run. */
     close(): void;
@@ -34,6 +38,9 @@ export interface HelperRequests {
     answerRun(params: AnswerRunParams): Promise<void>;
     startOptions(): Promise<RemoteStartOptions>;
     startAgent(body: unknown): Promise<RemoteStartResult>;
+    hostSessions(): Promise<HostSessionList[]>;
+    hostReplay(id: string): Promise<TerminalReplay>;
+    hostWrite(id: string, data: string): void;
     statusChanged(): void;
 }
 
@@ -90,6 +97,9 @@ export async function connectHelper(socketPath: string, requests: HelperRequests
     connection.onRequest(AppMethods.answerRun, (params: AnswerRunParams) => requests.answerRun(params));
     connection.onRequest(AppMethods.startOptions, () => withStatus(() => requests.startOptions()));
     connection.onRequest(AppMethods.startAgent, (body: unknown) => withStatus(() => requests.startAgent(body)));
+    connection.onRequest(AppMethods.hostSessions, () => requests.hostSessions());
+    connection.onRequest(AppMethods.hostReplay, (id: unknown) => requests.hostReplay(String(id)));
+    connection.onNotification(AppMethods.hostWrite, (id: unknown, data: unknown) => requests.hostWrite(String(id), String(data)));
     connection.onNotification(AppMethods.statusChanged, () => requests.statusChanged());
     const listeners: (() => void)[] = [];
     let closed = false;
@@ -104,6 +114,7 @@ export async function connectHelper(socketPath: string, requests: HelperRequests
     connection.onError(closeOnce);
     socket.on('close', closeOnce);
     connection.listen();
+    const notify = (method: string, ...params: unknown[]) => void connection.sendNotification(method, ...params).catch(() => undefined);
     return {
         hello: () => connection.sendRequest<HelperHello>(HelperMethods.hello),
         apply: settings => connection.sendRequest(HelperMethods.apply, settings),
@@ -113,6 +124,13 @@ export async function connectHelper(socketPath: string, requests: HelperRequests
         removeDevice: id => connection.sendRequest(HelperMethods.removeDevice, id),
         setDevicePermissions: (id, permissions) => connection.sendRequest(HelperMethods.setDevicePermissions, { id, permissions }),
         terminalResized: (id, cols, rows) => void connection.sendNotification(HelperMethods.terminalResized, id, cols, rows).catch(() => undefined),
+        hosts: {
+            agentsChanged: () => notify(HelperMethods.hostAgentsChanged),
+            agentState: (id, state) => notify(HelperMethods.hostAgentState, id, state ?? null),
+            terminalData: (id, data, seq) => notify(HelperMethods.hostTerminalData, id, data, seq),
+            terminalExited: id => notify(HelperMethods.hostTerminalExited, id),
+            hostConnected: (hostId, sessions) => notify(HelperMethods.hostConnected, hostId, sessions)
+        },
         onClose: listener => listeners.push(listener),
         close: closeOnce
     };

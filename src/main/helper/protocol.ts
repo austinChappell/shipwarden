@@ -47,7 +47,16 @@ export const HelperMethods = {
     /** Changes the permissions of a paired phone. */
     setDevicePermissions: 'setDevicePermissions',
     /** Notification: the page changed the size of a terminal. */
-    terminalResized: 'terminalResized'
+    terminalResized: 'terminalResized',
+    /*
+     * Notifications: the events of the sessions on the SSH hosts. While the app is open, only the app has the connections
+     * to the hosts, so the phone server of the helper gets these events from the app.
+     */
+    hostAgentsChanged: 'hostAgentsChanged',
+    hostAgentState: 'hostAgentState',
+    hostTerminalData: 'hostTerminalData',
+    hostTerminalExited: 'hostTerminalExited',
+    hostConnected: 'hostConnected'
 } as const;
 
 /** Requests and notifications from the helper to the app. */
@@ -61,6 +70,12 @@ export const AppMethods = {
     startOptions: 'startOptions',
     /** Starts an agent for the phone with the start code of the page. An error with code 503 means that no window is open. */
     startAgent: 'startAgent',
+    /** The sessions of each SSH host, with the connection states. */
+    hostSessions: 'hostSessions',
+    /** The output of a session on an SSH host, for the screen of the phone. */
+    hostReplay: 'hostReplay',
+    /** Notification: input of the phone for a session on an SSH host. */
+    hostWrite: 'hostWrite',
     /** Notification: the devices or the phone connections changed. */
     statusChanged: 'statusChanged'
 } as const;

@@ -1,22 +1,18 @@
 import type { AgentState } from '@shared/agents';
 import type { PairingOffer, RemoteDevicePermissions, RemoteSettings, RemoteStatus } from '@shared/remote';
 import type { HelperConnection } from './helper-link';
+import type { HostSessionEvents } from './host-sessions';
 import { HELPER_PROTOCOL } from './protocol';
 
 /** The phone server in the app process. `RemoteServer` has this shape. */
-export interface LocalRemote {
+export interface LocalRemote extends HostSessionEvents {
     apply(settings: RemoteSettings): Promise<void>;
     status(): Promise<RemoteStatus>;
     startPairing(): PairingOffer;
     cancelPairing(): void;
     removeDevice(id: string): Promise<void>;
     setDevicePermissions(id: string, permissions: RemoteDevicePermissions): Promise<void>;
-    agentsChanged(): void;
-    /** A new state of an agent. The server sends a push notification when an agent waits for input. */
-    agentState(id: string, state: AgentState | undefined): void;
-    terminalData(id: string, data: string, seq: number): void;
     terminalResized(id: string, cols: number, rows: number): void;
-    terminalExited(id: string): void;
     stop(): Promise<void>;
 }
 
@@ -38,6 +34,11 @@ export interface RemoteControlOptions {
     /** The build ID of the helper script of this app. */
     helperBuildId: string;
     onStatusChanged(): void;
+    /**
+     * Called each time that the helper got the settings and runs the phone server. The app then sends the sessions of the
+     * connected SSH hosts to `hosts.hostConnected`, because the helper did not get the events of the time before.
+     */
+    onHelperRuns?(): void;
     /** The time between two connection attempts while the helper does not answer. */
     retryMs?: number;
     /** The time that the app waits for a helper that launchd starts now. */
@@ -76,7 +77,23 @@ export class RemoteControl {
     private queue: Promise<void> = Promise.resolve();
     private stopped = false;
 
+    /**
+     * The events of the sessions on the SSH hosts. Only the app has the connections to the hosts while it is open, so these
+     * events go to the process that runs the phone server.
+     */
+    readonly hosts: HostSessionEvents = {
+        agentsChanged: () => this.hostTarget?.agentsChanged(),
+        agentState: (id, state) => this.hostTarget?.agentState(id, state),
+        terminalData: (id, data, seq) => this.hostTarget?.terminalData(id, data, seq),
+        terminalExited: id => this.hostTarget?.terminalExited(id),
+        hostConnected: (hostId, sessions) => this.hostTarget?.hostConnected(hostId, sessions)
+    };
+
     constructor(private readonly options: RemoteControlOptions) {}
+
+    private get hostTarget(): HostSessionEvents | undefined {
+        return this.helper && this.owner === 'helper' ? this.helper.hosts : this.local;
+    }
 
     /** The process that runs the phone server now. */
     get owner(): RemoteOwner {
@@ -143,7 +160,8 @@ export class RemoteControl {
         return this.local.setDevicePermissions(id, permissions);
     }
 
-    // The helper gets the terminal events from the PTY host itself. Only the server of the app needs them here.
+    // The events of the sessions on this Mac. The helper gets them from the PTY host itself, so only the server of the app
+    // needs them here. The events of the sessions on the SSH hosts go to `hosts`.
     agentsChanged(): void {
         this.local?.agentsChanged();
     }
@@ -285,6 +303,7 @@ export class RemoteControl {
             await local?.stop();
             try {
                 await this.helper.apply(settings);
+                this.options.onHelperRuns?.();
             } catch (error) {
                 // Close the connection. Its close handler gives the server back to the app.
                 console.warn(`[helper] The helper did not take the settings: ${message(error)}`);

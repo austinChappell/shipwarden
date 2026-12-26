@@ -1,6 +1,13 @@
 {
   "repos": [
     {
+      "path": "sw-ssh://build-1/home/ana/api",
+      "name": "api",
+      "projectName": "Work",
+      "agentId": "claude",
+      "host": "Build server"
+    },
+    {
       "path": "/Users/ana/api",
       "name": "api",
       "projectName": "Work",

@@ -78,7 +78,7 @@ export function registerTerminalIpc(deps: TerminalIpcDependencies): void {
             const session = await host.terminals.create({ ...options, command, reportsAgentState }, issued ? { [MCP_TOKEN_ENV]: issued.token } : {});
             if (issued) void deps.mcp.bindSession(issued.id, session.id).catch(() => undefined);
             terminalSizes.set(session.id, { cols: options.cols, rows: options.rows });
-            remote.agentsChanged();
+            remote.hosts.agentsChanged();
             return session;
         }
         // The environment below has the variables of this Mac and the MCP token. They must not go to an SSH host. The

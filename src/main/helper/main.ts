@@ -15,9 +15,10 @@ import { ResponseError } from 'vscode-jsonrpc/node';
 import { pendingRemoteRuns } from '@shared/automation-engine';
 import { normalizeRunState } from '@shared/automations';
 import { hostWaits } from '@shared/host-wait';
+import { isRemoteWorkspacePath } from '@shared/workspace-path';
 import { localProjects, normalizeProjects } from '@shared/projects';
 import type { TaskLink } from '@shared/tasks';
-import type { TerminalSession } from '@shared/terminal';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { hookSettingsPaths } from '../agents/hook-files';
 import { ShellAgents } from '../agents/shell-agents';
 import { shellIntegrationEnv } from '../agents/shell-integration';
@@ -29,7 +30,7 @@ import { LEGACY_NAMES } from '../legacy-migration';
 import { ProcessService } from '../processes/process-service';
 import { buildSocketPath, ptyHostSocketFolder, ptyHostSocketPath } from '../pty-host/protocol';
 import { hostBuildId, PtyHostClient } from '../pty-host/pty-host-client';
-import { approvalMessage, PushSender } from '../push/push-notifier';
+import { approvalMessage, PushSender, worktreeLabel } from '../push/push-notifier';
 import { RemoteDevices } from '../remote/remote-devices';
 import { HttpError, localHosts, RemoteServer } from '../remote/remote-server';
 import { RemoteSnapshotBuilder } from '../remote/remote-snapshot';
@@ -54,6 +55,8 @@ import { helperGitHub, originRepo } from './helper-github';
 import { HelperHosts, helperLocalHost } from './helper-hosts';
 import { HelperPlaces, helperSessionHost, helperTerminals } from './helper-workspaces';
 import { HelperServer } from './helper-server';
+import { PhonePrompts } from './phone-prompts';
+import { findSession, HostSessions, hostSessionLists } from './host-sessions';
 import { helperSocketPath } from './protocol';
 
 const [userData, version = 'unknown'] = process.argv.slice(2);
@@ -122,39 +125,24 @@ const shellAgents = new ShellAgents({
     onProgram: () => remote.agentsChanged()
 });
 
-const sessions = async (): Promise<TerminalSession[]> => shellAgents.annotate(await terminals.list());
+/** The sessions of this Mac, with the agents that the helper found in shell tabs. */
+const localSessions = async (): Promise<TerminalSession[]> => shellAgents.annotate(await terminals.list());
 
 function inReviewFolder(target: string): boolean {
     const path = relative(reviewFolder, resolve(target));
     return path !== '' && !path.startsWith('..') && !isAbsolute(path);
 }
 
-/**
- * The snapshot while the app is closed. Each call reads the files again, because the app changes them.
- * It has no pull requests: only the app reads GitHub and Azure DevOps (with its tokens and trusted certificates).
- */
-// The snapshot uses only local git. A `sw-ssh://` path fails with a clear error and does not get to git.
 const localHost = helperLocalHost(terminals);
-const worktrees = localHost.worktrees;
 
-/** The projects with all repositories, also on SSH hosts. The automations and the task queue use them. */
+/** The projects with all repositories, also on SSH hosts. The phone, the automations, and the task queue use them. */
 const readAllProjects = async () => normalizeProjects(JSON.parse(await fs.readFile(join(userData, 'projects.json'), 'utf8').catch(() => '{}')), randomUUID);
 
-/** The projects with the repositories on this Mac only. The snapshot, the starts from the phone, and Slack use them. */
-const readProjectsState = async () => localProjects(await readAllProjects());
-
-const ownSnapshot = new RemoteSnapshotBuilder({
-    projects: readProjectsState,
-    worktrees: async repo => (await worktrees.list(repo)).filter(item => !inReviewFolder(item.path)),
-    settings: () => new SettingsStore(join(userData, 'settings.json')).get(),
-    taskLinks: () => new JsonStore<Record<string, TaskLink>>(join(userData, 'task-links.json'), () => ({})).get(),
-    pullRequests: () => Promise.reject(new Error('The helper does not read pull requests.')),
-    sessions
-});
+/** The projects with the repositories on this Mac only. Slack uses them. */
+const readLocalProjects = async () => localProjects(await readAllProjects()).projects;
 
 const settingsFile = join(userData, 'settings.json');
 const readSettings = () => new SettingsStore(settingsFile).get();
-const readProjects = async () => (await readProjectsState()).projects;
 
 /**
  * The network requests of the automations use the extra CA certificates of Settings › Network, as in the app. They
@@ -172,7 +160,7 @@ const networkReady = new Promise<void>(resolve => {
 const githubClient = new GitHubClient({ ready: networkReady });
 /**
  * The SSH hosts while the app is closed. The automations and the task queue read the sessions of the hosts at each round.
- * The events of these sessions go nowhere yet: the phone and Slack see only the sessions and the repositories of this Mac.
+ * The phone server gets the events of these sessions. Slack sees only the sessions and the repositories of this Mac.
  */
 const helperHosts = new HelperHosts({
     userData,
@@ -185,7 +173,17 @@ const helperHosts = new HelperHosts({
         ready: networkReady,
         token: () => githubClient.optionalToken()
     }),
-    events: { data: () => undefined, exit: () => undefined, agentState: () => undefined },
+    events: {
+        data: (id, data, seq) => remote.terminalData(id, data, seq),
+        exit: id => remote.terminalExited(id),
+        agentState: (id, update) => {
+            remote.agentsChanged();
+            remote.agentState(id, update.state);
+        }
+    },
+    // The phone shows the agents of a host that is not connected in a different way.
+    onState: () => remote.agentsChanged(),
+    onSessions: (hostId, sessions) => remote.hostConnected(hostId, sessions),
     log: message => log(`[hosts] ${message}`)
 });
 
@@ -193,6 +191,42 @@ const helperHosts = new HelperHosts({
 const allWorktrees = uriWorktrees(helperHosts.hosts);
 const allTerminals = helperTerminals(helperHosts.hosts);
 const places = new HelperPlaces(repo => allWorktrees.list(repo));
+
+/**
+ * The sessions on the SSH hosts for the phone. While the app is open, the app has the connections to the hosts, so the
+ * list, the output, and the input go through the app.
+ */
+const hostSessions = new HostSessions(() =>
+    control.hasApp()
+        ? {
+              // Without hosts, the local agents do not wait for the app.
+              lists: async () => ((await helperHosts.links()).length > 0 ? control.appHostSessions() : []),
+              replay: id => control.appHostReplay(id),
+              write: (id, data) => control.appHostWrite(id, data)
+          }
+        : {
+              lists: async () => hostSessionLists(await helperHosts.links(), helperHosts.hosts),
+              replay: id => helperHosts.hosts.ofSession(id).terminals.replay(id),
+              write: (id, data) => helperHosts.hosts.ofSession(id).terminals.write(id, data)
+          }
+);
+
+/** The sessions of this Mac and of the SSH hosts, for the phone. */
+const phoneSessions = async (): Promise<TerminalSession[]> => (await Promise.all([localSessions(), hostSessions.list()])).flat();
+
+/**
+ * The snapshot while the app is closed, with the repositories and the agents on the SSH hosts. Each call reads the files again, because the app changes them.
+ * It has no pull requests: only the app reads GitHub and Azure DevOps (with its tokens and trusted certificates).
+ */
+const ownSnapshot = new RemoteSnapshotBuilder({
+    projects: readAllProjects,
+    worktrees: async repo => (await allWorktrees.list(repo)).filter(item => !inReviewFolder(item.path)),
+    settings: readSettings,
+    taskLinks: () => new JsonStore<Record<string, TaskLink>>(join(userData, 'task-links.json'), () => ({})).get(),
+    pullRequests: () => Promise.reject(new Error('The helper does not read pull requests.')),
+    sessions: async () => (await phoneSessions()).map(session => phonePrompts.annotate(session)),
+    hosts: () => helperHosts.links()
+});
 
 /** GitHub for the CI automations. For a repository on a host, git runs on that host. */
 const repoGit = hostGit(helperHosts.hosts);
@@ -211,9 +245,14 @@ const readHostRepoRefs = () =>
 /** The text of the screen of a session, from the output of its terminal. */
 async function screenText(id: string): Promise<string | undefined> {
     const session = terminalSizes.get(id) ?? (await allTerminals.list()).find(item => item.id === id);
-    const mirror = new ScreenMirror(session?.cols ?? 120, session?.rows ?? 32);
+    return screenOf(() => allTerminals.replay(id), session);
+}
+
+/** The text of a screen with the output of `load`. Undefined when the output does not load. */
+async function screenOf(load: () => Promise<TerminalReplay>, size: { cols?: number; rows?: number } | undefined): Promise<string | undefined> {
+    const mirror = new ScreenMirror(size?.cols ?? 120, size?.rows ?? 32);
     try {
-        const replay = await allTerminals.replay(id);
+        const replay = await load();
         await mirror.write(replay.data, replay.seq);
         return mirror.screenText();
     } catch {
@@ -265,6 +304,26 @@ const push = new PushSender({
     devices: () => new RemoteDevices(join(userData, 'remote-devices.json')),
     ready: networkReady,
     log: message => log(`[push] ${message}`)
+});
+
+/** The sessions, the output, and the input for the phone. They go to this Mac, or to the process that has the SSH hosts. */
+const phoneSession = (id: string) => findSession(id, localSessions, () => hostSessions.list());
+const phoneReplay = (id: string) => (hostSessions.has(id) ? hostSessions.replay(id) : terminals.replay(id));
+const phoneWrite = (id: string, data: string) => (hostSessions.has(id) ? hostSessions.write(id, data) : terminals.write(id, data));
+
+/** The prompts of the agents that the helper started for the phone. */
+const phonePrompts = new PhonePrompts({
+    session: phoneSession,
+    checkInput: session => hostSessions.checkInput(session),
+    screenText: session => screenOf(() => phoneReplay(session.id), terminalSizes.get(session.id) ?? session),
+    write: phoneWrite,
+    onChanged: () => remote.agentsChanged(),
+    onFailed: (session, note) => {
+        log(`[agents] ${session.title}: ${note}`);
+        notify(session.title, note);
+        const worktree = worktreeLabel(session.worktreePath);
+        void push.send({ kind: 'needsInput', agentId: session.id, ...(worktree ? { worktree } : {}) }).catch(() => undefined);
+    }
 });
 
 const automations = new HelperAutomations({
@@ -324,10 +383,10 @@ function errorMessage(error: unknown): string {
  */
 const usage = new UsageService(`ShipWarden/${version}`, () => undefined);
 
-/** Starts agents for the phone while the app is closed: a new worktree and the agent through the PTY host. */
+/** Starts agents for the phone while the app is closed: a new worktree and the agent, on this Mac or on an SSH host. */
 const ownStarter = new RemoteStarter({
     settings: readSettings,
-    projects: readProjects,
+    projects: async () => (await readAllProjects()).projects,
     usage: async () => {
         await networkReady;
         return usage.refresh();
@@ -345,16 +404,13 @@ const ownStarter = new RemoteStarter({
         }
         const { worktree, session } = started;
         // The phone shows the agent at once. The prompt goes in when the agent is ready and shows no question.
-        if (start.prompt) {
-            void helperAgents
-                .promptAgent(worktree.path, start.prompt, { sessionId: session.id })
-                .catch(error => log(`[agents] The prompt did not reach ${session.title}: ${errorMessage(error)}`));
-        }
+        if (start.prompt) void phonePrompts.send(session, start.prompt);
         return { worktreePath: worktree.path, sessionId: session.id };
     },
-    sessions,
-    worktrees: repo => worktrees.list(repo),
-    taskLinks: () => new JsonStore<Record<string, TaskLink>>(join(userData, 'task-links.json'), () => ({})).get()
+    sessions: phoneSessions,
+    worktrees: repo => allWorktrees.list(repo),
+    taskLinks: () => new JsonStore<Record<string, TaskLink>>(join(userData, 'task-links.json'), () => ({})).get(),
+    hosts: () => helperHosts.links()
 });
 
 /** The HTTP status of an error of the app. The app sends the status of its `HttpError` as the error code. */
@@ -385,7 +441,16 @@ async function startAgent(body: unknown) {
         return await control.appStartAgent(body);
     } catch (error) {
         const status = appStatus(error);
-        if (status === 503) return ownStarter.start(body);
+        if (status === 503) {
+            const { repoPath } = (body ?? {}) as { repoPath?: unknown };
+            if (typeof repoPath === 'string' && isRemoteWorkspacePath(repoPath)) {
+                throw new HttpError(
+                    503,
+                    'The open ShipWarden app has the connection to the SSH host, but it has no window. Open its window on the Mac, then try again.'
+                );
+            }
+            return ownStarter.start(body);
+        }
         throw new HttpError(status ?? 504, status ? errorMessage(error) : `ShipWarden on the Mac did not finish the start: ${errorMessage(error)}`);
     }
 }
@@ -397,14 +462,26 @@ async function startAgent(body: unknown) {
 const slack = new SlackBridge({
     settings: readSettings,
     tokens: () => new SlackTokenStore(userData).get(),
-    projects: readProjects,
-    sessions: () => (terminals.isConnected() ? sessions() : Promise.resolve([])),
+    projects: readLocalProjects,
+    sessions: () => (terminals.isConnected() ? localSessions() : Promise.resolve([])),
     write: (id, data) => terminals.write(id, data),
     start: request => startAgent(request),
     threadsFile: join(userData, 'slack-threads.json'),
     api: new SlackApi({ ready: networkReady }),
     log: message => log(`[slack] ${message}`)
 });
+
+/** The snapshot of the app, with the last known worktrees of the hosts that the app did not connect to yet. */
+async function appSnapshot() {
+    const snapshot = await ownSnapshot.merge(await control.appSnapshot());
+    return {
+        ...snapshot,
+        agents: snapshot.agents.map(agent => {
+            const message = phonePrompts.note(agent.id);
+            return message ? { ...agent, message } : agent;
+        })
+    };
+}
 
 const remote: RemoteServer = new RemoteServer({
     devices: new RemoteDevices(join(userData, 'remote-devices.json')),
@@ -417,14 +494,22 @@ const remote: RemoteServer = new RemoteServer({
         // While the app is open, it makes the snapshot with the pull requests.
         snapshot: () =>
             control.hasApp()
-                ? control.appSnapshot().catch(error => {
+                ? appSnapshot().catch(error => {
                       log(`The app did not send the snapshot: ${error instanceof Error ? error.message : String(error)}`);
                       return ownSnapshot.build();
                   })
                 : ownSnapshot.build(),
-        sessions: async () => (await sessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
-        replay: id => terminals.replay(id),
-        write: (id, data) => terminals.write(id, data),
+        sessions: async () => (await phoneSessions()).map(session => phonePrompts.annotate({ ...session, ...terminalSizes.get(session.id) })),
+        session: async id => {
+            const session = await phoneSession(id);
+            return session && { ...session, ...terminalSizes.get(id) };
+        },
+        replay: phoneReplay,
+        write: (id, data) => {
+            phonePrompts.inputSent(id);
+            phoneWrite(id, data);
+        },
+        checkInput: async session => hostSessions.checkInput(session),
         approvePullRequest: async (worktreePath, number, headSha, body) => {
             if (!control.hasApp()) {
                 throw new HttpError(503, 'Open ShipWarden on the Mac to approve a pull request.');
@@ -447,7 +532,10 @@ const control = new HelperServer({
         terminalSizes.set(id, { cols, rows });
         remote.terminalResized(id, cols, rows);
     },
-    onAppConnected: connected => helperHosts.setAppConnected(connected)
+    onAppConnected: connected => {
+        helperHosts.setAppConnected(connected);
+        remote.agentsChanged();
+    }
 });
 
 async function stop(code: number): Promise<never> {

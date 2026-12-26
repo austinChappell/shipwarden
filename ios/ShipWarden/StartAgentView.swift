@@ -77,7 +77,7 @@ struct StartAgentView: View {
             Section("Repository") {
                 Picker("Repository", selection: $repoPath) {
                     ForEach(options.repos) { repo in
-                        Text(options.repos.filter { $0.name == repo.name }.count > 1 ? "\(repo.name) · \(repo.projectName)" : repo.name)
+                        Text(label(repo, in: options.repos))
                             .tag(repo.path)
                     }
                 }
@@ -151,6 +151,12 @@ struct StartAgentView: View {
                 }
             }
         }
+    }
+
+    /// The name of a repository, with its SSH host. Two repositories with the same name and host also show their projects.
+    private func label(_ repo: RemoteRepoChoice, in repos: [RemoteRepoChoice]) -> String {
+        let name = repo.host.map { "\(repo.name) on \($0)" } ?? repo.name
+        return repos.filter { $0.name == repo.name && $0.host == repo.host }.count > 1 ? "\(name) · \(repo.projectName)" : name
     }
 
     private func selectAgent(_ id: String) {

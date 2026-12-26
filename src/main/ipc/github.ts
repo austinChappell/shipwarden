@@ -66,24 +66,30 @@ export function registerGitHubIpc({
     );
     ipcMain.handle(
         IpcChannels.githubSubmitReview,
-        async (_event, target: RepoTarget, number: number, headSha: string, reviewEvent: ReviewEvent, body: string, comments: PendingComment[]) =>
-            (await host(target)).submitReview(target, number, headSha, reviewEvent, body, comments)
+        async (_event, target: RepoTarget, number: number, headSha: string, reviewEvent: ReviewEvent, body: string, comments: PendingComment[]) => {
+            await checkHostRepo(target);
+            return (await host(target)).submitReview(target, number, headSha, reviewEvent, body, comments);
+        }
     );
-    ipcMain.handle(IpcChannels.githubReply, async (_event, target: RepoTarget, number: number, commentId: number, body: string) =>
-        (await host(target)).replyToComment(target, number, commentId, body)
-    );
+    ipcMain.handle(IpcChannels.githubReply, async (_event, target: RepoTarget, number: number, commentId: number, body: string) => {
+        await checkHostRepo(target);
+        return (await host(target)).replyToComment(target, number, commentId, body);
+    });
     ipcMain.handle(
         IpcChannels.githubSetReaction,
-        async (_event, target: RepoTarget, number: number, subjectId: string, content: ReactionContent, on: boolean) =>
-            (await host(target)).setReaction(target, number, subjectId, content, on)
+        async (_event, target: RepoTarget, number: number, subjectId: string, content: ReactionContent, on: boolean) => {
+            await checkHostRepo(target);
+            return (await host(target)).setReaction(target, number, subjectId, content, on);
+        }
     );
     ipcMain.handle(IpcChannels.githubEditHistory, async (_event, target: RepoTarget, subjectId: unknown) => {
         const source = await host(target);
         return source.editHistory ? source.editHistory(target, String(subjectId)) : { count: 0, edits: [] };
     });
-    ipcMain.handle(IpcChannels.githubSetThreadResolved, async (_event, target: RepoTarget, threadId: string, resolved: boolean) =>
-        (await host(target)).setThreadResolved(threadId, resolved)
-    );
+    ipcMain.handle(IpcChannels.githubSetThreadResolved, async (_event, target: RepoTarget, threadId: string, resolved: boolean) => {
+        await checkHostRepo(target);
+        return (await host(target)).setThreadResolved(threadId, resolved);
+    });
     ipcMain.handle(IpcChannels.githubMerge, async (_event, target: RepoTarget, number: number, headSha: string, method: MergeMethod) => {
         await checkHostRepo(target);
         const result = await (await host(target)).merge(target, number, headSha, method);
@@ -94,12 +100,19 @@ export function registerGitHubIpc({
     ipcMain.handle(IpcChannels.githubJobProgress, async (_event, target: RepoTarget, jobId: number) => (await host(target)).jobProgress(target, Number(jobId)));
     ipcMain.handle(IpcChannels.githubJobLog, async (_event, target: RepoTarget, jobId: number) => (await host(target)).jobLog(target, jobId));
     ipcMain.handle(IpcChannels.githubSaveJobLog, async (_event, target: RepoTarget, jobId: number) => (await host(target)).saveJobLog(target, jobId));
-    ipcMain.handle(IpcChannels.githubRerunJob, async (_event, target: RepoTarget, jobId: number) => (await host(target)).rerunJob(target, jobId));
-    ipcMain.handle(IpcChannels.githubRerunFailedJobs, async (_event, target: RepoTarget, runId: number) => (await host(target)).rerunFailedJobs(target, runId));
+    ipcMain.handle(IpcChannels.githubRerunJob, async (_event, target: RepoTarget, jobId: number) => {
+        await checkHostRepo(target);
+        return (await host(target)).rerunJob(target, jobId);
+    });
+    ipcMain.handle(IpcChannels.githubRerunFailedJobs, async (_event, target: RepoTarget, runId: number) => {
+        await checkHostRepo(target);
+        return (await host(target)).rerunFailedJobs(target, runId);
+    });
     ipcMain.handle(IpcChannels.githubWorkflows, async (_event, target: RepoTarget, ref: string) => (await host(target)).workflows(target, ref));
-    ipcMain.handle(IpcChannels.githubDispatchWorkflow, async (_event, target: RepoTarget, workflowId: number, ref: string, inputs?: Record<string, string>) =>
-        (await host(target)).dispatchWorkflow(target, workflowId, ref, inputs && typeof inputs === 'object' ? inputs : undefined)
-    );
+    ipcMain.handle(IpcChannels.githubDispatchWorkflow, async (_event, target: RepoTarget, workflowId: number, ref: string, inputs?: Record<string, string>) => {
+        await checkHostRepo(target);
+        return (await host(target)).dispatchWorkflow(target, workflowId, ref, inputs && typeof inputs === 'object' ? inputs : undefined);
+    });
     ipcMain.handle(IpcChannels.githubWorkflowRuns, async (_event, target: RepoTarget, workflowId?: number) =>
         (await host(target)).workflowRuns(target, typeof workflowId === 'number' ? workflowId : undefined)
     );
@@ -112,13 +125,20 @@ export function registerGitHubIpc({
         const source = await host(target);
         return source.workflowRun ? source.workflowRun(target, Number(runId)) : null;
     });
-    ipcMain.handle(IpcChannels.githubCancelRun, async (_event, target: RepoTarget, runId: number) => (await host(target)).cancelRun(target, Number(runId)));
-    ipcMain.handle(IpcChannels.githubRerunRun, async (_event, target: RepoTarget, runId: number) => (await host(target)).rerunRun(target, Number(runId)));
+    ipcMain.handle(IpcChannels.githubCancelRun, async (_event, target: RepoTarget, runId: number) => {
+        await checkHostRepo(target);
+        return (await host(target)).cancelRun(target, Number(runId));
+    });
+    ipcMain.handle(IpcChannels.githubRerunRun, async (_event, target: RepoTarget, runId: number) => {
+        await checkHostRepo(target);
+        return (await host(target)).rerunRun(target, Number(runId));
+    });
     ipcMain.handle(IpcChannels.githubBranches, async (_event, target: RepoTarget) => (await host(target)).branches(target));
     ipcMain.handle(IpcChannels.githubPullRequest, async (_event, target: RepoTarget, number: number) => (await host(target)).pullRequest(target, number));
-    ipcMain.handle(IpcChannels.githubSetFileViewed, async (_event, target: RepoTarget, pullRequestId: string, path: string, viewed: boolean) =>
-        (await host(target)).setFileViewed(pullRequestId, path, viewed)
-    );
+    ipcMain.handle(IpcChannels.githubSetFileViewed, async (_event, target: RepoTarget, pullRequestId: string, path: string, viewed: boolean) => {
+        await checkHostRepo(target);
+        return (await host(target)).setFileViewed(pullRequestId, path, viewed);
+    });
     ipcMain.handle(IpcChannels.githubPullRequestCandidates, async (_event, target: RepoTarget) => (await host(target)).pullRequestCandidates(target));
     ipcMain.handle(IpcChannels.githubIssueReferences, async (_event, target: RepoTarget, query: unknown) =>
         (await host(target)).issueReferences(target, String(query ?? '').slice(0, 100))

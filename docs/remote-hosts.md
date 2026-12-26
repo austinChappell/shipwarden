@@ -543,7 +543,7 @@ When they are different, an agent on the host gets no data of the check, and Shi
   reads the transcript and names the pin. ShipWarden does not send the session text of a host to the login of the Mac.
   Rename the pin in Agents › Pinned sessions.
 - **No setup or teardown scripts** for remote worktrees.
-- **No phone.** The iPhone app does not show remote worktrees yet (phase 6). Automations and the task queue use them.
+- **Slack while ShipWarden is closed** uses only the repositories on the Mac.
 - **The usage view** shows only the logins of the Mac.
 - **Linux hosts only.** macOS and Windows hosts do not work.
 - **A Mac that cannot reach GitHub** cannot install the runtime. See [The first runtime download](#the-first-runtime-download).

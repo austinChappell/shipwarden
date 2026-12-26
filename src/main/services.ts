@@ -32,6 +32,7 @@ import { KeybindingStore } from './keybindings/keybinding-store';
 import { DICTATION_HELPER_NAME, DictationService } from './dictation/dictation-service';
 import { DocumentConverter } from './documents/document-converter';
 import { KEYBINDINGS_FILE_NAME } from '@shared/keybindings';
+import type { HostLink } from '@shared/host-wait';
 import { isRemoteWorkspacePath, remoteHostOf } from '@shared/workspace-path';
 import { PlanStore } from './plans/plan-store';
 import { Coordinators } from './coordinator/coordinators';
@@ -89,11 +90,13 @@ import { UsageService } from './usage/usage-service';
 import { PushSender } from './push/push-notifier';
 import { RemoteDevices } from './remote/remote-devices';
 import { HttpError, localHosts, RemoteServer } from './remote/remote-server';
+import { markAwaySessions } from './remote/remote-hosts';
 import { RemoteSnapshotBuilder } from './remote/remote-snapshot';
 import { ensureTlsIdentity } from './remote/tls-identity';
 import { connectHelper, releaseHelperHosts } from './helper/helper-link';
 import { helperPlist, LaunchAgent } from './helper/launch-agent';
 import { HELPER_LABEL, helperSocketPath } from './helper/protocol';
+import { checkHostInput, findSession, hostSessionLists, type HostSessionEvents } from './helper/host-sessions';
 import { RemoteControl } from './helper/remote-control';
 import { BrowserViews } from './browser/browser-views';
 import { ScreenshotService } from './screenshots/screenshot-service';
@@ -330,16 +333,19 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         ],
         hostScript: ptyHostScript,
         logPath: join(userData, 'pty-host.log'),
-        events: terminalEvents()
+        events: terminalEvents(() => remote)
     });
 
-    /** The events of the sessions of all hosts: the local PTY host and the SSH hosts. */
-    function terminalEvents(): TerminalEvents {
+    /**
+     * The events of the sessions of all hosts: the local PTY host and the SSH hosts. `phone` gives the target for the phone
+     * server. The background helper gets the events of the local PTY host itself, but not the events of the SSH hosts.
+     */
+    function terminalEvents(phone: () => Omit<HostSessionEvents, 'hostConnected'>): TerminalEvents {
         return {
             data: (id, data, seq) => {
                 window.send(IpcChannels.terminalsData, id, data, seq);
                 checkpoints.output(id);
-                remote.terminalData(id, data, seq);
+                phone().terminalData(id, data, seq);
             },
             exit: (id, exitCode) => {
                 void mcp.revokeSession(id).catch(() => undefined);
@@ -349,7 +355,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 stats.forget(id);
                 checkpoints.forget(id);
                 window.send(IpcChannels.terminalsExit, id, exitCode);
-                remote.terminalExited(id);
+                phone().terminalExited(id);
             },
             agentState: (id, update) => {
                 window.send(IpcChannels.terminalsAgentState, id, update);
@@ -358,8 +364,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 // A resumed session can write its transcript in a new folder. The pin follows it.
                 void pinnedSessions.track(update.transcript).catch(() => undefined);
                 transcriptIndex.update(update.transcript);
-                remote.agentsChanged();
-                remote.agentState(id, update.state);
+                phone().agentsChanged();
+                phone().agentState(id, update.state);
                 slack.agentState(id, update);
             },
             commandEnd: (id, exitCode) => window.send(IpcChannels.terminalsCommandEnd, id, exitCode)
@@ -399,22 +405,24 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const sshHosts = new SshHosts({
         controlFolder,
         installId: readInstallId(join(userData, 'install-id')),
-        events: terminalEvents(),
+        events: terminalEvents(() => remote.hosts),
         router: terminalRouter,
         install: hostInstaller({ controlFolder, runtimes: hostRuntimes, architectures: hostArchitectures, log: message => console.log(`[hosts] ${message}`) }),
         onState: (id, state, error) => {
             console.log(`[hosts] The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
             hostSettings?.connectionChanged();
+            // The phone shows the agents of a host that is not connected in a different way.
+            remote.hosts.agentsChanged();
         },
         // After an app restart or a window reload, the page knows the remote sessions only from this event.
-        onSessions: (_hostId, sessions) => {
+        onSessions: (hostId, sessions) => {
             window.send(IpcChannels.terminalsHostSessions, sessions);
-            remote.agentsChanged();
+            remote.hosts.hostConnected(hostId, sessions);
         },
         // After a reconnect, the tab shows the output that it did not get.
         replay: (_hostId, sessionId, replay) => {
             window.send(IpcChannels.terminalsReplayed, sessionId, replay);
-            remote.agentsChanged();
+            remote.hosts.agentsChanged();
         },
         // The agents on the hosts reach the MCP server through `swr mcp` and the relay of the runtime.
         mcp: (hostId, token, message, signal) => mcp.relay(hostId, token, message, signal),
@@ -484,6 +492,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
     const localSessions = () => localHost.terminals.list();
     /** True when the app has a connection to the terminal process of this Mac. */
     const localConnected = () => localHost.terminals.isConnected();
+    /** The SSH hosts of Settings › Hosts with their connection states. */
+    const hostLinks = async (): Promise<HostLink[]> => (await hostSettings?.list()) ?? [];
     /** The name of an SSH host and the agents that its last preflight check found. */
     const hostAgents = async (hostId: string): Promise<{ name: string; agents?: readonly string[] } | undefined> => {
         const status = (await hostSettings?.list())?.find(item => item.config.id === hostId);
@@ -524,6 +534,13 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
 
     /** The sessions of the PTY host, with the agents that the app found in shell tabs. */
     const terminalSessions = async () => shellAgents.annotate(await hostSessions());
+    /** The sessions for the phone, with a mark for the sessions whose SSH host is not connected. */
+    const phoneSessions = async () => {
+        const sessions = await terminalSessions();
+        if (!sessions.some(session => isRemoteWorkspacePath(session.cwd))) return sessions;
+        const links = await hostLinks().catch(() => undefined);
+        return links ? markAwaySessions(sessions, links) : sessions;
+    };
 
     /** The plan usage of Claude Code and Codex for the status bar. */
     const usage = new UsageService(`ShipWarden/${app.getVersion()}`, list => window.send(IpcChannels.usageChanged, list));
@@ -594,12 +611,15 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         settings: () => settings.get(),
         taskLinks: () => tasks.allLinks(),
         pullRequests: repo => reviewProviders.branchSummaries(repo),
-        sessions: terminalSessions
+        sessions: phoneSessions,
+        hosts: hostLinks
     });
 
     /** Approves a pull request for the phone. The worktree must be a worktree of a project. */
     async function approveForPhone(worktreePath: string, number: number, headSha: string, body: string): Promise<void> {
         const worktree = await projectWorktrees.check(worktreePath);
+        // A process on an SSH host can change the "origin" remote, so the approval uses only the saved repository.
+        await hostRepoRefs.checkTarget(worktree, path => projectWorktrees.repoOf(path));
         await (await reviewProviders.for(worktree)).submitReview(worktree, number, headSha, 'APPROVE', body, []);
         remoteSnapshot.invalidate();
     }
@@ -671,7 +691,8 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         },
         sessions: terminalSessions,
         worktrees: repo => listWorktrees(repo),
-        taskLinks: () => tasks.allLinks()
+        taskLinks: () => tasks.allLinks(),
+        hosts: hostLinks
     });
 
     /**
@@ -715,9 +736,16 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 version: app.getVersion(),
                 snapshot: () => remoteSnapshot.build(),
                 // The size from the page is newer than the size of an older PTY host, which has none.
-                sessions: async () => (await terminalSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
+                sessions: async () => (await phoneSessions()).map(session => ({ ...session, ...terminalSizes.get(session.id) })),
+                session: async id => {
+                    const session = await findSession(id, async () => shellAgents.annotate(await localSessions()), terminalSessions);
+                    return session && { ...session, ...terminalSizes.get(id) };
+                },
                 replay: id => hosts.ofSession(id).terminals.replay(id),
                 write: (id, data) => hosts.ofSession(id).terminals.write(id, data),
+                checkInput: async session => {
+                    if (isRemoteWorkspacePath(session.cwd)) checkHostInput(session, await hostLinks());
+                },
                 approvePullRequest: approveForPhone,
                 pendingRuns: pendingRunsForPhone,
                 answerRun: answerRunForPhone,
@@ -748,6 +776,9 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
                 answerRun: ({ id, approve }) => answerRunForPhone(String(id), approve === true),
                 startOptions: () => phoneStarter.options(),
                 startAgent: body => phoneStarter.start(body),
+                hostSessions: async () => hostSessionLists(await hostLinks(), hosts),
+                hostReplay: id => hosts.ofSession(id).terminals.replay(id),
+                hostWrite: (id, data) => hosts.ofSession(id).terminals.write(id, data),
                 statusChanged: notifyRemoteChanged
             }),
         agent: {
@@ -767,6 +798,15 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             restart: () => helperLaunchAgent.restart()
         },
         helperBuildId: hostBuildId(helperScript),
+        onHelperRuns: () => {
+            for (const host of sshHosts.list()) {
+                if (host.state !== 'connected') continue;
+                void host.terminals.list().then(
+                    sessions => remote.hosts.hostConnected(host.id, sessions),
+                    () => undefined
+                );
+            }
+        },
         onStatusChanged: notifyRemoteChanged
     });
 
@@ -801,7 +841,7 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
         const pids = session?.pid && !session.exited ? await processes.descendantsOf(session.pid).catch(() => []) : [];
         await host.terminals.kill(id);
         shellAgents.forget(id);
-        remote.agentsChanged();
+        (host === localHost ? remote : remote.hosts).agentsChanged();
         processes.terminate(pids).catch(error => console.error('[processes] Cannot stop the processes of a terminal:', error));
     }
 

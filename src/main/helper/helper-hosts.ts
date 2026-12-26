@@ -1,6 +1,7 @@
 import { join } from 'path';
 import type { HostLink } from '@shared/host-wait';
 import type { HostConfig } from '@shared/hosts';
+import type { TerminalSession } from '@shared/terminal';
 import { FileService } from '../files/file-service';
 import { FileWatcher } from '../files/file-watcher';
 import { checkpointApi } from '../git/checkpoints';
@@ -77,6 +78,10 @@ export interface HelperHostsOptions extends Pick<SshHostsOptions, 'configFile' |
     allowed(): Promise<boolean>;
     /** The events of the sessions on the SSH hosts. */
     events: TerminalEvents;
+    /** Called when the connection state of a host changes. */
+    onState?(): void;
+    /** Called after each connect of a host, with all sessions of the host. */
+    onSessions?(hostId: string, sessions: TerminalSession[]): void;
     log(message: string): void;
     /** Only the tests change it. */
     handoverMs?: number;
@@ -106,8 +111,12 @@ export class HelperHosts {
             background: true,
             events: options.events,
             router,
+            onSessions: (hostId, sessions) => options.onSessions?.(hostId, sessions),
             install: hostInstaller({ controlFolder, runtimes: options.runtimes, log }),
-            onState: (id, state, error) => log(`The host ${id} is ${state}.${error ? ` ${error}` : ''}`),
+            onState: (id, state, error) => {
+                log(`The host ${id} is ${state}.${error ? ` ${error}` : ''}`);
+                options.onState?.();
+            },
             ...(options.configFile ? { configFile: options.configFile } : {}),
             ...(options.transport ? { transport: options.transport } : {}),
             ...(options.timing ? { timing: options.timing } : {}),

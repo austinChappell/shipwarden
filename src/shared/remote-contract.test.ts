@@ -41,12 +41,13 @@ const fullSnapshot: DeepRequired<RemoteSnapshot> = {
             name: 'Work',
             repos: [
                 {
-                    path: '/Users/ana/api',
+                    path: 'sw-ssh://build-1/home/ana/api',
                     name: 'api',
                     color: '#4a8fe7',
+                    host: 'Build server',
                     worktrees: [
                         {
-                            path: '/Users/ana/.shipwarden/worktrees/api/fix-login',
+                            path: 'sw-ssh://build-1/home/ana/.shipwarden/worktrees/api/fix-login',
                             branch: 'eng-12-fix-login',
                             name: 'Fix login',
                             isMain: false,
@@ -70,8 +71,8 @@ const fullSnapshot: DeepRequired<RemoteSnapshot> = {
         {
             id: 'session-1',
             title: 'Claude Code',
-            worktreePath: '/Users/ana/.shipwarden/worktrees/api/fix-login',
-            cwd: '/Users/ana/.shipwarden/worktrees/api/fix-login',
+            worktreePath: 'sw-ssh://build-1/home/ana/.shipwarden/worktrees/api/fix-login',
+            cwd: 'sw-ssh://build-1/home/ana/.shipwarden/worktrees/api/fix-login',
             state: 'waiting',
             message: 'Claude needs your permission to use Bash',
             prompt: 'Fix the login page',
@@ -150,12 +151,15 @@ const pendingRuns: { runs: [DeepRequired<RemotePendingRuns['runs'][number]>, Rem
 
 /** The start screen: one item with all fields, and one item without the optional fields. */
 const startOptions: {
-    repos: DeepRequired<RemoteStartOptions['repos']>;
+    repos: [DeepRequired<RemoteStartOptions['repos'][number]>, RemoteStartOptions['repos'][number]];
     agents: [DeepRequired<RemoteStartOptions['agents'][number]>, RemoteStartOptions['agents'][number]];
     tasks: [DeepRequired<RemoteStartOptions['tasks'][number]>, RemoteStartOptions['tasks'][number]];
     tasksNote: string;
 } = {
-    repos: [{ path: '/Users/ana/api', name: 'api', projectName: 'Work', agentId: 'claude' }],
+    repos: [
+        { path: 'sw-ssh://build-1/home/ana/api', name: 'api', projectName: 'Work', agentId: 'claude', host: 'Build server' },
+        { path: '/Users/ana/api', name: 'api', projectName: 'Work', agentId: 'claude' }
+    ],
     agents: [
         {
             id: 'claude',

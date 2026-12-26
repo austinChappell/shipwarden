@@ -25,6 +25,7 @@ import {
     type RemoteStatus
 } from '@shared/remote';
 import { runsAgent, type TerminalReplay, type TerminalSession } from '@shared/terminal';
+import { remoteHostOf } from '@shared/workspace-path';
 import { NeedsInputPush } from '../push/push-notifier';
 import type { PushMessage } from '../push/relay-client';
 import type { RemoteDevices } from './remote-devices';
@@ -40,8 +41,15 @@ export interface RemoteBackend {
     /** The projects, repositories, worktrees and agents. */
     snapshot(): Promise<Omit<RemoteSnapshot, 'protocol' | 'mac'>>;
     sessions(): Promise<TerminalSession[]>;
+    /** One session, or undefined. A session on this Mac must not wait for the SSH hosts, because each input calls this. */
+    session(id: string): Promise<TerminalSession | undefined>;
     replay(id: string): Promise<TerminalReplay>;
     write(id: string, data: string): void;
+    /**
+     * Throws an `HttpError` when the session cannot get input now: its SSH host is not connected. The host then drops the
+     * input without an error, so the phone must know it before the write.
+     */
+    checkInput?(session: TerminalSession): Promise<void>;
     approvePullRequest(worktreePath: string, number: number, headSha: string, body: string): Promise<void>;
     /** The automation runs that are waiting for approval. */
     pendingRuns(): Promise<RemoteAutomationRun[]>;
@@ -115,6 +123,10 @@ interface Stream {
 
 interface MirrorEntry {
     mirror: ScreenMirror;
+    /** The ID of the SSH host of the session. */
+    host: string | undefined;
+    /** The number of the last load of the replay. A newer load replaces an older one. */
+    load: number;
     viewers: Set<Stream>;
     /** Live output that came while the replay loads. */
     queue: { data: string; seq: number }[] | undefined;
@@ -139,15 +151,23 @@ export class RemoteServer {
     private checks: ReadonlyMap<string, string | null> = new Map();
     private keepalive: NodeJS.Timeout | undefined;
     private agentsTimer: NodeJS.Timeout | undefined;
+    private snapshotTimer: NodeJS.Timeout | undefined;
+    /** The number of the last snapshot for the event streams. A slow old snapshot must not replace a new one. */
+    private snapshotLoad = 0;
+    /** The number of connects of SSH hosts, and its value when each phone started to load its state. */
+    private hostConnects = 0;
+    private readonly stateLoads = new Map<string, number>();
     /** Sends "Agent needs input" to the phones. Only the process that runs the server sends it, so a phone gets it one time. */
     private readonly needsInput: NeedsInputPush | undefined;
+    /** An agent on an SSH host that waited before this time sends no notification at the first connect of its host. */
+    private readonly createdAt = Date.now();
 
     constructor(private readonly options: RemoteServerOptions) {
         const push = options.push;
         this.needsInput = push
             ? new NeedsInputPush({
                   send: message => push.send(message),
-                  worktreeOf: async id => (await options.backend.sessions()).find(session => session.id === id)?.worktreePath
+                  worktreeOf: async id => (await options.backend.session(id))?.worktreePath
               })
             : undefined;
     }
@@ -235,6 +255,15 @@ export class RemoteServer {
         }, 200);
     }
 
+    /** Sends a new snapshot to the phones. The update waits a moment, so the connects of several hosts make one snapshot. */
+    private snapshotChanged(): void {
+        if (this.eventStreams.size === 0 || this.snapshotTimer) return;
+        this.snapshotTimer = setTimeout(() => {
+            this.snapshotTimer = undefined;
+            void this.sendSnapshot();
+        }, 200);
+    }
+
     /**
      * A new state of an agent. A wait for input sends a push notification. Only a server that listens sends it, so a
      * second process with a stopped server sends nothing.
@@ -271,12 +300,37 @@ export class RemoteServer {
         this.agentsChanged();
     }
 
+    /**
+     * This process got a connection to an SSH host, or got the sessions of the host from the other process. It can miss
+     * output, exits, and agent states of the time before. So the screens load again, and a new wait sends its notification.
+     */
+    hostConnected(hostId: string, sessions: readonly TerminalSession[]): void {
+        const byId = new Map(sessions.map(session => [session.id, session]));
+        for (const session of sessions) {
+            const waits = !session.exited && session.agentState === 'waiting';
+            if (!waits) this.needsInput?.forget(session.id);
+            else if ((session.agentStateAt ?? 0) >= this.createdAt) this.agentState(session.id, 'waiting');
+        }
+        for (const [id, entry] of [...this.mirrors]) {
+            if (entry.host !== hostId) continue;
+            const session = byId.get(id);
+            if (!session || session.exited) this.terminalExited(id);
+            else void this.loadMirror(id, entry);
+        }
+        this.agentsChanged();
+        // The snapshot of the phone can have no worktrees or old worktrees for this host.
+        this.hostConnects += 1;
+        this.snapshotChanged();
+    }
+
     async stop(): Promise<void> {
         this.needsInput?.stop();
         clearInterval(this.keepalive);
         this.keepalive = undefined;
         clearTimeout(this.agentsTimer);
         this.agentsTimer = undefined;
+        clearTimeout(this.snapshotTimer);
+        this.snapshotTimer = undefined;
         for (const stream of this.eventStreams) stream.response.end();
         this.eventStreams.clear();
         for (const [id, entry] of this.mirrors) {
@@ -346,6 +400,7 @@ export class RemoteServer {
                 throw new HttpError(401, 'This phone is not paired. Pair it again in ShipWarden › Settings › Mobile.');
             }
             if (request.method === 'GET' && path === '/v1/state') {
+                this.stateLoads.set(device.id, this.hostConnects);
                 return sendJson(response, 200, await this.snapshot());
             }
             if (request.method === 'GET' && path === '/v1/events') {
@@ -461,6 +516,15 @@ export class RemoteServer {
         for (const stream of this.eventStreams) this.sendEvent(stream.response, 'agents', agents);
     }
 
+    private async sendSnapshot(): Promise<void> {
+        const load = ++this.snapshotLoad;
+        const snapshot = await this.snapshot().catch(() => undefined);
+        if (!snapshot || load !== this.snapshotLoad) return;
+        for (const stream of this.eventStreams) this.sendEvent(stream.response, 'snapshot', snapshot);
+        // The agents of the snapshot can be older than the last "agents" event.
+        this.agentsChanged();
+    }
+
     private async openEvents(device: RemoteDevice, response: ServerResponse): Promise<void> {
         startStream(response);
         const stream: Stream = { response, deviceId: device.id };
@@ -470,11 +534,13 @@ export class RemoteServer {
             this.eventStreams.delete(stream);
             this.options.backend.onStatusChanged();
         });
+        // A host connected after the phone started to load its state, so that state can miss the worktrees of the host.
+        if ((this.stateLoads.get(device.id) ?? this.hostConnects) !== this.hostConnects) this.snapshotChanged();
         this.sendEvent(response, 'agents', await this.agents());
     }
 
     private async agentSession(id: string): Promise<TerminalSession> {
-        const session = (await this.options.backend.sessions()).find(item => item.id === id);
+        const session = await this.options.backend.session(id);
         if (!session || !(session.isAgent || runsAgent(session))) {
             throw new HttpError(404, 'This agent does not exist. It possibly closed.');
         }
@@ -494,7 +560,8 @@ export class RemoteServer {
                 entry.idleTimer = setTimeout(() => this.disposeMirror(id), MIRROR_IDLE_MS);
             }
         });
-        if (!entry.queue) {
+        // During a second load, the old screen shows until the new one is ready.
+        if (!entry.queue || entry.lastJson) {
             this.sendEvent(response, 'screen', entry.mirror.snapshot());
         }
         if (session.exited) this.sendEvent(response, 'exit', {});
@@ -504,21 +571,36 @@ export class RemoteServer {
         const existing = this.mirrors.get(session.id);
         if (existing) return existing;
         const mirror = new ScreenMirror(session.cols ?? DEFAULT_SIZE.cols, session.rows ?? DEFAULT_SIZE.rows);
-        const entry: MirrorEntry = { mirror, viewers: new Set(), queue: [], lastSentAt: 0 };
+        const entry: MirrorEntry = { mirror, host: remoteHostOf(session.cwd), load: 0, viewers: new Set(), queue: [], lastSentAt: 0 };
         this.mirrors.set(session.id, entry);
-        void (async () => {
-            try {
-                const replay = await this.options.backend.replay(session.id);
-                await mirror.write(replay.data, replay.seq);
-            } catch {
-                // Without a replay, the mirror shows only new output.
-            }
-            const queue = entry.queue ?? [];
-            entry.queue = undefined;
-            for (const chunk of queue) await mirror.write(chunk.data, chunk.seq);
-            this.scheduleScreen(session.id);
-        })();
+        void this.loadMirror(session.id, entry);
         return entry;
+    }
+
+    /** Fills a new mirror from the replay of the session, and then puts it in the entry. The live output waits in the queue. */
+    private async loadMirror(id: string, entry: MirrorEntry): Promise<void> {
+        const load = ++entry.load;
+        entry.queue ??= [];
+        const isCurrent = () => entry.load === load && this.mirrors.get(id) === entry;
+        const next = new ScreenMirror(entry.mirror.cols, entry.mirror.rows);
+        try {
+            const replay = await this.options.backend.replay(id);
+            await next.write(replay.data, replay.seq);
+            if (isCurrent()) {
+                next.resize(entry.mirror.cols, entry.mirror.rows);
+                entry.mirror.dispose();
+                entry.mirror = next;
+            }
+        } catch {
+            // Without a replay, the old mirror stays and shows only new output.
+        }
+        if (entry.mirror !== next) next.dispose();
+        if (!isCurrent()) return;
+        const queue = entry.queue ?? [];
+        entry.queue = undefined;
+        // All writes start now, so a new live chunk cannot come between two chunks of the queue.
+        await Promise.all(queue.map(chunk => entry.mirror.write(chunk.data, chunk.seq)));
+        this.scheduleScreen(id);
     }
 
     private scheduleScreen(id: string): void {
@@ -549,6 +631,7 @@ export class RemoteServer {
         if (session.exited) {
             throw new HttpError(409, 'This agent has ended.');
         }
+        await this.options.backend.checkInput?.(session);
         const mirror = this.mirrors.get(id)?.mirror;
         const writes = inputWrites(input ?? {}, {
             bracketedPaste: mirror?.bracketedPaste ?? false,

@@ -1,5 +1,6 @@
 import { canSetModel, commandSetsModel } from '@shared/agent-models';
 import { agentProgramOf } from '@shared/agent-programs';
+import type { HostLink } from '@shared/host-wait';
 import type { Project } from '@shared/projects';
 import {
     parseStartRequest,
@@ -16,6 +17,7 @@ import type { TaskLink } from '@shared/tasks';
 import type { TerminalSession } from '@shared/terminal';
 import { agentBudgetBlock, budgetWaitText, type ProviderUsage } from '@shared/usage';
 import type { Worktree } from '@shared/worktrees';
+import { hostNameOf, hostProblem } from './remote-hosts';
 import { HttpError } from './remote-server';
 import { agentOf, remoteWorktreeOf } from './remote-snapshot';
 
@@ -51,6 +53,8 @@ export interface RemoteStarterSources {
     sessions(): Promise<TerminalSession[]>;
     worktrees(repoPath: string): Promise<Worktree[]>;
     taskLinks(): Promise<Record<string, TaskLink>>;
+    /** The SSH hosts of Settings › Hosts with their connection states. */
+    hosts(): Promise<readonly HostLink[]>;
     now?(): number;
 }
 
@@ -82,10 +86,11 @@ export class RemoteStarter {
     }
 
     async options(): Promise<RemoteStartOptions> {
-        const [settings, projects, tasks] = await Promise.all([
+        const [settings, projects, tasks, hosts] = await Promise.all([
             this.sources.settings(),
             this.sources.projects(),
-            this.sources.tasks().catch(error => ({ tasks: [], note: `The tasks did not load: ${error instanceof Error ? error.message : String(error)}` }))
+            this.sources.tasks().catch(error => ({ tasks: [], note: `The tasks did not load: ${error instanceof Error ? error.message : String(error)}` })),
+            this.sources.hosts().catch(() => [] as HostLink[])
         ]);
         const usage = await this.usage(settings).catch(() => []);
         const now = this.now();
@@ -95,7 +100,14 @@ export class RemoteStarter {
             for (const path of project.repos) {
                 if (seen.has(path)) continue;
                 seen.add(path);
-                repos.push({ path, name: repoDisplayName(settings, path), projectName: project.name, agentId: agentForRepo(settings, path).id });
+                const host = hostNameOf(path, hosts);
+                repos.push({
+                    path,
+                    name: repoDisplayName(settings, path),
+                    projectName: project.name,
+                    agentId: agentForRepo(settings, path).id,
+                    ...(host ? { host } : {})
+                });
             }
         }
         const agents: RemoteAgentChoice[] = settings.agents.map(agent => {
@@ -127,6 +139,10 @@ export class RemoteStarter {
         if (request.model && !hasModelChoice(agent)) {
             throw new HttpError(400, `ShipWarden cannot set the model of ${agent.name}.`);
         }
+        // Without the host list, the start continues, and the call to the host gives its own error.
+        const hosts = await this.sources.hosts().catch(() => undefined);
+        const problem = hosts && hostProblem(request.repoPath, hosts);
+        if (problem) throw new HttpError(409, `${problem} Start the agent again when the host is connected.`);
         const now = this.now();
         const wait = this.budgetWait(settings, await this.usage(settings), agent, now);
         if (wait) throw new HttpError(409, wait);

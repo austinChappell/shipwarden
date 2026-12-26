@@ -3,9 +3,10 @@ import { mkdtemp, rm } from 'fs/promises';
 import { join, resolve } from 'path';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { TerminalSession } from '@shared/terminal';
+import type { TerminalReplay, TerminalSession } from '@shared/terminal';
 import { version } from '../../package.json';
-import { releaseHelperHosts } from '../../src/main/helper/helper-link';
+import { connectHelper, releaseHelperHosts, type HelperConnection } from '../../src/main/helper/helper-link';
+import { hostSessionLists } from '../../src/main/helper/host-sessions';
 import { hostInstaller } from '../../src/main/hosts/host-installer';
 import { HostStore } from '../../src/main/hosts/host-store';
 import { readInstallId } from '../../src/main/hosts/install-id';
@@ -45,6 +46,7 @@ describe('the SSH hosts of the background helper in plain Node', () => {
     let target: SshTarget;
     let child: ChildProcess;
     let app: SshHosts | undefined;
+    let link: HelperConnection | undefined;
     const helperData: Record<string, string> = {};
     const appData: Record<string, string> = {};
     const answers = new Map<number, (message: Extract<HelperMessage, { type: 'answer' }>) => void>();
@@ -76,6 +78,7 @@ describe('the SSH hosts of the background helper in plain Node', () => {
             events: {
                 data: (id, data) => {
                     appData[id] = (appData[id] ?? '') + data;
+                    link?.hosts.terminalData(id, data, 0);
                 },
                 exit: () => undefined,
                 agentState: () => undefined
@@ -137,6 +140,7 @@ describe('the SSH hosts of the background helper in plain Node', () => {
     });
 
     afterAll(async () => {
+        link?.close();
         app?.dispose();
         child?.kill();
         if (target) await runSshControl(target, 'exit').catch(() => undefined);
@@ -171,11 +175,39 @@ describe('the SSH hosts of the background helper in plain Node', () => {
         expect(appHost.state).toBe('connected');
         expect((await appHost.terminals.list())[0]).toMatchObject({ id: session.id, exited: false });
 
-        // The app closes. The helper connects again through the same master and finds the session.
+        // The phone server of the helper uses the host through the app: the list, the screen, the input, and the live output.
+        const appHosts = app;
+        link = await connectHelper(join(userData, 'h.sock'), {
+            snapshot: async () => ({ projects: [], agents: [] }),
+            approvePullRequest: async () => undefined,
+            answerRun: async () => undefined,
+            startOptions: async () => ({ repos: [], agents: [], tasks: [] }),
+            startAgent: async () => Promise.reject(new Error('not used')),
+            hostSessions: async () => {
+                const configs = await new HostStore(join(userData, 'hosts.json')).list();
+                const links = configs.map(config => ({ config, connection: appHosts.get(config.id)?.state ?? ('offline' as const) }));
+                return hostSessionLists(links, { all: () => appHosts.list() });
+            },
+            hostReplay: id => appHost.terminals.replay(id),
+            hostWrite: (id, data) => appHost.terminals.write(id, data),
+            statusChanged: () => undefined
+        });
+        await link?.hello();
+        expect(await ask<TerminalSession[]>({ type: 'phoneList' })).toEqual([expect.objectContaining({ id: session.id, cwd, exited: false })]);
+        expect((await ask<TerminalReplay>({ type: 'phoneReplay', session: session.id })).data).toContain('hello-from-the-app');
+        await ask({ type: 'phoneWrite', session: session.id, data: 'hello-from-the-phone\r' });
+        await until(() => /\[app\].*hello-from-the-phone/s.test(helperData[session.id] ?? ''), 'the phone server has the output from the app');
+        link?.close();
+        link = undefined;
+
+        // The app closes. The phone keeps the agent while no process is connected to the host.
+        expect((await ask<TerminalSession[]>({ type: 'phoneList' })).map(item => item.id)).toEqual([session.id]);
+        // The helper connects again through the same master and finds the session.
         app.dispose();
         app = undefined;
         await until(async () => (await helperStates()).docker === 'connected', 'the helper is connected again');
         const sessions = await ask<TerminalSession[]>({ type: 'list' });
         expect(sessions).toEqual([expect.objectContaining({ id: session.id, cwd, exited: false })]);
+        expect((await ask<TerminalReplay>({ type: 'phoneReplay', session: session.id })).data).toContain('hello-from-the-phone');
     }, 240_000);
 });
