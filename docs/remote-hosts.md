@@ -4,13 +4,13 @@ A repository can live on a Linux machine that you reach with SSH, for example a 
 the worktrees on that machine and runs the agents and the shells there. The tabs, the agent states, and the
 notifications work as for a local worktree. The agents continue to run when your Mac sleeps or when ShipWarden quits.
 
-Phases 1 to 5 of remote worktrees are done. A remote worktree has terminals, agents, git, files, and language servers.
+All six phases of remote worktrees are done. A remote worktree has terminals, agents, git, files, and language servers.
 Git gives the Changes tab, the diffs, commit, push, rebase, the checkpoints, the pull request, and the checks. The
 files show in the Files tab and in the editor, with errors, hover, and go to definition. You can also clone a
 repository on the host. The agents on the host get the ShipWarden MCP tools, the `shipwarden` command, and the chat
-view, and a plan can run steps on the host. See [Limits](#limits). The design is in
-[ssh-hosts-design.md](ssh-hosts-design.md), and the order of the phases is in
-[ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
+view, and a plan can run steps on the host. Automations, the task queue, and the iPhone app work with hosts too, also
+while ShipWarden is closed. See [Limits](#limits). The design is in [ssh-hosts-design.md](ssh-hosts-design.md), and the
+order of the phases is in [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md).
 
 ## What the host needs
 
@@ -405,7 +405,8 @@ the worktree, starts the agent, and commits and pushes on the host. It opens the
 ### When the Mac is not connected
 
 The MCP tools and the `shipwarden` command need ShipWarden on the Mac. When the Mac sleeps, when ShipWarden is closed,
-or when the link drops, the agent continues to work on the host, but the tools do not work:
+or when the link drops, the agent continues to work on the host, but the tools do not work. This is also true while the
+background helper is connected to the host:
 
 - Each MCP tool call fails with "ShipWarden is not connected to this host. Try again later."
 - `shipwarden` fails with the same message and exit code 4.
@@ -419,6 +420,68 @@ or when the link drops, the agent continues to work on the host, but the tools d
 When two Macs connect to the same host, the MCP tools of an agent go to the Mac that started the agent. The
 `shipwarden` command in a tab that ShipWarden started goes to the Mac that started the tab. In another shell, or when
 that Mac is not connected, the command goes to the Mac that connected last.
+
+## Background work on hosts
+
+Automations, the task queue, and the iPhone app can use the repositories and the agents on a host. This works while
+ShipWarden is open. With the background helper, it also works after you quit ShipWarden.
+
+### Automations and the task queue
+
+Select a repository on a host in an automation, in a factory, or for a queued task. ShipWarden makes the worktree and
+starts the agent on the host. When the host is not connected, the run or the task waits and shows the reason. See
+[Repositories on SSH hosts](automations.md#repositories-on-ssh-hosts).
+
+### The iPhone app
+
+The iPhone app shows the worktrees and the agents on hosts, with the name of the host. You can read the screen of an
+agent, type to it, and start a new agent on a host. A start needs **Start agents** for the phone in Settings › Mobile.
+With push notifications on, the phone also gets "Agent needs input" for an agent on a host.
+
+- The phone connects only to the Mac. The Mac sends the work to the host through the SSH connection.
+- When a host does not answer in 5 seconds, the phone shows the last known worktrees of that host.
+- When a host is not connected, a start or an input fails, and the phone shows the state of the host. The agent does
+  not get that input later. Send it again after the reconnect.
+- The first prompt of a new agent is different. When the background helper started the agent, the prompt waits for up to
+  30 minutes for the host. The phone shows the wait.
+
+### While ShipWarden is closed
+
+The background helper is a small program on the Mac. It continues the work after you quit ShipWarden (⌘Q). Turn on
+these settings:
+
+1. Turn on **Keep agents and phone access running when ShipWarden is closed** in Settings › Mobile. The phone then works
+   while ShipWarden is closed.
+2. Make sure that **Connect to SSH hosts when ShipWarden is closed** is on, below that setting. The dialog of the first
+   setting also turns it on. If you turned the first setting on in an older version of ShipWarden, this setting is off.
+   While it is off, the helper works only with the Mac.
+3. For the automations and the task queue, also turn on **Run while ShipWarden is closed** in the Automations view.
+
+The helper uses the hosts of Settings › Hosts, your `~/.ssh/config`, and your SSH agent, as the app does.
+
+- **Only one of the two keeps the connections.** The helper connects to the hosts about 30 seconds after you quit
+  ShipWarden. When you open ShipWarden, the helper closes its connections and the app connects. The agents on the host
+  continue to work during the change. The phone shows the last known agents in that time, and an input fails.
+- **One login.** The app and the helper share one SSH login. So a host with a one-time code does not ask again at the
+  change. The helper cannot show **Connect in terminal**. When the shared login ends, a host that asks for a password or
+  a code stays offline until you open ShipWarden and connect.
+- **The helper does not forward your SSH agent.** This is also true when agent forwarding is on for the host. So
+  `git push` over SSH with the keys of the Mac does not work on the host while ShipWarden is closed. A host
+  with forwarding on also does not share the login. When this host asks for a password or a code, the helper cannot
+  connect to it.
+- **Quit ShipWarden, do not only close its window.** While ShipWarden runs without a window, the app keeps the
+  connections, but the helper runs the automations. Then the runs and the tasks on a host wait, and the phone cannot
+  start an agent on a host. Quit ShipWarden, or open its window.
+- **Check a new host in the app first.** The helper connects only to a host that passed the check in Settings › Hosts.
+- **The Mac must be on and awake.** While the Mac sleeps, the agents on the host continue, but no automation starts and
+  the phone cannot connect. After the Mac wakes up, the helper can need about 40 seconds to find a dead connection.
+- **The agents do not get the ShipWarden tools from the helper.** The MCP tools and the `shipwarden` command fail until
+  you open ShipWarden. An agent that the helper started has no MCP tools, also after you open ShipWarden. Open a new
+  agent tab to get them.
+
+The helper writes the state of each host to `~/Library/Application Support/ShipWarden/helper.log`. See
+[While ShipWarden is closed](automations.md#while-shipwarden-is-closed) for the triggers and the actions that the helper
+runs.
 
 ## Remove a host
 
@@ -543,6 +606,9 @@ When they are different, an agent on the host gets no data of the check, and Shi
   reads the transcript and names the pin. ShipWarden does not send the session text of a host to the login of the Mac.
   Rename the pin in Agents › Pinned sessions.
 - **No setup or teardown scripts** for remote worktrees.
+- **ShipWarden without a window** starts no automation, no queued task, and no phone agent on a host. Quit ShipWarden or
+  open its window. See [While ShipWarden is closed](#while-shipwarden-is-closed).
+- **An agent that the background helper starts** has no ShipWarden MCP tools.
 - **Slack while ShipWarden is closed** uses only the repositories on the Mac.
 - **The usage view** shows only the logins of the Mac.
 - **Linux hosts only.** macOS and Windows hosts do not work.

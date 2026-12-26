@@ -2,8 +2,9 @@
 
 Plan item 2.4. Status: phase 1 is done (pull requests #348 to #357). Phase 2 is done (pull requests #363 to #367, and
 the docs). Phase 5 is done (pull requests #369 to #373, and the docs). Phase 3 is done (pull requests #382 to #384, and
-the docs). Phases 4 and 6 are not started. Each phase in "Phased delivery" is a separate set of pull requests. The user
-guide is [remote-hosts.md](remote-hosts.md).
+the docs). Phase 4 is done (pull requests #386 to #388). Phase 6 is done (pull requests #389 to #391, and the docs). So
+all phases are done. Each phase in "Phased delivery" is a separate set of pull requests. The user guide is
+[remote-hosts.md](remote-hosts.md).
 
 ## 1. Summary
 
@@ -982,7 +983,7 @@ Sizes: S is up to 2 days, M is up to 1 week, L is up to 2 weeks, and XL is more.
 | 3 | **Done.** **Files.** File explorer, editor (read and write), search, file watch (one `fs.watch` for each folder), media files through `files/readRange`. | M | Yes |
 | 4 | **Done.** **LSP.** `LspTransport` over the link. The server install on the host (the binaries for linux). | M | Yes |
 | 5 | **Done.** **Agent tools.** The MCP relay and the stdio shim. The CLI relay. The chat view and the transcript readers on the host. | M | Yes |
-| 6 | **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
+| 6 | **Done.** **Background work.** Automations, the task queue, and the phone for remote worktrees through the helper. The helper gets an `SshWorkspaceHost` too. | M | Yes |
 
 [ssh-hosts-roadmap.md](ssh-hosts-roadmap.md) gives the status and the order of the phases at a high level.
 
@@ -1159,6 +1160,46 @@ Differences from the design above:
 - `files/readExternal` still does not run on a host. So a definition outside the worktree does not open and has no preview.
 - The install of a language server has no operation, for a host or for the Mac. It is a setup step with a consent dialog.
 
+### Phase 6 (done)
+
+Phase 6 came last. It shipped in four pull requests:
+
+1. The SSH hosts in the background helper: `HelperHosts`, `hostOwner`, and the handover between the app and the helper
+   (#389).
+2. Automations, factories, blueprints, and the task queue on remote repositories, in the app and in the helper (#390).
+3. The remote worktrees and agents on the phone, and a start on a host from the phone (#391).
+4. The user guide, the architecture notes, and the checklist for the manual tests.
+
+Differences from the design above:
+
+- The helper does not keep its own connections all the time. Only one process has them: the app while it is connected to
+  the helper, else the helper. The helper connects 30 seconds after the app disconnects. The app waits for the helper to
+  close its connections before it connects.
+- Both processes can be connected to one runtime for a short time. The helper sends `background` in `hello`, so the
+  runtime sends the MCP messages and the CLI requests only to the app. While only the helper is connected, these calls
+  fail as they do without a connection.
+- The app and the helper use the same ControlMaster, so one login serves both. The helper cannot do "Connect in
+  terminal" or the first check of a host.
+- The helper connects only when the user permits it (`settings.remote.connectHosts`). The setting is off for a user who
+  turned the helper on before this setting existed.
+- The helper never forwards the SSH agent (`withoutAgent`). So it makes its own ControlMaster for a host with agent
+  forwarding on.
+- While the app is open, the phone server of the helper gets the sessions, the output, and the input of the hosts through
+  the app.
+- While the app runs without a window, the app has the connections, but the helper has the automation lock. So the runs
+  and the queue items on a host wait until the app quits or opens a window. A start on a host from the phone fails.
+- A run or a queue item on a host that is not connected waits. A run fails after 12 hours of waiting. A wait for the user
+  to open a window, or to permit the connections of the helper, does not count (`isHostWaitForUser`). Before the start,
+  the run or the item saves its branch, so the next try uses the worktree that the host made.
+- `{{checks}}` has the end of the logs for an agent on a host, not a path of a log file on the Mac.
+- An agent that the helper starts gets no MCP server, on the Mac or on a host.
+- Slack in the helper uses only the repositories on the Mac.
+- The helper has no `powerMonitor`. After a sleep without a network change, the ping finds a dead link in about 40
+  seconds.
+- Phase 6 adds no operation. The automation operations accept a `sw-ssh://` repository, and `automation.save` refuses a
+  repository on a host that is in no project.
+- `REMOTE_PROTOCOL` stays 2.
+
 ### Test strategy
 
 - **Unit tests** (vitest, next to the code, as today):
@@ -1213,7 +1254,8 @@ Decisions for phase 1:
 | 5. Agent forwarding | Off by default, with a setting for each host. |
 | 8. Linger | The app shows the `loginctl enable-linger` command with a copy button. It does not run it. |
 
-Questions 6, 7, and 9 are still open.
+Questions 6, 7, and 9 are still open. Phase 6 answers a part of question 9: the app and the helper of one Mac can connect
+to the same runtime, and only the app gets the relay requests.
 
 1. **Runtime in the DMG or a download?** This design downloads the package from the GitHub release on the first use.
    The DMG then stays small, but the first host needs a network connection to GitHub from the Mac. The other choice adds
