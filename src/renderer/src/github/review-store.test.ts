@@ -16,6 +16,8 @@ const agentComment: PendingComment = {
     fromReview: true,
     lineText: 'c'
 };
+/** The comment with the ID that the store sets. */
+const withAnyId = (comment: PendingComment) => ({ ...comment, id: expect.any(String) });
 const review = { summary: 'Agent summary.', comments: [agentComment], unplaced: [] };
 
 describe('withViewed', () => {
@@ -49,7 +51,7 @@ describe('reviewStore agent review', () => {
         reviewStore.applyAgentReview(REPO, 1, review, 'claude');
         reviewStore.applyAgentReview(REPO, 1, { ...review, summary: 'Second.' }, 'claude');
         const state = reviewStore.get(REPO, 1);
-        expect(state.pending).toEqual([mine, agentComment]);
+        expect(state.pending).toEqual([withAnyId(mine), withAnyId(agentComment)]);
         expect(state.body).toBe('My note.\n\nSecond.');
     });
 
@@ -58,7 +60,7 @@ describe('reviewStore agent review', () => {
         reviewStore.applyAgentReview(REPO, 2, review, 'claude');
         reviewStore.clearAgentReview(REPO, 2);
         const state = reviewStore.get(REPO, 2);
-        expect(state.pending).toEqual([mine]);
+        expect(state.pending).toEqual([withAnyId(mine)]);
         expect(state.body).toBe('');
         expect(state.agentReview).toBeUndefined();
     });
@@ -67,16 +69,16 @@ describe('reviewStore agent review', () => {
         queryClient.setQueryData(reviewKeys.files(REPO, 3), [{ path: 'x.ts', patch: PATCH }]);
         reviewStore.addPending(REPO, 3, mine);
         reviewStore.applyAgentReview(REPO, 3, review, 'claude');
-        expect(reviewStore.get(REPO, 3).pending).toEqual([mine, agentComment]);
+        expect(reviewStore.get(REPO, 3).pending).toEqual([withAnyId(mine), withAnyId(agentComment)]);
         queryClient.setQueryData(reviewKeys.files(REPO, 3), [{ path: 'x.ts', patch: ['@@ -1,2 +1,2 @@', ' a', '-b', '+d'].join('\n') }]);
-        expect(reviewStore.get(REPO, 3).pending).toEqual([mine]);
+        expect(reviewStore.get(REPO, 3).pending).toEqual([withAnyId(mine)]);
     });
 
     it('accepts an agent comment when the user edits it', () => {
         reviewStore.applyAgentReview(REPO, 4, review, 'claude');
         const [comment] = reviewStore.get(REPO, 4).pending;
         reviewStore.updatePending(REPO, 4, comment, 'Changed.');
-        expect(reviewStore.get(REPO, 4).pending).toEqual([{ ...agentComment, body: 'Changed.', needsDecision: undefined }]);
+        expect(reviewStore.get(REPO, 4).pending).toEqual([withAnyId({ ...agentComment, body: 'Changed.', needsDecision: undefined })]);
     });
 
     it('removes the agent review, the comments, and the text after the review goes out', () => {
@@ -85,6 +87,52 @@ describe('reviewStore agent review', () => {
         reviewStore.finishReview(REPO, 5);
         expect(reviewStore.get(REPO, 5)).toEqual({ pending: [], body: '', agentReview: undefined });
         expect(hasAgentReview(reviewStore.get(REPO, 5))).toBe(false);
+    });
+});
+
+describe('reviewStore sent comments', () => {
+    it('marks only the sent comment, also after another comment goes', () => {
+        const second = { ...agentComment, body: 'Second.' };
+        reviewStore.applyAgentReview(REPO, 20, { ...review, comments: [agentComment, second] }, 'claude');
+        reviewStore.markPendingSent(REPO, 20, reviewStore.get(REPO, 20).pending[0]);
+        expect(reviewStore.get(REPO, 20).pending.map(item => !!item.sentToAgent)).toEqual([true, false]);
+        reviewStore.removePending(REPO, 20, reviewStore.get(REPO, 20).pending[0]);
+        expect(reviewStore.get(REPO, 20).pending.map(item => [item.body, !!item.sentToAgent])).toEqual([['Second.', false]]);
+    });
+
+    it('removes the mark when the text changes', () => {
+        reviewStore.addPending(REPO, 21, mine);
+        reviewStore.markPendingSent(REPO, 21, reviewStore.get(REPO, 21).pending[0]);
+        reviewStore.updatePending(REPO, 21, reviewStore.get(REPO, 21).pending[0], 'New.');
+        expect(reviewStore.get(REPO, 21).pending[0].sentToAgent).toBeUndefined();
+    });
+
+    it('removes a comment that went out with the approval, also when the user sent it to an agent after that', () => {
+        reviewStore.addPending(REPO, 22, mine);
+        const sent = reviewStore.get(REPO, 22);
+        reviewStore.markPendingSent(REPO, 22, sent.pending[0]);
+        reviewStore.finishAutoApprove(REPO, 22, sent);
+        expect(reviewStore.get(REPO, 22).pending).toEqual([]);
+    });
+});
+
+describe('reviewStore.withUndo', () => {
+    it('does not put the old agent review back after a new agent review', () => {
+        reviewStore.applyAgentReview(REPO, 23, review, 'claude');
+        const undo = reviewStore.withUndo(REPO, 23, () => reviewStore.clearAgentReview(REPO, 23));
+        reviewStore.applyAgentReview(REPO, 23, { ...review, summary: 'New.', comments: [{ ...agentComment, body: 'New comment.' }] }, 'claude');
+        undo();
+        expect(reviewStore.get(REPO, 23).pending.map(item => item.body)).toEqual(['New comment.']);
+        expect(reviewStore.get(REPO, 23).body).toBe('New.');
+    });
+
+    it('puts the old text back after a change, without a second comment', () => {
+        reviewStore.applyAgentReview(REPO, 24, review, 'claude');
+        const undo = reviewStore.withUndo(REPO, 24, () =>
+            reviewStore.replaceAgentComment(REPO, 24, { path: 'x.ts', line: 2, side: 'RIGHT', body: 'Agent.' }, 'Changed.')
+        );
+        undo();
+        expect(reviewStore.get(REPO, 24).pending.map(item => item.body)).toEqual(['Agent.']);
     });
 });
 

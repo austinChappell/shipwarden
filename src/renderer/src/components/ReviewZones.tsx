@@ -139,7 +139,7 @@ export function PendingZone({
     /** The data of a chat with the agent about the comment. Without it, the "Chat" button does not show. */
     chat?: CommentChatContext;
 }) {
-    const [sent, setSent] = useState(false);
+    const sent = !!comment.sentToAgent;
     const [editing, setEditing] = useState(false);
     const [text, setText] = useState(comment.body);
     const [category, setCategory] = useState<CommentCategory>();
@@ -216,10 +216,7 @@ export function PendingZone({
                             variant="link"
                             icon={sent ? <Check size={13} strokeWidth={2} /> : <Bot size={13} strokeWidth={1.6} />}
                             title="Send the comment to the agent. The comment stays in your review."
-                            onClick={() => {
-                                onSendToAgent();
-                                setSent(true);
-                            }}
+                            onClick={onSendToAgent}
                         >
                             {sent ? 'Sent to agent' : 'Send to agent'}
                         </Button>

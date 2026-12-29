@@ -16,6 +16,20 @@ export type Note =
     | { kind: 'composer'; line: number; startLine: number; side: DiffSide }
     | { kind: 'question'; question: AgentQuestion };
 
+/** Returns the React key of a note. The key stays the same when the index or the text of the note changes. */
+export function noteKey(note: Note): string {
+    switch (note.kind) {
+        case 'thread':
+            return `thread:${note.thread.id}`;
+        case 'pending':
+            return `pending:${note.comment.id ?? `${note.comment.side}:${note.comment.line}`}`;
+        case 'question':
+            return `question:${note.question.id}`;
+        default:
+            return `composer:${note.side}:${note.startLine}-${note.line}`;
+    }
+}
+
 /** The side of a line in the diff component. */
 export type DiffColumn = 'deletions' | 'additions';
 

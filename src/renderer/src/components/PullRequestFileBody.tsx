@@ -7,7 +7,7 @@ import { sliceLines } from '@shared/ask-agent';
 import { lineNotePrompt, threadPrompt } from '../github/agent-prompts';
 import { reviewStore } from '../github/review-store';
 import { replyToThread, setThreadResolved } from '../github/pull-request-mutations';
-import { composerFromRange, lineAnnotations, toSide, type Composer, type Note } from '../github/diff-notes';
+import { composerFromRange, lineAnnotations, noteKey, toSide, type Composer, type Note } from '../github/diff-notes';
 import type { AgentQuestion, QuestionAction } from '../github/agent-questions';
 import { openLink } from '../links';
 import { DIFF_THEME, THEME_CSS, type DiffStyle } from './diff-style';
@@ -129,7 +129,11 @@ export const FileBody = memo(function FileBody({
     );
 
     const renderAnnotation = (annotation: DiffLineAnnotation<Note>): ReactNode => (
-        <MentionContext value={mentions}>{renderNote(annotation.metadata)}</MentionContext>
+        // The diff component uses the index of the annotation as its key. This key stops a note from getting the state
+        // of the note that had its index before, for example the open edit box of a removed comment.
+        <MentionContext key={noteKey(annotation.metadata)} value={mentions}>
+            {renderNote(annotation.metadata)}
+        </MentionContext>
     );
 
     const renderNote = (note: Note): ReactNode => {
@@ -159,7 +163,13 @@ export const FileBody = memo(function FileBody({
                         onRemove={() => reviewStore.removePending(target, pr.number, note.comment)}
                         onEdit={canComment ? body => reviewStore.updatePending(target, pr.number, note.comment, body) : undefined}
                         onAccept={() => reviewStore.acceptPending(target, pr.number, note.comment)}
-                        onSendToAgent={onSendToAgent && (() => onSendToAgent(lineNotePrompt(pr, note.comment)))}
+                        onSendToAgent={
+                            onSendToAgent &&
+                            (() => {
+                                onSendToAgent(lineNotePrompt(pr, note.comment));
+                                reviewStore.markPendingSent(target, pr.number, note.comment);
+                            })
+                        }
                         chat={{ target, pr, file, subject: { kind: 'pending', comment: note.comment } }}
                     />
                 </div>

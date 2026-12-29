@@ -314,7 +314,13 @@ export function DiffView({ target, pr, file, revealLine, revealNonce, onSendToAg
                         comment={comment}
                         onRemove={() => reviewStore.removePending(target, pr.number, comment)}
                         onEdit={body => reviewStore.updatePending(target, pr.number, comment, body)}
-                        onSendToAgent={onSendToAgentRef.current && (() => onSendToAgentRef.current?.(lineNotePrompt(pr, comment)))}
+                        onSendToAgent={
+                            onSendToAgentRef.current &&
+                            (() => {
+                                onSendToAgentRef.current?.(lineNotePrompt(pr, comment));
+                                reviewStore.markPendingSent(target, pr.number, comment);
+                            })
+                        }
                         chat={{ target, pr, file, subject: { kind: 'pending', comment } }}
                     />
                 );
