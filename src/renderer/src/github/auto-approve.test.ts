@@ -14,6 +14,8 @@ const PR = {
 } as unknown as PullRequest;
 const PATCH = ['@@ -1,2 +1,2 @@', ' a', '-b', '+c'].join('\n');
 const mine: PendingComment = { path: 'x.ts', line: 1, side: 'RIGHT', body: 'Mine.' };
+/** The comment with the ID that the store sets. */
+const mineInStore = { ...mine, id: expect.any(String) };
 const CLEAN = JSON.stringify({ summary: 'No problems.', comments: [] });
 
 let answer: (text: string) => void;
@@ -68,7 +70,7 @@ describe('approveWhenClean', () => {
         answer(CLEAN);
         await vi.waitFor(() => expect(state().autoApprove).toEqual({ status: 'approved' }));
         expect(submitReview).toHaveBeenCalledTimes(1);
-        expect(submitReview).toHaveBeenCalledWith(REPO, 1, 'sha1', 'APPROVE', 'Looks good.', [mine]);
+        expect(submitReview).toHaveBeenCalledWith(REPO, 1, 'sha1', 'APPROVE', 'Looks good.', [mineInStore]);
         expect(state()).toMatchObject({ pending: [], body: 'No problems.' });
     });
 
@@ -110,7 +112,7 @@ describe('approveWhenClean', () => {
         approveWhenClean(REPO, PR);
         answer(CLEAN);
         await vi.waitFor(() => expect(state().autoApprove).toEqual({ status: 'held', reason: 'No access.' }));
-        expect(state().pending).toEqual([mine]);
+        expect(state().pending).toEqual([mineInStore]);
     });
 
     it('does not approve after the user stops the approval or submits a review', async () => {

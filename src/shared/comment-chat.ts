@@ -32,11 +32,13 @@ export function subjectLines(subject: CommentChatSubject): { path: string; side:
 
 /**
  * Returns the key of a chat in the chat store.
- * A thread uses its ID. A pending comment has no ID, so its key uses its place. An edit of its text keeps the chat.
+ * A thread and a pending comment use their IDs. An edit of the text keeps the chat. A new comment on the same line gets
+ * a new chat. A pending comment without an ID uses its place.
  */
 export function commentChatKey(scope: string, number: number, subject: CommentChatSubject): string {
     if (subject.kind === 'thread') return `${scope}#${number}:thread:${subject.thread.id}`;
-    const { path, side, line, startLine } = subject.comment;
+    const { id, path, side, line, startLine } = subject.comment;
+    if (id) return `${scope}#${number}:pending:${id}`;
     return `${scope}#${number}:pending:${side}:${startLine ?? line}-${line}:${path}`;
 }
 

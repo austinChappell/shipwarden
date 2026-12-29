@@ -157,25 +157,48 @@ export function withoutAgentReview(state: ReviewState): ReviewState {
     };
 }
 
+/** Returns the comment with a new ID. Each comment that goes into the store gets its own ID. */
+function withId(comment: PendingComment): PendingComment {
+    return { ...comment, id: crypto.randomUUID() };
+}
+
+/** Returns true when the two objects are the same pending comment. The text can be different. */
+function isSameComment(a: PendingComment, b: PendingComment): boolean {
+    return a === b || (a.id !== undefined && a.id === b.id);
+}
+
+/** Returns true when `current` has an agent review that started after the action of an undo. */
+function hasNewerReview(before: ReviewState, after: ReviewState, current: ReviewState): boolean {
+    if (current.agentReview && current.agentReview !== after.agentReview) return true;
+    return current.pending.some(item => item.fromReview && !before.pending.some(old => isSameComment(old, item)));
+}
+
 /**
  * Returns `current` with the parts that an action removed back, for an undo. `before` and `after` are the states just
  * before and just after the action. The removed pending comments go back to their old places. The review text goes
- * back only when nobody changed it after the action. A change after the action stays.
+ * back only when nobody changed it after the action. A change after the action stays. A comment that the action changed
+ * gets its old text back. After a new agent review, the comments and the text of the old agent review do not go back.
  */
 export function undoReviewChange(before: ReviewState, after: ReviewState, current: ReviewState): ReviewState {
-    const removed = before.pending.filter(item => !after.pending.includes(item) && !current.pending.includes(item));
-    let pending = current.pending;
-    if (removed.length > 0) {
-        // The comments of `before` in their old order, then the comments that came after the action.
-        const keep = new Set([...current.pending, ...removed]);
-        pending = [...before.pending.filter(item => keep.has(item)), ...current.pending.filter(item => !before.pending.includes(item))];
-    }
-    const sameBody = current.body === after.body && before.body !== after.body;
+    const newer = hasNewerReview(before, after, current);
+    const find = (list: PendingComment[], comment: PendingComment) => list.find(item => isSameComment(item, comment));
+    // The comments of `before` in their old order, then the comments that came after the action.
+    const old = before.pending.flatMap(item => {
+        const changed = find(after.pending, item);
+        const now = find(current.pending, item);
+        // The action removed the comment.
+        if (!changed && !now) return newer && item.fromReview ? [] : [item];
+        if (!now) return [];
+        // The action changed the text, and nobody changed the text after the action.
+        return [changed && changed.body !== item.body && now.body === changed.body ? item : now];
+    });
+    const pending = [...old, ...current.pending.filter(item => !find(before.pending, item))];
+    const sameBody = !newer && current.body === after.body && before.body !== after.body;
     return {
         ...current,
         pending,
         ...(sameBody ? { body: before.body, agentBody: before.agentBody, agentTexts: before.agentTexts } : {}),
-        agentReview: current.agentReview ?? (before.agentReview?.status === 'done' ? before.agentReview : undefined)
+        agentReview: current.agentReview ?? (!newer && before.agentReview?.status === 'done' ? before.agentReview : undefined)
     };
 }
 
@@ -210,7 +233,7 @@ class ReviewStore {
     };
 
     addPending(target: RepoTarget, number: number, comment: PendingComment): void {
-        this.update(target, number, state => ({ ...state, pending: [...state.pending, comment] }));
+        this.update(target, number, state => ({ ...state, pending: [...state.pending, withId(comment)] }));
     }
 
     removePending(target: RepoTarget, number: number, comment: PendingComment): void {
@@ -221,7 +244,7 @@ class ReviewStore {
     updatePending(target: RepoTarget, number: number, comment: PendingComment, body: string): void {
         this.update(target, number, state => ({
             ...state,
-            pending: state.pending.map(item => (item === comment ? { ...item, body, needsDecision: undefined } : item))
+            pending: state.pending.map(item => (item === comment ? { ...item, body, needsDecision: undefined, sentToAgent: undefined } : item))
         }));
     }
 
@@ -241,7 +264,10 @@ class ReviewStore {
         if (!this.get(target, number).pending.some(same)) return;
         this.update(target, number, state => ({
             ...state,
-            pending: body === undefined ? state.pending.filter(item => !same(item)) : state.pending.map(item => (same(item) ? { ...item, body } : item))
+            pending:
+                body === undefined
+                    ? state.pending.filter(item => !same(item))
+                    : state.pending.map(item => (same(item) ? { ...item, body, sentToAgent: undefined } : item))
         }));
     }
 
@@ -262,6 +288,14 @@ class ReviewStore {
         this.update(target, number, state => ({
             ...state,
             pending: state.pending.map(item => (item === comment ? { ...item, needsDecision: undefined } : item))
+        }));
+    }
+
+    /** Marks a comment as sent to an agent. The comment stays pending. An edit of the text removes the mark. */
+    markPendingSent(target: RepoTarget, number: number, comment: PendingComment): void {
+        this.update(target, number, state => ({
+            ...state,
+            pending: state.pending.map(item => (item === comment ? { ...item, sentToAgent: true } : item))
         }));
     }
 
@@ -371,7 +405,7 @@ class ReviewStore {
             const body = [state.body.trim(), text].filter(Boolean).join('\n\n');
             return {
                 ...state,
-                pending: [...state.pending, ...comments],
+                pending: [...state.pending, ...comments.map(withId)],
                 body,
                 agentBody: text ? body : state.agentBody,
                 agentTexts: text ? [text] : undefined,
@@ -439,7 +473,7 @@ class ReviewStore {
             const text = (sent.agentTexts ?? []).join('\n\n');
             return {
                 ...state,
-                pending: state.pending.filter(comment => !sent.pending.includes(comment)),
+                pending: state.pending.filter(comment => !sent.pending.some(item => isSameComment(item, comment) && item.body === comment.body)),
                 ...(state.body === sent.body ? { body: text, agentBody: text || undefined } : {}),
                 autoApprove: { status: 'approved' }
             };

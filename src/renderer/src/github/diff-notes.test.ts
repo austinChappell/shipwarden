@@ -13,6 +13,7 @@ import {
     isFileOpen,
     lineAnnotations,
     nextMatchIndex,
+    noteKey,
     seekDelta,
     selectionLines,
     threadsWithLine,
@@ -72,6 +73,14 @@ describe('lineAnnotations', () => {
     it('puts an outdated thread above the first line', () => {
         const [item] = lineAnnotations({ path: 'a.ts', threads: [thread('t1', 'a.ts', null, 'LEFT')], pending: [], questions: [], composer: undefined });
         expect(item).toMatchObject({ side: 'deletions', lineNumber: 0 });
+    });
+});
+
+describe('noteKey', () => {
+    it('gives different keys to two comments on one line, and keeps the key after an edit', () => {
+        const first = noteKey({ kind: 'pending', comment: { ...pending, id: 'a' } });
+        expect(noteKey({ kind: 'pending', comment: { ...pending, id: 'b' } })).not.toBe(first);
+        expect(noteKey({ kind: 'pending', comment: { ...pending, id: 'a', body: 'New' } })).toBe(first);
     });
 });
 

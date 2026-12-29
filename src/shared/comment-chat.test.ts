@@ -54,6 +54,11 @@ describe('commentChatKey', () => {
         expect(after).toBe(before);
     });
 
+    it('gives a new chat to a new comment on the same lines', () => {
+        const key = (id: string) => commentChatKey('w', 7, { kind: 'pending', comment: { ...pending, id } });
+        expect(key('a')).not.toBe(key('b'));
+    });
+
     it('gives different keys to a thread and a pending comment', () => {
         expect(commentChatKey('w', 7, { kind: 'thread', thread: thread() })).not.toBe(commentChatKey('w', 7, { kind: 'pending', comment: pending }));
     });

@@ -699,6 +699,8 @@ export interface FileVersions {
 
 /** A comment that the user wrote and that goes out with the next review. */
 export interface PendingComment {
+    /** The ID of the comment in this app session. The review store sets it. An edit of the comment keeps it. */
+    id?: string;
     path: string;
     /** The last line of the comment. */
     line: number;
@@ -721,6 +723,8 @@ export interface PendingComment {
     lineText?: string;
     /** The name of the specialist reviewer of an agent review that wrote the comment, for example "Security". */
     reviewer?: string;
+    /** True when the user sent the comment with its current text to an agent. The comment stays pending. */
+    sentToAgent?: boolean;
 }
 
 /** Returns the number of pending comments that the user must accept or remove before the review can go out. */
