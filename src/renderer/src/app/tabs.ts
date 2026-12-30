@@ -19,6 +19,7 @@ export type ExtraTab =
     | { key: TabKey; kind: 'diff'; pr: PullRequest; file: PullRequestFile; line?: number; nonce?: number }
     | { key: TabKey; kind: 'change'; change: FileChange; side: ChangeSide }
     | { key: TabKey; kind: 'changes' }
+    | { key: TabKey; kind: 'conflict'; path: string }
     | { key: TabKey; kind: 'browser'; id: string };
 
 /** An entry of the tab strip: a tab, or a split tab with its panes. */

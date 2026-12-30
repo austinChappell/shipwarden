@@ -888,7 +888,9 @@ export function App() {
         openExtraHere({ key: `d:${file.path}`, kind: 'diff', pr, file, line, nonce: Date.now() });
     /** Opens the diff of a local change: staged (HEAD and the index) or unstaged (the index and the working file). */
     const openChange = (change: FileChange, side: ChangeSide, mode?: OpenMode) =>
-        openExtraHere({ key: `c:${side}:${change.path}`, kind: 'change', change, side }, mode);
+        change.kind === 'conflicted' ? openConflict(change.path) : openExtraHere({ key: `c:${side}:${change.path}`, kind: 'change', change, side }, mode);
+    /** Shows the merge conflicts of a file. A worktree has one tab for its conflicts, and the tab goes from file to file. */
+    const openConflict = (path: string) => openExtraHere({ key: 'c:conflict', kind: 'conflict', path });
     /** Opens one tab with the diffs of all local changes of the selected worktree. */
     const openAllChanges = () => openExtraHere({ key: 'c:all', kind: 'changes' });
 
@@ -1188,6 +1190,7 @@ export function App() {
             refreshGitHub: github.refresh,
             closeFromView: tabs.closeFromView,
             openFile: path => openFile(path),
+            openConflict,
             revealInExplorer: mainView === 'worktree' ? () => void shortcut('focusExplorer') : undefined,
             sendToAgent,
             setError

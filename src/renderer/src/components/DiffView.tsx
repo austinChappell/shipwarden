@@ -60,8 +60,14 @@ let nextZoneId = 0;
  * Shows React content under a line of the editor. The zone height follows the content.
  * A view zone keeps the space free. The content is in an overlay widget on top of that space, as in the peek view of
  * Monaco. Content in the view zone itself cannot get clicks, because the text layer of the editor covers view zones.
+ * Give `height` when it is known, so the lines below the zone do not move after the first layout.
  */
-export function addReviewZone(editor: monaco.editor.ICodeEditor, line: number, content: React.ReactNode, options: { focus?: boolean } = {}): ZoneHandle {
+export function addReviewZone(
+    editor: monaco.editor.ICodeEditor,
+    line: number,
+    content: React.ReactNode,
+    options: { focus?: boolean; height?: number } = {}
+): ZoneHandle {
     const domNode = document.createElement('div');
     domNode.className = 'review-zone';
     domNode.style.position = 'absolute';
@@ -98,7 +104,7 @@ export function addReviewZone(editor: monaco.editor.ICodeEditor, line: number, c
     const placeholder = document.createElement('div');
     const zone: monaco.editor.IViewZone = {
         afterLineNumber: line,
-        heightInPx: 80,
+        heightInPx: options.height ?? 80,
         domNode: placeholder,
         onDomNodeTop: top => {
             domNode.style.top = `${top}px`;

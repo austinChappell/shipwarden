@@ -1,5 +1,6 @@
 import { AUTOMATION_OPS } from './automation-ops';
 import { CHAT_OPS } from './chat-ops';
+import { CONFLICT_OPS } from './conflict-ops';
 import { CORE_OPS } from './core-ops';
 import { FACTORY_OPS } from './factory-ops';
 import { FILE_OPS } from './file-ops';
@@ -15,6 +16,7 @@ import { TASK_OPS } from './task-ops';
 export const OP_HANDLERS: Readonly<Record<string, OpHandler>> = {
     ...CORE_OPS,
     ...FILE_OPS,
+    ...CONFLICT_OPS,
     ...PLAN_OPS,
     ...GROUP_OPS,
     ...CHAT_OPS,

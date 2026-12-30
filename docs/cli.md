@@ -37,6 +37,7 @@ one command.
 | Worktrees | `worktree list`, `worktree create <branch>`, `worktree remove <worktree>`, `worktree task link <task>`, `worktree task unlink` |
 | Scripts of a repository | `script list [--repo <repo>]`, `script add <name> --command <text> [--no-notify]`, `script update <script> [--name <text>] [--command <text>] [--notify\|--no-notify]` |
 | Files of a worktree | `file list [folder] [--all]`, `file read <file> [--start-line <n>] [--end-line <n>]`, `file search <query> [--case-sensitive]`, `file write <file> (--content <text>\|--empty) [--hash <hash>]`, `file create <path> [--content <text>\|--folder]`, `file move <from> <to>`, `file delete <path>` |
+| Merge conflicts | `conflict list`, `conflict get <file>`, `conflict resolve <file> --use <current\|incoming\|both\|bothIncomingFirst\|neither> [--conflict <n>]`, `conflict done <file>`, `conflict reset <file>` |
 | Agents | `agent list`, `agent start`, `agent send <prompt>`, `agent wait`, `agent answer [choice]`, `agent stop [session]` |
 | Plans | `plan list`, `plan get <plan>`, `plan create <title>`, `plan create <title> --pull-requests <pr>`, `plan update <plan>`, `plan duplicate <plan>`, `plan remove <plan>`, `plan pr add <plan> <pr>`, `plan decision confirm <plan> <decision> [--no-confirmed]`, `plan task target <plan> [--connection <name>] [--collection <id>\|--clear]`, `plan approve <plan>`, `plan run <plan>`, `plan pause <plan>`, `plan resume <plan>` |
 | Steps of a plan | `plan step add <plan>`, `plan step update <plan> <step>`, `plan step remove <plan> <step>`, `plan step move <plan> <step> --to <n>`, `plan step task <plan> <step> (<task>\|--new\|--clear)`, `plan step pr link <plan> <step> <pr>`, `plan step continue`, `plan step done`, `plan step skip` |
@@ -88,6 +89,12 @@ shipwarden script add Test --command "npm test"
 # Read and save a file of a worktree on an SSH host. The save fails when the file changed after the read.
 shipwarden file read src/app.ts --worktree eng-42-login --json
 shipwarden file write src/app.ts --worktree eng-42-login --hash <hash> --content - < app.ts
+
+# Resolve the merge conflicts of a file. Then mark the file as resolved (git add).
+shipwarden conflict get src/app.ts
+shipwarden conflict resolve src/app.ts --conflict 1 --use both
+shipwarden conflict resolve src/app.ts --use incoming
+shipwarden conflict done src/app.ts
 
 # Approve and merge a pull request.
 shipwarden pr review 42 --repo acme/api --event approve
@@ -279,9 +286,9 @@ Without an answer in 2 minutes, the command fails. Outside a worktree, the appro
 - `task status` uses the approval of the MCP tool `set_task_status`, so one approval covers both. The same is true for
   each command and its MCP tool.
 - The commands that are difficult to undo ask at each call: `worktree remove`, `agent answer`, `agent stop`, `plan remove`,
-  `automation remove`, `file delete`, and `pr merge`.
-- `file write`, `file create`, and `file move` ask at each call when the worktree is not the worktree of the working
-  folder. So one approval does not let an agent put code into the other worktrees.
+  `automation remove`, `file delete`, `conflict reset`, and `pr merge`.
+- `file write`, `file create`, `file move`, `conflict resolve`, and `conflict done` ask at each call when the
+  worktree is not the worktree of the working folder. So one approval does not let an agent put code into the other worktrees.
 - The commands that only read ask nothing.
 
 ## Agent skill

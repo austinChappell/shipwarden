@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { FileDiff, GitCompareArrows, Globe, SquareTerminal } from 'lucide-react';
+import { FileDiff, GitCompareArrows, GitMerge, Globe, SquareTerminal } from 'lucide-react';
 import { BLANK_PAGE, browserTabTitle, type BrowserState } from '@shared/browser';
 import { baseName } from '@shared/files';
 import type { TerminalSession } from '@shared/terminal';
@@ -52,6 +52,13 @@ export function tabInfo(key: TabKey, context: TabContext): TabInfo {
     }
     if (extra?.kind === 'changes') {
         return { icon: <GitCompareArrows className="tab-icon" size={14} strokeWidth={1.5} />, title: 'Changes', tooltip: 'All local changes of the worktree' };
+    }
+    if (extra?.kind === 'conflict') {
+        return {
+            icon: <GitMerge className="tab-icon" size={14} strokeWidth={1.5} />,
+            title: baseName(extra.path),
+            tooltip: `Merge conflicts in ${extra.path}`
+        };
     }
     if (extra?.kind === 'change') {
         return {

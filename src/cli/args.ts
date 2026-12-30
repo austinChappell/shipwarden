@@ -25,6 +25,7 @@ const GROUPS: { prefix: string; title: string }[] = [
     { prefix: 'worktree', title: 'Worktrees' },
     { prefix: 'script', title: 'Scripts of a repository' },
     { prefix: 'file', title: 'Files of a worktree' },
+    { prefix: 'conflict', title: 'Merge conflicts' },
     { prefix: 'agent', title: 'Agents' },
     { prefix: 'plan', title: 'Plans' },
     { prefix: 'group', title: 'PR groups' },

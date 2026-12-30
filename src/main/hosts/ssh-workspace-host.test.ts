@@ -384,7 +384,10 @@ describe('the results of the git changes and checkpoint methods', () => {
             rebase: () => service.rebase(repo, 'main'),
             rebaseState: () => service.rebaseState(repo),
             rebaseConflictInput: () => service.rebaseConflictInput(repo),
+            conflictContents: () => service.conflictContents(repo, 'a.txt'),
+            resetConflict: () => service.resetConflict(repo, 'a.txt'),
             rebaseContinue: () => service.rebaseContinue(repo).catch(error => ({ error: String(error) })),
+            takeConflictSide: () => service.takeConflictSide(repo, 'a.txt', 'incoming'),
             rebaseAbort: () => service.rebaseAbort(repo),
             rebaseSkip: async () => {
                 await service.rebase(repo, 'main');

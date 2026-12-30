@@ -33,7 +33,7 @@ import type { DraftSources } from '../automations/automation-drafter';
 import { CliError, type CliRelayHost } from '../cli/cli-server';
 import { hostPaths } from './host-paths';
 import type { ApprovalRequest } from '../mcp/approvals';
-import type { HostFiles } from '../hosts/workspace-host';
+import type { HostChanges, HostFiles } from '../hosts/workspace-host';
 import { findWorktree, type McpWorktree } from '../mcp/tools';
 
 /** Who runs an operation, and from where. */
@@ -137,6 +137,23 @@ export function filesOfRoot(files: Pick<HostFiles, OpsFileMethod>, root: string)
     ) as unknown as OpsFiles;
 }
 
+/** The git methods that the conflict operations use. */
+const OPS_CHANGES_METHODS = ['status', 'stage', 'conflictContents', 'takeConflictSide', 'resetConflict'] as const satisfies readonly (keyof HostChanges)[];
+
+type OpsChangesMethod = (typeof OPS_CHANGES_METHODS)[number];
+
+/** The git changes of one worktree. The methods are the methods of the Changes tab, without the worktree. */
+export type OpsChanges = {
+    [K in OpsChangesMethod]: HostChanges[K] extends (worktree: string, ...args: infer A) => infer R ? (...args: A) => R : never;
+};
+
+/** Returns the git changes of a worktree of a host. The operations and the window then run the same code. */
+export function changesOfRoot(changes: Pick<HostChanges, OpsChangesMethod>, root: string): OpsChanges {
+    return Object.fromEntries(
+        OPS_CHANGES_METHODS.map(name => [name, (...args: unknown[]) => (changes[name] as (...params: unknown[]) => unknown)(root, ...args)])
+    ) as unknown as OpsChanges;
+}
+
 /** The parts of the app that the operations use. The tests give fakes. */
 export interface OpsService {
     version: string;
@@ -183,6 +200,8 @@ export interface OpsService {
      * service must be `confined`, so a symbolic link in the worktree cannot give a file outside the worktree.
      */
     files(worktree: string): OpsFiles;
+    /** The git changes of a worktree: a local path or a `sw-ssh://` path. The host of the worktree runs git. */
+    changes(worktree: string): OpsChanges;
     /** The saved scripts of a repository folder. */
     scripts(repo: string): Promise<RepoScript[]>;
     /** Asks the user, as for the MCP write tools. Rejects when the user denies. */

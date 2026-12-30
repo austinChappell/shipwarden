@@ -12,7 +12,7 @@ import type { OpCall, OpHandler, OpsFiles } from './ops-runner';
 const MAX_LISTED_FILES = 5000;
 
 /** The worktree of a file operation, and its files on the machine that has them. */
-interface Target {
+export interface Target {
     worktree: McpWorktree;
     files: OpsFiles;
 }
@@ -21,7 +21,7 @@ interface Target {
  * Returns the worktree of the call and its files. A request from an SSH host can use only the worktrees of that host.
  * The reads ask nothing, so a host must not read the files of this Mac or of a different host.
  */
-async function targetOf(call: OpCall): Promise<Target> {
+export async function targetOf(call: OpCall): Promise<Target> {
     const worktree = await call.target();
     if (call.requestHost && remoteHostOf(worktree.path) !== call.requestHost) {
         throw new CliError('denied', 'An agent or a command on an SSH host can use only the files of the worktrees on that host. Give a worktree on the host.');
@@ -48,14 +48,14 @@ function relativePath(worktree: McpWorktree, value: string): string {
 }
 
 /** Returns the path of a required param, relative to the worktree. The root of the worktree is not valid. */
-function requiredPath(call: OpCall, worktree: McpWorktree, name: string): string {
+export function requiredPath(call: OpCall, worktree: McpWorktree, name: string): string {
     const path = relativePath(worktree, call.text(name) ?? '');
     if (!path) throw new CliError('badRequest', `Give the path of a file or a folder in the worktree for "${name}".`);
     return path;
 }
 
 /** Runs a call of the file service. An error, for example a missing file, becomes a `CliError` with the same text. */
-async function run<T>(action: Promise<T>): Promise<T> {
+export async function run<T>(action: Promise<T>): Promise<T> {
     try {
         return await action;
     } catch (error) {
@@ -69,7 +69,7 @@ async function run<T>(action: Promise<T>): Promise<T> {
  * the caller asks at each call. An MCP tool and the CLI use the same saved approvals, so one approval must not let an
  * agent put code into the other worktrees. The current worktree of the CLI comes from its working folder.
  */
-async function approveChange(call: OpCall, worktree: McpWorktree, summary: string): Promise<void> {
+export async function approveChange(call: OpCall, worktree: McpWorktree, summary: string): Promise<void> {
     const elsewhere = (await call.here())?.path !== worktree.path;
     await call.approve(summary, worktree.path, elsewhere);
 }

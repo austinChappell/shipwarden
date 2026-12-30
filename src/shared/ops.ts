@@ -11,6 +11,7 @@
  * The functions of this module use no Electron API. The app, the CLI, and the tests use them.
  */
 
+import { CONFLICT_CHOICES } from './merge-conflict';
 import { REVIEW_STRICTNESS_LEVELS } from './review-strictness';
 
 /** The type of a value. "strings" is a list of texts. "json" is any JSON value, for example an automation. */
@@ -91,6 +92,13 @@ const CHAT_TARGET: readonly OpParam[] = [
         description: 'The PR group of the chat: its ID, its name, or the ID or the title of its plan. Give the plan or the group.'
     }
 ];
+const CONFLICT_FILE: OpParam = {
+    name: 'file',
+    type: 'string',
+    required: true,
+    positional: true,
+    description: 'The file with the merge conflict, relative to the worktree.'
+};
 const FACTORY: OpParam = { name: 'factory', type: 'string', required: true, positional: true, description: 'The factory: its ID or its name.' };
 const AUTOMATION: OpParam = { name: 'automation', type: 'string', required: true, positional: true, description: 'The automation: its ID or its name.' };
 const PR_NUMBER: OpParam = {
@@ -410,6 +418,55 @@ export const OPS: readonly OpSpec[] = [
         description: 'Moves a file or a folder of a worktree to the Trash. For a worktree on an SSH host, it goes to the trash folder on the host for 7 days.',
         kind: 'confirm',
         params: [{ name: 'path', type: 'string', required: true, positional: true, description: 'The file or the folder, relative to the worktree.' }, WORKTREE]
+    },
+    {
+        name: 'conflict.list',
+        title: 'List the merge conflicts',
+        description:
+            'Lists the files of a worktree that have a merge conflict, for example after a merge or a rebase that stopped. The result also has the state of the rebase.',
+        kind: 'read',
+        params: [WORKTREE]
+    },
+    {
+        name: 'conflict.get',
+        title: 'Read the conflicts of a file',
+        description:
+            'Returns the conflicts of one file that are not resolved. Each conflict has a number, the lines of the current side, and the lines of the incoming side. In a rebase, the current side is the branch that the rebase moves onto, and the incoming side is the commit of the user.',
+        kind: 'read',
+        params: [CONFLICT_FILE, WORKTREE]
+    },
+    {
+        name: 'conflict.resolve',
+        title: 'Resolve a merge conflict',
+        description:
+            'Replaces one conflict, or all conflicts of a file, with the lines of a side. It saves the file, but it does not mark the file as resolved. For a different text, use file.write. When a side deleted the file, or when the file is binary, it takes the full file of the side and marks the file as resolved.',
+        kind: 'write',
+        params: [
+            CONFLICT_FILE,
+            {
+                name: 'use',
+                type: 'string',
+                required: true,
+                enum: CONFLICT_CHOICES,
+                description: 'The lines to keep. "both" puts the current lines first. "bothIncomingFirst" puts the incoming lines first.'
+            },
+            { name: 'conflict', type: 'number', description: 'The number of the conflict, from conflict.get. Without it, all conflicts of the file.' },
+            WORKTREE
+        ]
+    },
+    {
+        name: 'conflict.done',
+        title: 'Mark a file as resolved',
+        description: 'Stages a file after its merge conflicts are resolved. It fails when the file still has conflict markers.',
+        kind: 'write',
+        params: [CONFLICT_FILE, WORKTREE]
+    },
+    {
+        name: 'conflict.reset',
+        title: 'Make the conflicts of a file again',
+        description: 'Makes all conflicts of a file again from the git index. The changes in the working file are lost.',
+        kind: 'confirm',
+        params: [CONFLICT_FILE, WORKTREE]
     },
     {
         name: 'agent.list',
