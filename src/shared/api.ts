@@ -61,6 +61,7 @@ import type { HostCloneTarget, KnownRemote, ProjectsState, PullRepoResult, PullR
 import type { ProviderUsage } from './usage';
 import type { UpdateState } from './updates';
 import type { BranchDiff, ChangeContents, ChangeSide, CommitResult, FetchResult, GitChanges, RebaseCheck, RebaseConflictInput, RebaseResult } from './git';
+import type { ConflictContents, ConflictSide } from './merge-conflict';
 import type { CompareGroup } from './agent-compare';
 import type { QueueState } from './task-queue';
 import type { StatsCiChange, StatsEvent, StatsStart } from './stats';
@@ -156,6 +157,12 @@ export interface ShipWardenApi {
         unstage(worktree: string, paths: string[]): Promise<void>;
         /** The two versions of a changed file: HEAD and the index (staged), or the index and the working file (unstaged). */
         contents(worktree: string, path: string, side: ChangeSide, oldPath?: string): Promise<ChangeContents>;
+        /** The versions of a file with a merge conflict, and the names of the two sides. Null when the file has no conflict now. */
+        conflict(worktree: string, path: string): Promise<ConflictContents | null>;
+        /** Resolves a conflict with the full version of one side, and stages the file. A side without the file deletes it. */
+        takeConflictSide(worktree: string, path: string, side: ConflictSide): Promise<void>;
+        /** Makes all conflicts of a file again. The changes in the working file are lost. The UI asks the user first. */
+        resetConflict(worktree: string, path: string): Promise<void>;
         /** Commits the staged changes. The hooks of the repository run. */
         commit(worktree: string, message: string, amend: boolean): Promise<CommitResult>;
         lastMessage(worktree: string): Promise<string>;
@@ -1443,6 +1450,9 @@ export const IpcChannels = {
     gitRebaseContinue: 'git:rebaseContinue',
     gitRebaseSkip: 'git:rebaseSkip',
     gitRebaseAbort: 'git:rebaseAbort',
+    gitConflict: 'git:conflict',
+    gitTakeConflictSide: 'git:takeConflictSide',
+    gitResetConflict: 'git:resetConflict',
     gitRebaseConflict: 'git:rebaseConflict',
     gitRebaseCheck: 'git:rebaseCheck',
     gitPushWithLease: 'git:pushWithLease',

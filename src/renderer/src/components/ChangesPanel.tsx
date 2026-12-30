@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
     ArrowDown,
     ArrowUp,
@@ -47,7 +47,10 @@ interface Props {
     onReload(): void;
     /** True while a load from `onReload` is running. The Refresh icon turns. */
     refreshing?: boolean;
-    /** Opens the diff of a change. A single click on a row gives "preview", and a double click gives "keep". */
+    /**
+     * Opens the diff of a change, or the merge of a file with a conflict. A single click on a row gives "preview", and a
+     * double click gives "keep".
+     */
     onOpenChange(change: FileChange, side: ChangeSide, mode?: OpenMode): void;
     /** Opens one tab with the diffs of all changed files. */
     onOpenAllChanges(): void;
@@ -294,6 +297,12 @@ export function ChangesPanel({
             }
         }
     };
+    // A merge starts with the message that git made. The user can change it.
+    const mergeMessage = changes?.merge?.message;
+    // biome-ignore lint/correctness/useExhaustiveDependencies: Only a new merge sets the message. The user can then remove it.
+    useEffect(() => {
+        if (mergeMessage && !message.trim()) setMessage(mergeMessage);
+    }, [mergeMessage]);
     const toggleGroup = (id: string) =>
         setClosed(set => {
             const next = new Set(set);
@@ -311,7 +320,9 @@ export function ChangesPanel({
     const locked = !!busy || !!offline;
     const staged = changes.staged;
     const rebase = changes.rebase;
-    const canCommit = message.trim() !== '' && (staged.length > 0 || amend) && !locked;
+    // The commit of a merge can have no staged files. Git refuses it while a file has a conflict.
+    const merging = !!changes.merge && changes.conflicted.length === 0;
+    const canCommit = message.trim() !== '' && (staged.length > 0 || amend || merging) && !locked;
     const upstream = changes.upstream;
     const diverged = hasDiverged(changes) && !rebase;
     const canPush = !!changes.branch && !changes.unborn && (changes.ahead > 0 || !changes.upstream || !!changes.upstreamGone) && !rebase && !diverged;
@@ -491,7 +502,7 @@ export function ChangesPanel({
                         )}
                         <span className="changes-rebase-hint">
                             {changes.conflicted.length
-                                ? `Resolve the conflicts in ${pluralize(changes.conflicted.length, 'file')}, and stage the files. Then continue.`
+                                ? `Resolve the conflicts in ${pluralize(changes.conflicted.length, 'file')}. Click a file to start. Then continue.`
                                 : 'Stage the resolved files. Then continue.'}
                         </span>
                     </div>
@@ -611,8 +622,10 @@ export function ChangesPanel({
                             label={commitButtonLabel(commitMode, amend, staged.length)}
                             disabled={!canCommit}
                             title={
-                                staged.length === 0 && !amend
-                                    ? 'Stage changes first'
+                                staged.length === 0 && !amend && !merging
+                                    ? changes.merge
+                                        ? 'Resolve the merge conflicts first'
+                                        : 'Stage changes first'
                                     : !message.trim()
                                       ? 'Type a commit message'
                                       : commitBlocked
@@ -644,7 +657,17 @@ export function ChangesPanel({
             <div className="changes-list" onKeyDown={moveListFocus}>
                 {clean && <p className="panel-note changes-clean">No changes. The working tree is clean.</p>}
                 {changes.conflicted.length > 0 && (
-                    <Group title="Merge conflicts" files={changes.conflicted} open={!closed.has('conflicts')} onToggle={() => toggleGroup('conflicts')}>
+                    <Group
+                        title="Merge conflicts"
+                        files={changes.conflicted}
+                        open={!closed.has('conflicts')}
+                        onToggle={() => toggleGroup('conflicts')}
+                        action={
+                            <Button variant="link" onClick={() => onOpenChange(changes.conflicted[0], 'unstaged')}>
+                                Resolve
+                            </Button>
+                        }
+                    >
                         {changes.conflicted.map(change => row(change, 'conflict'))}
                     </Group>
                 )}

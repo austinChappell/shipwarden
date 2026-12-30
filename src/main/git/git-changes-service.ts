@@ -22,6 +22,7 @@ import {
     type RebaseResult,
     type RebaseState
 } from '@shared/git';
+import type { ConflictContents, ConflictLabel, ConflictSide } from '@shared/merge-conflict';
 import { worktreeFileList, type WorktreeFiles } from '@shared/worktree-overlap';
 import type { Worktree } from '@shared/worktrees';
 import { gitEnv } from './git-env';
@@ -159,7 +160,7 @@ function checkRebaseInput(onto: string | undefined, oldBases: readonly string[])
 /** The most commits of each side that the data of a rebase conflict gets. */
 const MAX_CONFLICT_COMMITS = 30;
 
-/** Reads a file of the rebase folder. Returns undefined when the file does not exist. */
+/** Reads a file of the rebase folder or of the git folder. Returns undefined when the file does not exist. */
 async function readRebaseFile(folder: string, name: string): Promise<string | undefined> {
     try {
         return (await fs.readFile(path.join(folder, name), 'utf8')).trim();
@@ -232,7 +233,19 @@ export class GitChangesService {
         const output = await run(worktree, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']);
         const changes = parseStatus(output ?? '');
         const rebase = await this.rebaseState(worktree);
-        return rebase ? { ...changes, rebase } : changes;
+        if (rebase) return { ...changes, rebase };
+        const merge = await this.mergeState(worktree);
+        return merge ? { ...changes, merge } : changes;
+    }
+
+    /** The merge that is in progress and its commit message, or undefined. */
+    private async mergeState(worktree: string): Promise<GitChanges['merge']> {
+        const dir = await this.gitDir(worktree);
+        if ((await readRebaseFile(dir, 'MERGE_HEAD')) === undefined) return undefined;
+        const text = (await readRebaseFile(dir, 'MERGE_MSG')) ?? '';
+        // Git adds the list of the conflicts as comments.
+        const lines = text.split('\n').filter(line => !line.startsWith('#'));
+        return { message: lines.join('\n').trim() };
     }
 
     /** The git folder of the worktree. Each linked worktree has its own. */
@@ -290,14 +303,7 @@ export class GitChangesService {
         ]);
         if (!onto) return undefined;
         const branch = headName?.startsWith('refs/heads/') ? headName.slice('refs/heads/'.length) : undefined;
-        const names = await run(worktree, ['for-each-ref', '--points-at', onto, '--format=%(refname:short)', 'refs/remotes', 'refs/heads'], {
-            allowFailure: true
-        });
-        const ontoName = (names ?? '')
-            .split('\n')
-            .map(name => name.trim())
-            .filter(name => name && !name.endsWith('/HEAD'))
-            .sort((a, b) => Number(b.startsWith('origin/')) - Number(a.startsWith('origin/')))[0];
+        const ontoName = await this.branchAt(worktree, onto);
         const stoppedLine = await run(worktree, ['log', '-1', '--format=%h%x00%s', 'REBASE_HEAD', '--'], { allowFailure: true });
         const [hash, subject] = (stoppedLine ?? '').trim().split('\0');
         return {
@@ -308,6 +314,18 @@ export class GitChangesService {
             ...(countOf(total) ? { total: countOf(total) } : {}),
             ...(hash ? { stopped: { hash, subject: subject ?? '' } } : {})
         };
+    }
+
+    /** The name of a branch at a commit, or undefined. A branch of "origin" is first. */
+    private async branchAt(worktree: string, commit: string): Promise<string | undefined> {
+        const names = await run(worktree, ['for-each-ref', '--points-at', commit, '--format=%(refname:short)', 'refs/remotes', 'refs/heads'], {
+            allowFailure: true
+        });
+        return (names ?? '')
+            .split('\n')
+            .map(name => name.trim())
+            .filter(name => name && !name.endsWith('/HEAD'))
+            .sort((a, b) => Number(b.startsWith('origin/')) - Number(a.startsWith('origin/')))[0];
     }
 
     /** Adds files to the index. A deleted file is staged as deleted. */
@@ -345,6 +363,95 @@ export class GitChangesService {
         }
         if (isBinary(original) || isBinary(modified)) return { original: '', modified: '', binary: true };
         return { original, modified, binary: false };
+    }
+
+    /**
+     * Returns the versions of a file with a merge conflict: the three stages of the index and the working file. Returns
+     * null when git has no conflict in the file, for example after the user or an agent staged it.
+     */
+    async conflictContents(worktree: string, filePath: string): Promise<ConflictContents | null> {
+        const [file] = checkPaths([filePath]);
+        const stages = await this.conflictStages(worktree, file);
+        if (!stages.size) return null;
+        const has = { current: stages.has(2), incoming: stages.has(3) };
+        const labels = await this.conflictLabels(worktree);
+        const binary: ConflictContents = { base: null, current: null, incoming: null, working: null, binary: true, has, labels };
+        // A symbolic link or a submodule has no lines to merge.
+        if ([...stages.values()].some(stage => !stage.mode.startsWith('100'))) return binary;
+        const read = async (stage: number) => {
+            const entry = stages.get(stage);
+            return entry ? ((await run(worktree, ['cat-file', 'blob', entry.hash])) ?? '') : null;
+        };
+        const exists = await fs.lstat(path.join(worktree, file)).then(
+            () => true,
+            () => false
+        );
+        const [base, current, incoming, working] = await Promise.all([read(1), read(2), read(3), exists ? this.readWorking(worktree, file) : null]);
+        // A text with a different encoding has replacement characters here. A save would damage the file.
+        if ([base, current, incoming, working].some(text => text !== null && (isBinary(text) || text.includes('\uFFFD')))) return binary;
+        return { base, current, incoming, working, binary: false, has, labels };
+    }
+
+    /** The stages of a file in the index: 1 is the common version, 2 is "ours", and 3 is "theirs". Empty without a conflict. */
+    private async conflictStages(worktree: string, file: string): Promise<Map<number, { mode: string; hash: string }>> {
+        const output = (await run(worktree, ['--literal-pathspecs', 'ls-files', '-u', '-z', '--', file])) ?? '';
+        const stages = new Map<number, { mode: string; hash: string }>();
+        for (const entry of output.split('\0')) {
+            const match = /^(\d+) ([0-9a-f]+) ([123])\t(.*)$/s.exec(entry);
+            if (match && match[4] === file) stages.set(Number(match[3]), { mode: match[1], hash: match[2] });
+        }
+        return stages;
+    }
+
+    /** The names of the two sides of the conflicts, from the operation that stopped: a rebase, a merge, a cherry-pick, or a revert. */
+    private async conflictLabels(worktree: string): Promise<Record<ConflictSide, ConflictLabel>> {
+        const branch = (await run(worktree, ['symbolic-ref', '--short', '-q', 'HEAD'], { allowFailure: true }))?.trim() || 'HEAD';
+        const rebase = await this.rebaseState(worktree);
+        if (rebase) {
+            const { stopped } = rebase;
+            return {
+                current: { title: rebase.ontoName ?? rebase.onto.slice(0, 7), detail: 'The rebase moves your commits onto it' },
+                incoming: stopped ? { title: `Your commit ${stopped.hash}`, detail: stopped.subject } : { title: rebase.branch ?? 'Your commit' }
+            };
+        }
+        const current = { title: branch };
+        const commitOf = async (ref: string) => {
+            const line = await run(worktree, ['log', '-1', '--format=%H%x00%h%x00%s', ref, '--'], { allowFailure: true });
+            const [full, hash, subject] = (line ?? '').trim().split('\0');
+            return full ? { full, hash, subject: subject ?? '' } : undefined;
+        };
+        const merged = await commitOf('MERGE_HEAD');
+        if (merged) return { current, incoming: { title: (await this.branchAt(worktree, merged.full)) ?? merged.hash, detail: merged.subject } };
+        const picked = await commitOf('CHERRY_PICK_HEAD');
+        if (picked) return { current, incoming: { title: `Commit ${picked.hash}`, detail: picked.subject } };
+        const reverted = await commitOf('REVERT_HEAD');
+        if (reverted) return { current, incoming: { title: `Revert of ${reverted.hash}`, detail: reverted.subject } };
+        return { current, incoming: { title: 'Applied changes', detail: 'For example, from a stash' } };
+    }
+
+    /**
+     * Resolves the conflict of a file with the full version of one side, and stages the file. When the side does not have
+     * the file, the file is deleted.
+     */
+    async takeConflictSide(worktree: string, filePath: string, side: ConflictSide): Promise<void> {
+        const [file] = checkPaths([filePath]);
+        if (side !== 'current' && side !== 'incoming') throw new Error('The side must be "current" or "incoming".');
+        const stages = await this.conflictStages(worktree, file);
+        if (!stages.size) throw new Error(`${file} has no merge conflict.`);
+        if (!stages.has(side === 'current' ? 2 : 3)) {
+            await run(worktree, ['--literal-pathspecs', 'rm', '-q', '-f', '--', file]);
+            return;
+        }
+        await run(worktree, ['--literal-pathspecs', 'checkout', side === 'current' ? '--ours' : '--theirs', '--', file]);
+        await run(worktree, ['--literal-pathspecs', 'add', '--', file]);
+    }
+
+    /** Makes all conflicts of a file again from the index. The changes in the working file are lost. */
+    async resetConflict(worktree: string, filePath: string): Promise<void> {
+        const [file] = checkPaths([filePath]);
+        const stages = await this.conflictStages(worktree, file);
+        if (!stages.has(2) || !stages.has(3)) throw new Error(`${file} has no merge conflict with two versions of the text.`);
+        await run(worktree, ['--literal-pathspecs', 'checkout', '-m', '--', file]);
     }
 
     /**

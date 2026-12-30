@@ -46,7 +46,9 @@ describe('WorktreeChangesView', () => {
     });
     afterEach(() => act(async () => root.unmount()));
     const show = (worktree: string) =>
-        act(async () => root.render(createElement(WorktreeChangesView, { worktree, focused: false, onOpenFile: () => undefined })));
+        act(async () =>
+            root.render(createElement(WorktreeChangesView, { worktree, focused: false, onOpenFile: () => undefined, onOpenConflict: () => undefined }))
+        );
     const send = async (event: FilesChangedEvent) => {
         contents.mockClear();
         await act(async () => {

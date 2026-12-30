@@ -166,6 +166,18 @@ task, its link goes into the place of the template for the task, for example a "
 
 Read the comments, the reviews and the checks of the pull request in the right panel or in the Review view (⌥⌘4).
 
+### Resolve merge conflicts
+
+After a merge or a rebase stops, the **Changes** tab shows the files under **Merge conflicts**.
+
+1. Click a file, or click **Resolve**. The tab shows the current side, the result, and the incoming side.
+2. For each conflict, click **Accept current**, **Accept incoming**, **Both**, or **Neither**. You can also type in the
+   result. Press F7 for the next conflict and ⇧F7 for the previous conflict. ⌘Z undoes a choice.
+3. Click **Mark as resolved**. ShipWarden stages the file and shows the next file.
+4. Click **Continue the rebase**. For a merge, commit it in the **Changes** tab.
+
+ShipWarden saves each change. You can close the tab and continue later, or let an agent resolve the conflicts that are left.
+
 You can send these items to the agent:
 
 - **Send this to the agent** sends a comment or a review to the agent.

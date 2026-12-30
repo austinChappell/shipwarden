@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron';
 import { IpcChannels } from '@shared/api';
+import type { ConflictSide } from '@shared/merge-conflict';
 import { withHostGitLogin } from '../git/host-git-login';
 import type { HostChanges } from '../hosts/workspace-host';
 import type { Services } from '../services';
@@ -77,6 +78,15 @@ export function registerGitIpc({ projectWorktrees, hosts }: Pick<Services, 'proj
     );
     ipcMain.handle(IpcChannels.gitRebaseContinue, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseContinue(root)));
     ipcMain.handle(IpcChannels.gitRebaseSkip, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseSkip(root)));
+    ipcMain.handle(IpcChannels.gitConflict, async (_event, worktree: string, path: unknown) =>
+        call(worktree, (changes, root) => changes.conflictContents(root, String(path)))
+    );
+    ipcMain.handle(IpcChannels.gitTakeConflictSide, async (_event, worktree: string, path: unknown, side: ConflictSide) =>
+        call(worktree, (changes, root) => changes.takeConflictSide(root, String(path), side))
+    );
+    ipcMain.handle(IpcChannels.gitResetConflict, async (_event, worktree: string, path: unknown) =>
+        call(worktree, (changes, root) => changes.resetConflict(root, String(path)))
+    );
     ipcMain.handle(IpcChannels.gitRebaseAbort, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseAbort(root)));
     ipcMain.handle(IpcChannels.gitRebaseConflict, async (_event, worktree: string) => call(worktree, (changes, root) => changes.rebaseConflictInput(root)));
     ipcMain.handle(IpcChannels.gitPushWithLease, async (_event, worktree: string) => network(worktree, (changes, root) => changes.pushWithLease(root)));

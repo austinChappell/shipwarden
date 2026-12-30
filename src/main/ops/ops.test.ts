@@ -1,4 +1,5 @@
 import { promises as fs } from 'fs';
+import { execFileSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -23,9 +24,10 @@ import type { TerminalSession } from '@shared/terminal';
 import type { ApprovalRequest } from '../mcp/approvals';
 import type { McpWorktree } from '../mcp/tools';
 import { OP_HANDLERS } from './index';
-import { filesOfRoot, findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
+import { changesOfRoot, filesOfRoot, findRepo, OpsRunner, worktreeAt, type OpContext, type OpsService } from './ops-runner';
 import { hostPaths } from './host-paths';
 import { FileService, textHash } from '../files/file-service';
+import { GitChangesService } from '../git/git-changes-service';
 
 const worktrees: McpWorktree[] = [
     { path: '/r/app', branch: 'main', name: 'main', repo: '/r/app', isMain: true, agents: [] },
@@ -225,6 +227,11 @@ function setup(options: SetupOptions = {}) {
             const root = options.fileRoots?.[worktree];
             if (!root) throw new Error(`The test has no folder for ${worktree}.`);
             return filesOfRoot(new FileService(file => fs.rm(file, { recursive: true }), { confined: true }), root);
+        },
+        changes: worktree => {
+            const root = options.fileRoots?.[worktree];
+            if (!root) throw new Error(`The test has no folder for ${worktree}.`);
+            return changesOfRoot(new GitChangesService(file => fs.rm(file, { recursive: true })), root);
         },
         scripts: async repo => (repo === '/r/app' ? (options.scripts ?? []) : []),
         approve: async request => {
@@ -586,6 +593,94 @@ describe('the file operations', () => {
         expect((await runFromHost('file.read', { file: 'src/a.ts' }, here)).file).toBe('src/a.ts');
         await expect(runFromHost('file.read', { file: 'src/a.ts', worktree: 'feature/login' }, here)).rejects.toMatchObject({ code: 'denied' });
         await expect(runAsAgent('file.read', { file: 'src/a.ts', worktree: 'feature/login' }, REMOTE_WORKTREE)).rejects.toMatchObject({ code: 'denied' });
+    });
+});
+
+describe('the conflict operations', () => {
+    let root: string;
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' }).toString();
+    const read = (file: string) => fs.readFile(join(root, file), 'utf8');
+    const write = (file: string, text: string) => fs.writeFile(join(root, file), text);
+    beforeEach(async () => {
+        root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'sw-conflict-ops-')));
+        git('init', '-q', '-b', 'main');
+        git('config', 'user.name', 'Test');
+        git('config', 'user.email', 'test@example.com');
+        git('config', 'commit.gpgsign', 'false');
+        const middle = '1\n2\n3\n4\n5\n6\n';
+        const commit = async (name: string) => {
+            await write('a.ts', `${name} top\n${middle}${name} end\n`);
+            git('add', '-A');
+            git('commit', '-q', '-m', name);
+        };
+        await write('gone.ts', 'start\n');
+        await commit('start');
+        git('checkout', '-q', '-b', 'feature');
+        await write('gone.ts', 'feature\n');
+        await commit('feature');
+        git('checkout', '-q', 'main');
+        await fs.rm(join(root, 'gone.ts'));
+        await commit('main');
+        git('checkout', '-q', 'feature');
+        expect(() => git('merge', 'main')).toThrow();
+    });
+    afterEach(() => fs.rm(root, { recursive: true, force: true }));
+    const start = (options: SetupOptions = {}) => setup({ fileRoots: { '/w/app/login': root }, ...options });
+
+    it('lists and reads the conflicts without an approval', async () => {
+        const { run, approvals } = start();
+        expect((await run('conflict.list')).files).toEqual(['a.ts', 'gone.ts']);
+        expect(await run('conflict.get', { file: 'a.ts' })).toMatchObject({
+            labels: { current: { title: 'feature' }, incoming: { title: 'main' } },
+            conflicts: [
+                { number: 1, current: 'feature top', incoming: 'main top' },
+                { number: 2, current: 'feature end', incoming: 'main end' }
+            ]
+        });
+        expect(await run('conflict.get', { file: 'gone.ts' })).toMatchObject({ fullFile: true, has: { current: true, incoming: false } });
+        expect(approvals).toEqual([]);
+    });
+
+    it('resolves the conflicts one at a time, and marks the file as resolved', async () => {
+        const { run, approvals } = start();
+        await expect(run('conflict.done', { file: 'a.ts' })).rejects.toThrow('still has conflict markers');
+        await expect(run('conflict.resolve', { file: 'a.ts', use: 'both', conflict: 3 })).rejects.toThrow('conflicts 1 to 2');
+        expect(approvals).toEqual([]);
+        expect((await run('conflict.resolve', { file: 'a.ts', use: 'incoming', conflict: 2 })).left).toBe(1);
+        expect((await run('conflict.resolve', { file: 'a.ts', use: 'both' })).left).toBe(0);
+        expect(await read('a.ts')).toBe('feature top\nmain top\n1\n2\n3\n4\n5\n6\nmain end\n');
+        await expect(run('conflict.resolve', { file: 'a.ts', use: 'both' })).rejects.toThrow('no open conflicts');
+        expect((await run('conflict.done', { file: 'a.ts' })).files).toEqual(['gone.ts']);
+        await expect(run('conflict.get', { file: 'a.ts' })).rejects.toThrow('The files with a conflict: gone.ts');
+    });
+
+    it('takes the full side when a side deleted the file', async () => {
+        const { run } = start();
+        await expect(run('conflict.resolve', { file: 'gone.ts', use: 'both' })).rejects.toThrow('no lines to merge');
+        await expect(run('conflict.done', { file: 'gone.ts' })).rejects.toThrow('needs the full file of a side');
+        await run('conflict.resolve', { file: 'gone.ts', use: 'incoming' });
+        await expect(read('gone.ts')).rejects.toThrow('ENOENT');
+        expect((await run('conflict.list')).files).toEqual(['a.ts']);
+    });
+
+    it('does not replace a file that changed during the approval, and does not stage new markers', async () => {
+        const stale = start({ onApprove: () => write('a.ts', 'by an agent\n') });
+        await expect(stale.run('conflict.resolve', { file: 'a.ts', use: 'current' })).rejects.toThrow('changed after ShipWarden read it');
+        expect(await read('a.ts')).toBe('by an agent\n');
+        const marked = start({ onApprove: () => write('a.ts', '<<<<<<< HEAD\n') });
+        await expect(marked.run('conflict.done', { file: 'a.ts' })).rejects.toThrow('still has conflict markers');
+    });
+
+    it('asks at each call before it makes the conflicts again', async () => {
+        const { run, approvals } = start();
+        await write('a.ts', 'resolved\n');
+        await run('conflict.reset', { file: 'a.ts' });
+        expect((await run('conflict.get', { file: 'a.ts' })).conflicts).toHaveLength(2);
+        expect(approvals).toMatchObject([{ tool: 'conflict.reset', once: true }]);
+        const denied = start({ deny: true });
+        await write('a.ts', 'resolved\n');
+        await expect(denied.run('conflict.reset', { file: 'a.ts' })).rejects.toMatchObject({ code: 'denied' });
+        expect(await read('a.ts')).toBe('resolved\n');
     });
 });
 

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MultiFileDiff, Virtualizer } from '@pierre/diffs/react';
-import { ChevronRight, FileText, GitCompareArrows, LoaderCircle, Minus, Plus, Search, Undo2 } from 'lucide-react';
+import { ChevronRight, FileText, GitCompareArrows, GitMerge, LoaderCircle, Minus, Plus, Search, Undo2 } from 'lucide-react';
 import { changeLetter, type ChangeContents, type ChangeSide, type FileChange } from '@shared/git';
 import type { DiffSide } from '@shared/github';
 import { parentPath } from '@shared/files';
@@ -26,6 +26,8 @@ interface Props {
     /** True when the pane of this tab has the focus. Only then ⌘F opens the search bar. */
     focused: boolean;
     onOpenFile(path: string): void;
+    /** Shows the merge of a file with a conflict. */
+    onOpenConflict(path: string): void;
 }
 
 /** A changed file in the stream. A conflicted file shows the diff of the index and the working file. */
@@ -129,7 +131,7 @@ const FileBody = memo(function FileBody({ change, side, loaded, highlight, diffS
  * Each file has its diff and can collapse. The diffs load again when a file or the index changes.
  * ⌘F opens a search bar. The search reads the diff lines of all files and opens the file of each match.
  */
-export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
+export function WorktreeChangesView({ worktree, focused, onOpenFile, onOpenConflict }: Props) {
     // An offline host keeps its last changes and takes no write.
     const offline = useOfflineHost(worktree);
     const { changes, error, reload, refreshing } = useGitChanges(worktree, !!offline);
@@ -433,6 +435,11 @@ export function WorktreeChangesView({ worktree, focused, onOpenFile }: Props) {
                                                     label="Open the file"
                                                     onClick={() => onOpenFile(change.path)}
                                                 />
+                                            )}
+                                            {group === 'conflict' && (
+                                                <Button size="sm" icon={<GitMerge size={13} strokeWidth={1.8} />} onClick={() => onOpenConflict(change.path)}>
+                                                    Resolve
+                                                </Button>
                                             )}
                                             {group === 'unstaged' && (
                                                 <IconButton

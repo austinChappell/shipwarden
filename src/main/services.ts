@@ -109,7 +109,7 @@ import { isCliWriteAction, writeToolLabel } from '@shared/mcp';
 import { CLI_NAME, type CliPageRequest, type CliPageResult, type CliResponse } from '@shared/cli';
 import { CliActions } from './cli/cli-actions';
 import { OP_HANDLERS, OpsRunner } from './ops';
-import { filesOfRoot } from './ops/ops-runner';
+import { changesOfRoot, filesOfRoot } from './ops/ops-runner';
 import automationsReference from '../../docs/automations.md?raw';
 import type { DraftSources } from './automations/automation-drafter';
 import { CliHost } from './cli/cli-host';
@@ -1120,6 +1120,10 @@ export function createServices({ window, mainFolder, onBrowserInput, separateDat
             files: worktree => {
                 const { host, path } = hosts.resolve(worktree);
                 return filesOfRoot(host === localHost ? confinedFiles : host.files, path);
+            },
+            changes: worktree => {
+                const { host, path } = hosts.resolve(worktree);
+                return changesOfRoot(host.changes, path);
             },
             scripts: async repo => (await settings.get()).repos[repo]?.scripts ?? [],
             approve: (request, signal) => mcp.approve(request, signal),

@@ -34,6 +34,11 @@ export interface GitChanges {
     conflicted: FileChange[];
     /** The rebase that is in progress, also when it started outside ShipWarden. Undefined when no rebase runs. */
     rebase?: RebaseState;
+    /**
+     * The merge that is in progress, with the commit message that git made for it. The next commit completes the merge,
+     * also when nothing is staged: the resolutions can keep all lines of the branch.
+     */
+    merge?: { message: string };
 }
 
 /** A rebase that stopped and waits for the user, from the rebase folder of git. */

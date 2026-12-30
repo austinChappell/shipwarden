@@ -11353,6 +11353,212 @@ button.wg-job:hover {
     display: flex;
 }
 
+/* The merge of a file with conflicts: the current side, the result, and the incoming side */
+.conflict-view {
+    /* The colors of the two sides. They are not status colors: an open conflict has the color of a warning. */
+    --merge-current: #6f8fc7;
+    --merge-incoming: #9a82c9;
+}
+
+/* This selector is more specific than ".diff-header > :not(...)", so the buttons go to the right. */
+.conflict-view > .diff-header > .header-spacer {
+    flex: 1;
+}
+
+.merge-moves {
+    display: flex;
+    gap: 2px;
+}
+
+.merge-save {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.merge-editor {
+    flex: 1;
+    min-height: 0;
+    container-type: inline-size;
+}
+
+.merge-panes {
+    display: grid;
+    height: 100%;
+    grid-template-areas: "current result incoming";
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 1px;
+    background: var(--border);
+}
+
+/* In a narrow tab, three columns are too small to read. */
+@container (max-width: 960px) {
+    .merge-panes {
+        grid-template-areas:
+            "current incoming"
+            "result result";
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.merge-pane {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    background: var(--bg);
+}
+
+.merge-pane.current {
+    grid-area: current;
+}
+
+.merge-pane.result {
+    grid-area: result;
+}
+
+.merge-pane.incoming {
+    grid-area: incoming;
+}
+
+.merge-pane-header {
+    display: flex;
+    height: 34px;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+}
+
+.merge-side {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-strong);
+    font-weight: 600;
+}
+
+.merge-side::before {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--muted);
+    content: "";
+}
+
+.merge-side.current::before {
+    background: var(--merge-current);
+}
+
+.merge-side.incoming::before {
+    background: var(--merge-incoming);
+}
+
+.merge-pane-title {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.merge-pane-detail {
+    color: var(--muted);
+}
+
+.merge-pane-body {
+    min-height: 0;
+    flex: 1;
+}
+
+.review-zone:has(> .merge-bar) {
+    padding-right: 0;
+}
+
+/* The height is BAR_HEIGHT in MergeEditor.tsx. */
+.merge-bar {
+    display: flex;
+    height: 32px;
+    box-sizing: border-box;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    user-select: none;
+}
+
+.merge-bar.open {
+    border-top-color: color-mix(in srgb, var(--warning) 60%, var(--border));
+}
+
+/* The buttons of the two sides are next to the result. */
+.merge-bar.current {
+    flex-direction: row-reverse;
+}
+
+.merge-bar-note {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The space of an open conflict in the result. It has the height of the longer side. */
+.merge-space {
+    box-sizing: border-box;
+    border-bottom: 1px solid color-mix(in srgb, var(--warning) 60%, var(--border));
+    background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--warning) 10%, transparent) 0 6px, transparent 6px 12px);
+}
+
+.merge-lines.current {
+    background: color-mix(in srgb, var(--merge-current) 18%, transparent);
+}
+
+.merge-lines.incoming {
+    background: color-mix(in srgb, var(--merge-incoming) 18%, transparent);
+}
+
+.merge-lines.mixed {
+    background: color-mix(in srgb, var(--muted) 14%, transparent);
+}
+
+.merge-lines.unused {
+    background: color-mix(in srgb, var(--muted) 6%, transparent);
+}
+
+.merge-word {
+    border-radius: 2px;
+}
+
+.merge-word.current {
+    background: color-mix(in srgb, var(--merge-current) 34%, transparent);
+}
+
+.merge-word.incoming {
+    background: color-mix(in srgb, var(--merge-incoming) 34%, transparent);
+}
+
+/* A change of a side that git put into the result without a conflict. */
+.merge-changed {
+    width: 3px !important;
+    margin-left: 3px;
+}
+
+.merge-changed.current {
+    background: color-mix(in srgb, var(--merge-current) 70%, transparent);
+}
+
+.merge-changed.incoming {
+    background: color-mix(in srgb, var(--merge-incoming) 70%, transparent);
+}
+
 /* The diff of a local change in a tab of the main area */
 .change-diff {
     display: flex;

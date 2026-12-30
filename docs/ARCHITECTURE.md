@@ -161,6 +161,21 @@ The main process connects to the helper socket when the helper runs (see "Backgr
 - A click on a file opens a diff tab (`ChangeDiffView`, with `@pierre/diffs`): HEAD and the index for a staged
   change, the index and the working file for an unstaged change.
 - The main process runs git only in a worktree of a project, and checks that each path stays in the worktree.
+- **Merge conflicts.** A click on a file with a conflict opens the merge (`components/conflict/ConflictView`) in the one
+  conflict tab of the worktree (`c:conflict`). `git.conflict` gives the three stages of the index, the working file, and
+  the names of the sides. In a rebase, "Current" is the branch that the rebase moves onto, and "Incoming" is the commit
+  of the user.
+  - The working file is the source of truth. `shared/merge-conflict.ts` reads the markers in it. The conflicts that are
+    open have no lines in the result, only a space above the next line. A save puts their markers in the file again.
+  - `MergeSession` saves 400 ms after a change with `files.save`, so it never replaces a file that changed on the disk.
+    The user then selects a version. Undo and redo also give the state of the conflicts at that version of the text.
+  - The scroll of the panes uses pairs of lines (`linePairs`): each conflict, and each run of equal lines between two
+    conflicts. In a tab narrower than 960 px, the result is below the two sides.
+  - "Mark as resolved" stages the file and opens the next file. A file that a side deleted, a binary file, and a text
+    that is not UTF-8 have no lines to merge. The user takes the full file of one side (`git.takeConflictSide`).
+  - `git status` adds `merge` with the message of git (`MERGE_MSG`) while a merge is in progress. The Changes tab starts
+    with this message, and permits the commit without staged files.
+  - The `conflict.*` operations use the same functions, so the CLI and the agents can do each step.
 - **Overlap.** `git.worktreeFiles(repo)` returns the changed files of each linked worktree: `git diff --name-only
   --no-renames <base>...<HEAD>` and `git status`. The base is the default branch of "origin", else a local `main` or
   `master`. The committed files stay in a cache by base commit and HEAD, so only `git status` runs again in each

@@ -8,6 +8,7 @@ import type { Worktree } from '@shared/worktrees';
 import { BrowserView } from '../components/BrowserView';
 import { AgentTabView } from '../components/AgentTabView';
 import { ChangeDiffView } from '../components/ChangeDiffView';
+import { ConflictView } from '../components/conflict/ConflictView';
 import { DiffView } from '../components/DiffView';
 import { FileView } from '../components/FileView';
 import { WorktreeChangesView } from '../components/WorktreeChangesView';
@@ -37,6 +38,8 @@ export interface TabViewContext {
     refreshGitHub: () => Promise<void>;
     closeFromView: (tab: TabKey) => void;
     openFile: (path: string) => void;
+    /** Shows the merge conflicts of a file. */
+    openConflict: (path: string) => void;
     /** Shows the active file in the file explorer of the right panel. Undefined when the view has no file explorer. */
     revealInExplorer?: () => void;
     sendToAgent: (prompt: string, worktree?: Worktree, target?: NoteTarget) => Promise<void>;
@@ -74,7 +77,26 @@ export function renderTabView(tab: TabKey, focused: boolean, context: TabViewCon
         );
     }
     if (extra?.kind === 'changes') {
-        return <WorktreeChangesView key={selectedPath} worktree={selectedPath} focused={focused} onOpenFile={path => openFile(path)} />;
+        return (
+            <WorktreeChangesView
+                key={selectedPath}
+                worktree={selectedPath}
+                focused={focused}
+                onOpenFile={path => openFile(path)}
+                onOpenConflict={context.openConflict}
+            />
+        );
+    }
+    if (extra?.kind === 'conflict') {
+        return (
+            <ConflictView
+                key={`${selectedPath}\0${extra.path}`}
+                worktree={selectedPath}
+                path={extra.path}
+                onOpenFile={path => openFile(path)}
+                onSelect={context.openConflict}
+            />
+        );
     }
     if (extra?.kind === 'change') {
         return (
